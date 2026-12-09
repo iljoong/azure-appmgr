@@ -86,7 +86,8 @@ export async function handleDeveloper(req, res, pathname, { caller, registry, de
       const members = body.members ?? existing.members
       if (Array.isArray(members) && members.some(m => typeof m !== 'string')) return fail(res, 400, 'INVALID_APP', { field: 'members' })
       if (Array.isArray(members) && !isAdmin(user) && !isMember({ members }, user)) return fail(res, 400, 'MEMBER_REQUIRED')
-      const record = await registry.updateApp({ ...body, ...forced, app: name, members }, actor, etag)
+      const { icon = existing.icon, iconColor = existing.iconColor } = body
+      const record = await registry.updateApp({ ...body, ...forced, app: name, members, icon, iconColor }, actor, etag)
       audit('put-dev-app', name)
       await devSessions?.revokeWhere(name, u => !canDevelop(record, u))
       return json(res, 200, serializeApp(record), { ETag: record.etag })

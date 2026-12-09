@@ -1,3 +1,5 @@
+import { appIconColors, appIcons } from '../app-icons.mjs'
+
 const namePattern = /^[a-z0-9][a-z0-9-]{1,30}$/
 const reservedNames = new Set(['auth', 'dev', 'gw', 'api', 'app', 'healthz'])
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]'])
@@ -53,6 +55,9 @@ export function validateApp(input, { staticUpstreamSuffix, now = () => new Date(
   if (typeof displayName !== 'string' || displayName === '') throw fail('INVALID_APP', 'displayName', 'must be a non-empty string')
   const description = input.description ?? ''
   if (typeof description !== 'string') throw fail('INVALID_APP', 'description', 'must be a string')
+  const { icon = 'auto', iconColor = 'auto' } = input
+  if (icon !== 'auto' && (typeof icon !== 'string' || !Object.hasOwn(appIcons, icon))) throw fail('INVALID_APP', 'icon', 'must be a built-in icon or auto')
+  if (iconColor !== 'auto' && (typeof iconColor !== 'string' || !Object.hasOwn(appIconColors, iconColor))) throw fail('INVALID_APP', 'iconColor', 'must be a built-in color or auto')
   const enabled = input.enabled ?? true
   if (typeof enabled !== 'boolean') throw fail('INVALID_APP', 'enabled', 'must be a boolean')
   const access = input.access ?? 'all'
@@ -65,7 +70,7 @@ export function validateApp(input, { staticUpstreamSuffix, now = () => new Date(
   const updatedAt = input.updatedAt ?? now().toISOString()
   const updatedBy = input.updatedBy ?? ''
   if (typeof updatedAt !== 'string' || typeof updatedBy !== 'string') throw fail('INVALID_APP', 'updatedAt', 'must be a string')
-  return { app, displayName, description, enabled, access, stage, members, apis, staticUpstream, updatedAt, updatedBy }
+  return { app, displayName, description, icon, iconColor, enabled, access, stage, members, apis, staticUpstream, updatedAt, updatedBy }
 }
 
 function validateApiUrl(value, field) {

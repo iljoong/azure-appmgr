@@ -84,6 +84,9 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
         audit('put-api', name)
         return json(res, 200, serializeApi(record), { ETag: record.etag })
       }
+      const { icon = existing?.icon, iconColor = existing?.iconColor } = input
+      input.icon = icon
+      input.iconColor = iconColor
       input.stage = existing?.stage ?? 'live'
       const record = await (existing ? registry.updateApp(input, actor, etag) : registry.createApp(input, actor))
       audit('put-app', name)

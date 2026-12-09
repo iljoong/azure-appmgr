@@ -1,4 +1,4 @@
-import { icon, uiPage } from './ui.mjs'
+import { appIconFields, icon, uiPage } from './ui.mjs'
 
 export function developerPage(user) {
   return uiPage({ title: '개발 중인 앱', user, page: 'developer', body: `
@@ -19,6 +19,7 @@ export function developerPage(user) {
     <div class="panel-heading"><h2 id="editor-title" tabindex="-1">편집</h2><button class="button compact icon-button" type="button" id="cancel-edit" aria-label="닫기" title="닫기">${icon('close')}</button></div>
     <form method="post" id="editor">
       <fieldset id="record-fields">
+        ${appIconFields()}
         <section class="form-group">
           <h3>기본 정보</h3>
           <label class="field"><span id="record-name-label">앱 ID</span><input id="record-name" name="name" required pattern="[a-z0-9][a-z0-9\\-]{1,30}" aria-describedby="record-name-hint"></label>

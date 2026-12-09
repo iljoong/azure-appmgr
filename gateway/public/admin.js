@@ -8,6 +8,8 @@ editorRow.className = 'editor-row'
 const editorCell = editorRow.insertCell()
 const form = $('editor')
 const appFields = $('app-fields')
+const appIconFields = $('app-icon-fields')
+const appIconPreview = $('app-icon-preview')
 const apiFields = $('api-fields')
 const sessionPanel = $('dev-sessions')
 const promoteDialog = $('promote-dialog')
@@ -183,6 +185,15 @@ function closeEditor(restoreFocus = false) {
   if (restoreFocus) (trigger?.isConnected ? trigger : $('add-record')).focus()
 }
 
+function showAppIconPreview() {
+  const base = $(`app-icon-shape-${nameInput.value}`)
+  const fallback = base?.dataset.defaultColor ? base : $('app-icon-shape-grid')
+  const shape = $(`app-icon-shape-${field('icon').value}`) ?? fallback
+  const color = field('iconColor').value
+  appIconPreview.className = `app-icon icon-color-${color === 'auto' ? fallback.dataset.defaultColor : color}`
+  appIconPreview.replaceChildren(shape.content.cloneNode(true))
+}
+
 function fillForm(group, key, record) {
   dirty = false
   form.reset()
@@ -193,8 +204,12 @@ function fillForm(group, key, record) {
   nameInput.readOnly = Boolean(key)
   $('editor-title').textContent = record ? `${recordTitle(group, record)} 편집` : app ? '앱 추가' : 'API 추가'
   appFields.hidden = appFields.disabled = !app
+  appIconFields.hidden = appIconFields.disabled = !app
   if (apiFields) apiFields.hidden = apiFields.disabled = app
   if (app) {
+    field('icon').value = record?.icon ?? 'auto'
+    field('iconColor').value = record?.iconColor ?? 'auto'
+    showAppIconPreview()
     field('displayName').value = record?.displayName ?? ''
     field('description').value = record?.description ?? ''
     if (!developer) {
@@ -246,6 +261,7 @@ function formRecord(group, key) {
   }
   const record = {
     app: key, displayName: field('displayName').value, description: field('description').value,
+    icon: field('icon').value, iconColor: field('iconColor').value,
     members: lines(field('members').value),
     apis: [...$('api-options').querySelectorAll('input:checked')].map(input => input.value),
     staticUpstream: field('staticUpstream').value.trim() || null,
@@ -327,7 +343,10 @@ for (const tab of groups) $(`${tab}-tab`)?.addEventListener('click', () => {
 })
 $('add-record').addEventListener('click', event => openEditor(undefined, event.currentTarget))
 $('cancel-edit').addEventListener('click', () => { if (!busy && allowDiscard()) closeEditor(true) })
-form.addEventListener('input', () => { dirty = true })
+form.addEventListener('input', event => {
+  dirty = true
+  if (!appIconFields.hidden && (event.target === nameInput || appIconFields.contains(event.target))) showAppIconPreview()
+})
 window.addEventListener('beforeunload', event => {
   if (dirty) event.preventDefault()
 })

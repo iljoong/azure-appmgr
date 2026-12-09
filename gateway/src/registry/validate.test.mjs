@@ -44,6 +44,15 @@ test('rejects a non-string app description', () => {
   assert.throws(() => validateApp({ app: 'todos', description: 123 }, options), { code: 'INVALID_APP', field: 'description' })
 })
 
+test('rejects values outside the built-in app icon and color catalogs', () => {
+  for (const [field, value] of [
+    ['icon', '<svg/>'], ['icon', 'toString'], ['icon', { id: 'grid' }], ['icon', 'search'],
+    ['iconColor', '#ff0000'], ['iconColor', '__proto__'], ['iconColor', 3],
+  ]) {
+    assert.throws(() => validateApp({ app: 'todos', [field]: value }, options), { code: 'INVALID_APP', field })
+  }
+})
+
 test('rejects reserved and malformed names', () => {
   for (const name of ['auth', 'gw', 'dev', 'api', 'app', 'healthz', 'A', '-x', 'a'.repeat(32)]) {
     assert.throws(() => validateApp({ app: name, displayName: 'x' }, options), { code: 'INVALID_APP', field: 'app' }, name)

@@ -231,6 +231,27 @@ test('promoted app leaves developer scope', async t => {
   assert.deepEqual(await (await call('/gw/api/dev/apps')).json(), [])
 })
 
+test('developer icon settings survive editing and promotion into the home catalog', async t => {
+  const { call, cookieFor } = await setup(t)
+  const appPath = '/gw/api/dev/apps/beta'
+  const created = await call('/gw/api/dev/apps', {
+    method: 'POST', body: { app: 'beta', icon: 'document', iconColor: 'blue' },
+  })
+  assert.equal(created.status, 201)
+  const { icon, iconColor } = await created.json()
+  assert.deepEqual({ icon, iconColor }, { icon: 'document', iconColor: 'blue' })
+  const updated = await call(appPath, {
+    method: 'PUT', headers: { 'if-match': created.headers.get('etag') }, body: { iconColor: 'slate' },
+  })
+  assert.equal(updated.status, 200)
+  const admin = cookieFor(['Gateway.Admin'])
+  const promoted = await call('/gw/api/apps/beta/promote', {
+    cookie: admin, method: 'POST', headers: { 'if-match': updated.headers.get('etag') }, body: { access: 'all' },
+  })
+  assert.equal(promoted.status, 200)
+  assert.match(await (await call('/')).text(), /href="\/app\/beta\/"[^>]*>\s*<span class="app-icon icon-document icon-color-slate"/)
+})
+
 test('delete requires If-Match and revokes dev sessions', async t => {
   const { call, etagFor, logs, revoked } = await setup(t)
   await create(call)
@@ -294,6 +315,19 @@ test('admin page has dev apps tab and promote dialog', async t => {
   const { call, cookieFor } = await setup(t)
   const html = await (await call('/gw/admin', { cookie: cookieFor(['Gateway.Admin']) })).text()
   for (const text of ['id="dev-apps-tab"', '앱(개발)', 'id="promote-dialog"', 'data-mode="admin"']) assert.ok(html.includes(text), text)
+})
+
+test('both app editors place named icon and color selects before basic information', async t => {
+  const { call, cookieFor } = await setup(t)
+  const admin = cookieFor(['Gateway.Admin'])
+  for (const [page, cookie] of [['dev', undefined], ['admin', admin]]) {
+    const html = await (await call(`/gw/${page}`, { cookie })).text()
+    const row = html.match(/<fieldset[^>]+id="app-icon-fields"[^>]*>([\s\S]*?)<\/fieldset>\s*<section[^>]*>\s*<h3>기본 정보<\/h3>/)?.[1]
+    assert.ok(row, page)
+    assert.match(row, /<span[^>]+role="img" aria-label="아이콘 미리보기"><svg[^>]+>[\s\S]*?<\/svg><\/span>\s*<select[^>]+name="icon"/)
+    assert.match(row, /<select[^>]+name="icon"[^>]*><option value="auto">.*?<option value="database">.*?<\/select>/)
+    assert.match(row, /<select[^>]+name="iconColor"[^>]*><option value="auto">.*?<option value="rose">.*?<\/select>/)
+  }
 })
 
 test('editor close and registration submit are accessible icon-only controls', async t => {

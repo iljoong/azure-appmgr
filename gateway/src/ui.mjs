@@ -1,13 +1,10 @@
 import { isAdmin, isDeveloper } from './registry/registry.mjs'
+import { appIconColors, appIcons, resolveAppIcon } from './app-icons.mjs'
 
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => entities[char])
 
 const icons = {
-  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-  dashboard: '<path d="M4 20V4m0 16h16M8 16v-4m4 4V8m4 8v-6m4 6V6"/>',
-  todos: '<rect x="5" y="4" width="14" height="16" rx="2"/><path d="m8 10 1.5 1.5L12 9m2 2h2m-8 5h8"/>',
-  sample: '<path d="M9 3h6m-5 0v7l-4.9 8a2 2 0 0 0 1.7 3h10.4a2 2 0 0 0 1.7-3L14 10V3M8 15h8"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
   settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="17" r="2" fill="currentColor"/>',
@@ -18,7 +15,7 @@ const icons = {
   promote: '<path d="m5 12 4 4L19 6"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
 }
-export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`
+export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${appIcons[name]?.[1] ?? icons[name]}</svg>`
 const productName = 'ACA 앱 매니저'
 const displayName = user => user.name?.trim() || user.username || '사용자'
 const roleBadges = [['Gateway.Admin', 'Admin'], ['Gateway.Developer', 'Dev'], ['Gateway.User', 'User']]
@@ -66,6 +63,22 @@ ${body}
 </body></html>`
 }
 
+export function appIconFields() {
+  const options = entries => entries.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')
+  const { shape, color } = resolveAppIcon({})
+  const templates = Object.keys(appIcons).map(name => {
+    const defaults = resolveAppIcon({ app: name })
+    const defaultColor = defaults.shape === name ? defaults.color : ''
+    return `<template id="app-icon-shape-${name}" data-default-color="${defaultColor}">${icon(name)}</template>`
+  }).join('')
+  return `<fieldset id="app-icon-fields" class="app-icon-fields" aria-label="아이콘" hidden disabled>
+          <span id="app-icon-preview" class="app-icon icon-color-${color}" role="img" aria-label="아이콘 미리보기">${icon(shape)}</span>
+          <select name="icon" aria-label="아이콘 모양"><option value="auto">모양: 자동</option>${options(Object.entries(appIcons).map(([name, [label]]) => [name, label]))}</select>
+          <select name="iconColor" aria-label="아이콘 색상"><option value="auto">색상: 자동</option>${options(Object.entries(appIconColors))}</select>
+          ${templates}
+        </fieldset>`
+}
+
 export function homePage(session, apps, listError) {
   const user = session?.user
   const body = user
@@ -75,9 +88,9 @@ ${apps.length ? `<label class="search" hidden>${icon('search')}<input type="sear
 ${listError ? '<p class="empty" role="status">앱 목록을 불러올 수 없습니다. 잠시 후 새로고침하세요.</p>' : ''}
 ${!listError && !apps.length ? '<p class="empty">사용할 수 있는 앱이 없습니다.</p>' : ''}
 ${apps.length ? `<ul class="app-grid">${apps.map(app => {
-    const appIcon = ['dashboard', 'todos', 'sample'].includes(app.app) ? app.app : 'grid'
+    const { shape, color } = resolveAppIcon(app)
     return `<li data-app-card><a href="/app/${encodeURIComponent(app.app)}/" class="app-card">
-<span class="app-icon icon-${appIcon}">${icon(appIcon)}</span>
+<span class="app-icon icon-${shape} icon-color-${color}">${icon(shape)}</span>
 <span class="app-card-copy"><strong>${escapeHtml(app.displayName)}</strong>${app.description ? `<span>${escapeHtml(app.description)}</span>` : ''}</span>${icon('arrow')}
 </a></li>`
   }).join('')}</ul><p class="empty" id="no-app-results" role="status" hidden>검색에 맞는 앱이 없습니다.</p>` : ''}

@@ -97,6 +97,25 @@ test('put then get app round trips', async t => {
   assert.equal((await call('/gw/api/apps/todos')).status, 404)
 })
 
+test('home uses saved icon and color overrides independently of the app ID defaults', async t => {
+  const { call, etagFor } = await setup(t, { seed: { apps: [{ app: 'todos' }, { app: 'custom' }] } })
+  const card = async app => (await (await call('/')).text()).split(`href="/app/${app}/"`)[1].split('</li>')[0]
+  assert.match(await card('todos'), /app-icon icon-todos icon-color-green/)
+  assert.match(await card('custom'), /app-icon icon-grid icon-color-purple/)
+
+  const path = '/gw/api/apps/todos'
+  const save = async body => call(path, { method: 'PUT', body, headers: { 'if-match': await etagFor(path) } })
+  assert.equal((await save({ icon: 'database', iconColor: 'rose' })).status, 200)
+  const { icon, iconColor } = await (await call(path)).json()
+  assert.deepEqual({ icon, iconColor }, { icon: 'database', iconColor: 'rose' })
+  assert.match(await card('todos'), /app-icon icon-database icon-color-rose"><svg[^>]+><ellipse/)
+
+  assert.equal((await save({ icon: 'auto' })).status, 200)
+  assert.match(await card('todos'), /app-icon icon-todos icon-color-rose/)
+  assert.equal((await save({ icon: 'folder', iconColor: 'auto' })).status, 200)
+  assert.match(await card('todos'), /app-icon icon-folder icon-color-green/)
+})
+
 test('rejects reserved name and bad upstream with field', async t => {
   const { call } = await setup(t)
   const reserved = await call('/gw/api/apps/gw', { method: 'PUT', body: { app: 'gw', displayName: 'x' } })
