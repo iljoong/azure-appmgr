@@ -1,6 +1,8 @@
 # Gateway 개발자 페이지·개발 앱 등록 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **보관용 · 개발 앱 관리 구현 기록.** 아래 체크박스는 당시 계획이며 현재 작업 목록이 아니다.
+> 현재 동작은 [게이트웨이 README](../../../gateway/README.md#레지스트리와-관리-화면)와
+> [구현 현황](../../research/single-gateway-bff-local-dev-design.md#구현-현황)을 참고한다.
 
 **Goal:** `Gateway.Developer` 사용자가 개발자 페이지(`/gw/dev`)에서 개발 앱을 만들고, 관리자가 "앱(개발)" 탭에서 편집·등록(운영 전환)한다. 생성은 원자적이고 수정은 ETag로 충돌을 막는다.
 
@@ -8,7 +10,7 @@
 
 **Tech Stack:** Node.js ≥22.18 ESM, `node:test`, `@azure/data-tables`, 서버 렌더링 HTML + `gateway/public/*.js`(인라인 스크립트 없음, CSP). 새 의존성 없음.
 
-**Spec:** `docs/superpowers/specs/2026-12-08-gateway-developer-apps-design.md`
+**Spec:** [Gateway 개발자 페이지·개발 앱 등록 설계](../specs/2026-12-08-gateway-developer-apps-design.md)
 
 ## Global Constraints
 

@@ -1,45 +1,39 @@
-# azure-pgapi
+# azure-appmgr
 
-Azure Container Apps에서 하나의 BFF 게이트웨이 뒤에 여러 클라이언트 앱을 두고, 게이트웨이가 주입한 사용자 토큰으로 백엔드 API(pgapi, Todo API)를 호출하는 구성입니다.
+**ACA 앱 매니저**는 Azure Container Apps(ACA)에 호스팅하는 여러 정적 웹 앱을 한 곳에서 등록하고 운영할 수 있게 해줍니다. BFF(Backend for Frontend)/Gateway 패턴을 적용해 앱마다 로그인과 토큰 처리를 구현할 필요 없이, 공통 게이트웨이가 Microsoft Entra ID 인증, 앱 접근 제어, 백엔드 API 연결을 맡습니다.
 
-- 앱과 API는 게이트웨이 재배포 없이 **레지스트리**(Azure Table Storage)에 등록하고, 관리 화면 `/gw/admin`에서 추가·수정·비활성화·삭제합니다. 변경은 최대 30초 안에 반영됩니다.
-- 정적 앱은 internal ingress의 nginx 컨테이너이고, 브라우저는 게이트웨이 주소(`/app/{app}/`)로만 접근합니다. 토큰은 브라우저에 전달되지 않습니다.
-- 로컬 Vite 개발 서버는 배포된 게이트웨이와 **개발 페어링**해 실제 로그인과 API를 씁니다.
+- **앱 등록과 운영:** 개발자는 `/gw/dev`에서 개발 앱을 관리하고, 관리자는 `/gw/admin`에서 앱과 API를 등록하거나 개발 앱을 운영으로 승격합니다. **레지스트리**(운영 Azure Table Storage, 로컬 파일) 변경에는 게이트웨이 재배포가 필요 없으며, 관리 화면에서 저장한 변경은 같은 인스턴스에 즉시 반영됩니다.
+- **공통 접속과 인증:** 사용자는 홈에서 권한이 있는 운영 앱을 열고, 브라우저는 공통 주소(`/app/{app}/`)로만 내부 nginx 앱에 접근합니다. 게이트웨이는 등록된 API로 요청을 전달할 때 사용자 위임 토큰을 붙이며, 토큰은 브라우저에 전달하지 않습니다.
+- **앱 개발:** React + Vite 스타터로 시작하고, 로컬 Vite 개발 서버를 게이트웨이와 **개발 페어링**해 실제 로그인과 앱에 등록된 API를 사용할 수 있습니다. 스타터는 기본적으로 백엔드 API를 호출하지 않습니다.
 
 ## 저장소 구조
 
 | 경로 | 내용 |
 |---|---|
-| `apps/` | 클라이언트 앱. 앱마다 독립된 `package.json`, `Dockerfile`, `.env`를 가집니다. |
-| `apps/dashboard/` | 대시보드 정적 앱(`/app/dashboard/`). [README](apps/dashboard/README.md) |
-| `apps/todos/` | Todos 정적 앱(`/app/todos/`). [README](apps/todos/README.md) |
-| `packages/gateway-dev/` | 로컬 개발 서버를 게이트웨이와 페어링하는 Vite plugin. [README](packages/gateway-dev/README.md) |
-| `gateway/` | Entra 로그인·세션·토큰 주입과 앱 레지스트리를 담당하는 BFF 게이트웨이. [README](gateway/README.md) |
-| `infra/` | Bicep(게이트웨이, 레지스트리 Storage, 정적 앱), 릴리스 스크립트. [Azure 배포 가이드](infra/README.md) |
-| `manual/` | 운영·개발 매뉴얼 |
-| `docs/` | 설계 검토 문서, 설계 명세·구현 계획(`docs/superpowers/`) |
+| `apps/starter-template/` | 로그인 프로필과 카운터를 제공하는 React + TypeScript + Vite 앱 스타터. 앱 설정·등록 요청·배포 스크립트와 [개발 플러그인](apps/starter-template/packages/gateway-dev/README.md)을 포함합니다. [README](apps/starter-template/README.md) |
+| `gateway/` | ACA 앱 매니저의 BFF/Gateway 서버. 앱 레지스트리와 관리 화면, Entra 로그인·세션, 앱 및 API 프록시를 담당합니다. [README](gateway/README.md) |
+| [`infra/`](infra/README.md) | 앱 매니저·레지스트리·정적 앱의 Bicep와 배포 참고 사항. 배포 현황은 로컬 `infra/deployments.md`에서만 관리합니다. |
+| [`manual/`](manual/README.md) | 앱 준비부터 등록·로컬 개발·배포까지 읽는 순서와 문서별 요약 |
+| [`docs/`](docs/README.md) | 구현 계획·설계 명세·리서치 목록과 구현 상태 |
 
 ## 매뉴얼
 
-| 문서 | 내용 |
-|---|---|
-| [게이트웨이와 앱 Azure 배포 가이드](manual/app-deployment-guide.md) | Entra 앱 등록부터 게이트웨이·정적 앱 배포, 업데이트·롤백, GitHub Actions |
-| [레지스트리 API·앱 등록 가이드](manual/registry-app-api-registration-guide.md) | `/gw/admin`으로 API·앱 등록, 필드 참조, 새 앱 추가, 개발 세션 관리 |
-| [로컬 개발과 개발 페어링 가이드](manual/local-dev-pairing-guide.md) | 로컬 Vite 개발 서버를 게이트웨이와 페어링, 새 앱 페어링 설정, 게이트웨이 로컬 실행 |
-| [게이트웨이 토큰 주입 방식 클라이언트 앱 개발 가이드](manual/client-app-gateway-token-guide.md) | 새 클라이언트 앱의 계약(경로, 로그인, API 호출) |
-| [대시보드-Gateway 인증 및 Access Token 흐름](manual/dashboard-gateway-auth-flow.md) | 로그인·세션·토큰 획득 흐름 상세 |
-| [Dashboard API 호출과 Authorization 헤더 흐름](manual/dashboard-api-authorization-header-flow.md) | API 요청에 토큰이 주입되는 과정 |
-| [BFF 확장 구조를 위한 인증 방식 전략](manual/bff-authentication-strategy.md) | 인증 방식 선택 배경 |
-| [Azure Container Apps 배포](infra/README.md) | Bicep 매개변수와 대안 경로 참조 |
+[매뉴얼 목차](manual/README.md)에서 앱 계약, 레지스트리 등록, 로컬 페어링, Azure 배포 순서로 시작하세요.
 
-설계 배경과 구현 현황은 [단일 Gateway BFF 설계](docs/research/single-gateway-bff-local-dev-design.md#구현-현황)를 참고하세요.
+설계 배경과 구현 현황은 [단일 Gateway BFF 설계](docs/research/single-gateway-bff-local-dev-design.md#구현-현황)를 참고하세요. 기존 Dashboard/Todos는 현재 저장소에 포함되지 않습니다.
+
+커밋된 스타터 파일만 별도로 내보내려면 저장소 루트에서 `git archive --format=zip --output=starter-template.zip HEAD:apps/starter-template`을 실행합니다.
 
 ## 검증
 
 ```powershell
-npm ci --prefix apps/dashboard; npm ci --prefix apps/todos; npm ci --prefix gateway
-Push-Location apps/dashboard; npm test; npm run lint; npm run build; Pop-Location
-npm test --prefix apps/todos; npm test --prefix packages/gateway-dev
-node --test infra/release.test.mjs
-npm test --prefix gateway; npm run lint --prefix gateway
+npm ci --prefix .\apps\starter-template
+npm run verify --prefix .\apps\starter-template
+npm test --prefix .\apps\starter-template\packages\gateway-dev
+npm ci --prefix .\gateway
+npm test --prefix .\gateway
+npm run lint --prefix .\gateway
+node --test .\infra\release.test.mjs
 ```
+
+GitHub Actions는 앱 매니저와 스타터를 검사합니다. 기존 앱 매니저는 [GitHub Actions와 Azure OIDC](manual/app-deployment-guide.md#8-github-actions로-릴리스)로 업데이트할 수 있고, 최초 설치와 클라이언트 앱 배포는 수동 절차를 따릅니다.

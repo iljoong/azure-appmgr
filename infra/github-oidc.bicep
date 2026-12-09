@@ -4,8 +4,8 @@ targetScope = 'resourceGroup'
 @maxLength(30)
 param prefix string
 param location string
-param githubRepository string
-param githubEnvironment string
+@description('Exact GitHub Actions OIDC sub claim for the protected deployment environment.')
+param githubSubject string
 
 resource deployIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = {
   name: '${prefix}-github-deploy-mi'
@@ -17,7 +17,7 @@ resource githubFederation 'Microsoft.ManagedIdentity/userAssignedIdentities/fede
   name: '${prefix}-github-deploy-fic'
   properties: {
     issuer: 'https://token.actions.githubusercontent.com'
-    subject: 'repo:${githubRepository}:environment:${githubEnvironment}'
+    subject: githubSubject
     audiences: [
       'api://AzureADTokenExchange'
     ]

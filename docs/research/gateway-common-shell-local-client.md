@@ -1,5 +1,10 @@
 # Cloud Gateway 공통 셸과 로컬 Client 연동 설계 검토
 
+> **보관용 · 미채택 설계안.** 아래 `현재`는 검토 당시 Dashboard Node 서버를 뜻한다.
+> iframe + postMessage와 공통 셸 HTML 주입 대신 개발 페어링과 Vite 프록시를 채택했다.
+> [선택 근거와 현재 구현](single-gateway-bff-local-dev-design.md#구현-현황),
+> [로컬 개발·페어링 절차](../../manual/client-app-development-guide.md#스타터로-페어링하기)를 참고한다.
+
 ## 1. 문서 목적
 
 이 문서는 다음 두 요구사항을 함께 검토한 결과를 정리한다.

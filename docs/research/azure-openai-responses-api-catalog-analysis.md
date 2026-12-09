@@ -1,12 +1,16 @@
 # Azure OpenAI Responses API의 API 카탈로그 등록·OpenAI SDK·SSE 호환성 분석
 
 - 조사일: 2026-12-09
-- 저장소 기준: `c1c5efc`
-- 범위: 현재 Gateway/BFF와 개발 프록시의 코드 분석, Microsoft/OpenAI/WHATWG 1차 자료 조사, 로컬 모의 upstream 실험. 애플리케이션 구현 변경과 실제 Azure 모델 호출·배포 검증은 포함하지 않는다.
+- 원조사 저장소 기준: `c1c5efc` (현재 체크아웃의 Git 이력에는 없음)
+- 범위: Gateway/BFF와 개발 프록시의 코드 분석, Microsoft/OpenAI/WHATWG 1차 자료 조사, 로컬 모의 upstream 실험. 애플리케이션 구현 변경과 실제 Azure 모델 호출·배포 검증은 포함하지 않는다.
+
+> **기술 검토 · 운영 기능 아님.** 현재 체크아웃에는 Azure OpenAI 예제 앱·카탈로그 항목이나 SDK 통합이 없다.
+> 아래 실험은 원조사 기록이다. 저장소 경로와 계약은 현재 코드에 맞췄으며 실제 Azure 인증·응답·ACA ingress는 검증하지 않았다.
+> `pgapi`와 `todo`는 [레지스트리 샘플](../../gateway/registry.sample.json)의 예시다.
 
 ## 1. 결론
 
-**Azure OpenAI Responses API를 `pgapi`, `todo`와 같은 API 카탈로그에 추가할 수 있다. SSE도 현재 프록시 구조에서 이미 증분 전달된다.** 별도의 WebSocket 서버나 Gateway 내부 OpenAI SDK는 필요하지 않다.
+**현재 카탈로그 스키마는 Azure OpenAI Responses API upstream 경로를 표현할 수 있으며, SSE 본문도 기존 프록시에서 증분 전달할 수 있다.** 실제 사용자 위임·카탈로그 등록·운영 호환 여부는 별도로 검증해야 한다. 이 경로 자체에 별도의 WebSocket 서버나 Gateway 내부 OpenAI SDK는 필요하지 않다.
 
 다만 다음 세 가지를 구분해야 한다.
 
@@ -84,7 +88,7 @@ Gateway와 로컬 개발 프록시는 모두 `node:http`/`node:https`와 `pipeli
 }
 ```
 
-`/gw/admin`의 API 카탈로그에서 위 값을 등록하고, 호출할 앱의 연결 API에 `aoai`를 추가한다. 기존 앱이라면 원래 `pgapi`/`todo` 항목을 유지한 채 추가해야 한다. 관리 API로 수정할 때는 기존 레코드를 GET한 뒤 ETag를 `If-Match`에 넣어 **전체 레코드**를 PUT한다. [R2][R9]
+검증용 앱에서 시도하려면 `/gw/admin`의 API 카탈로그에 위 레코드를 만들고, 해당 앱의 연결 API에 `aoai`를 추가한다. 기존 앱이라면 사용 중인 API 항목을 유지한다. 관리 API로 수정할 때는 기존 레코드를 GET한 뒤 ETag를 `If-Match`에 넣어 **전체 레코드**를 PUT한다. [R2][R9]
 
 ```text
 등록 upstream: .../openai/v1
@@ -154,11 +158,11 @@ OpenAI SDK의 `responses.create()`가 만드는 HTTP 요청을 전달할 수 있
 | Node/Python SDK에서 Gateway 직접 호출 | 기본 SDK의 Bearer key만으로는 인증되지 않음. 별도 Gateway 세션/개발 자격증명 또는 정식 서비스용 인증 설계 필요 |
 | Node/Python SDK에서 Azure 직접 호출 | Azure key 또는 Entra credential 사용. 이 경우 Gateway 카탈로그를 거치는 경로는 아님 |
 
-현재 쿠키 모드의 POST는 `Origin`이 Gateway와 같거나, Origin이 없을 때 `Sec-Fetch-Site: same-origin`이어야 한다. Node/Python SDK는 브라우저처럼 이 정보를 자동으로 넣지 않는다. 실제 로컬 모의 호출에서도 **유효한 쿠키만 넣은 POST는 403 `ORIGIN_NOT_ALLOWED`**였다. SDK 호환을 이유로 CSRF 검사를 없애거나 외부 호출자에게 헤더 위조를 인증 방식처럼 안내해서는 안 된다. [R2][R10]
+현재 Gateway 쿠키 모드의 POST는 `Origin`이 Gateway와 같아야 하며, `Origin`이 없거나 `null`이면 `Sec-Fetch-Site: same-origin`을 확인한다. 로컬 Vite 플러그인은 `Origin`이 없을 때만 이 검사로 대체한다. Node/Python SDK는 브라우저처럼 이 정보를 자동으로 넣지 않는다. 원조사의 로컬 모의 호출에서도 **유효한 쿠키만 넣은 POST는 403 `ORIGIN_NOT_ALLOWED`**였다. SDK 호환을 이유로 CSRF 검사를 없애거나 외부 호출자에게 헤더 위조를 인증 방식처럼 안내해서는 안 된다. [R2][R10]
 
 ### 4.2 브라우저 연동에 필요한 요소
 
-일반 JS SDK는 브라우저에서 `dangerouslyAllowBrowser: true` opt-in이 필요하다. 아래 예시는 비밀 없는 placeholder와 같은 출처 BFF만 사용하는 **클라이언트 측 연동 예시**다. Gateway 인증·Azure 권한 준비를 대체하지 않는다. OpenAI SDK 의존성은 호출 앱에만 추가하면 되고 Gateway에는 필요 없다. [S6]
+일반 JS SDK는 브라우저에서 `dangerouslyAllowBrowser: true` opt-in이 필요하다. 아래 예시는 비밀 없는 placeholder와 같은 출처 BFF만 사용하는 **연동 검토용 예시**다. 스타터에 그대로 복사하는 절차가 아니다. 스타터를 확장할 때는 [게이트웨이 계약](../../apps/starter-template/.github/references/gateway-contract.md#2-앱-계약)에 맞춰 스트리밍용 transport를 계약 계층에서 다뤄야 한다. 기존 `apiFetch`는 성공 응답을 JSON으로 읽으므로 SSE 본문을 직접 전달하지 않는다. Gateway 인증·Azure 권한 준비는 별개이며 OpenAI SDK 의존성은 호출 앱에만 필요하다. [S6]
 
 ```js
 import OpenAI from 'openai'
@@ -200,7 +204,7 @@ if (terminal !== 'response.completed') {
 }
 ```
 
-`BASE_URL`은 기존 Vite plugin이 설정하는 `/app/<app>/`이고 로컬·운영에서 같은 코드를 쓴다. 실제 UI는 delta를 누적하고, 취소 버튼에서 `controller.abort()`를 호출하며, `try/catch`로 SDK 오류·중단·불완전 응답을 구분한다. 예제의 `store: false`는 저장을 쓰지 않는 초기 검증 선택이며 모든 보존 정책을 끄는 옵션은 아니다. [R10][S1][S6]
+스타터는 `app.config.json`을 읽어 Vite `BASE_URL`을 `/app/<app>/`로 설정하며, 로컬·운영에서 같은 경로를 쓴다. 실제 UI는 delta를 누적하고, 취소 버튼에서 `controller.abort()`를 호출하며, `try/catch`로 SDK 오류·중단·불완전 응답을 구분한다. 예제의 `store: false`는 저장을 쓰지 않는 초기 검증 선택이며 모든 보존 정책을 끄는 옵션은 아니다. [R10][S1][S6]
 
 요구되는 계약은 다음과 같다.
 
@@ -330,7 +334,7 @@ Microsoft how-to는 스트림 도중 HTTP 200 상태에서 `error` 이벤트가 
 | `gateway/src/server.mjs` | 사용자 토큰 경로 재사용 | 인증 전략 분기와 API별 transport 정책 전달. 기존 접근 검사는 유지 |
 | `gateway/src/auth.mjs`, `gateway/index.mjs` | delegated MSAL 재사용 | 관리 ID·key credential provider 선택 시 추가 연결 |
 | `gateway/src/proxy.mjs` | raw streaming 재사용 | `api-key` 제거, SSE flush, timeout 선택·계측 |
-| `packages/gateway-dev/src/proxy.mjs`, `index.mjs` | 개발 페어링 재사용 | 공급자 key 제거, SSE flush, cloud와 맞는 timeout 옵션 |
+| `apps/starter-template/packages/gateway-dev/`의 `src/proxy.mjs`, `index.mjs` | 개발 페어링 재사용 | 공급자 key 제거, SSE flush, cloud와 맞는 timeout 옵션 |
 | `gateway/src/admin-page.mjs`, `gateway/public/admin.js` | 기존 폼으로 등록 | 새 필드의 편집·표시·PUT 본문 보존. 폼이 필드를 누락해 지우지 않게 함 |
 | 호출 앱의 API client·`package.json` | fetch 사용이면 SDK 불필요 | SDK를 쓸 앱에만 `openai` 추가하고 lockfile 갱신. SSE UI·중지·오류 처리 |
 | `infra/gateway*.bicep`, 환경 배포 구성 등 | delegated라면 AOAI용 MI 역할 불필요 | MI RBAC 또는 Key Vault secret 연결, 네트워크·환경 수준 ingress 정책 검토 |
@@ -391,10 +395,10 @@ Azure how-to는 기본 응답 보존 기간을 30일로 설명한다. `store: fa
 - [R4] [`gateway/src/registry/registry.mjs:35-76,146-159`](../../gateway/src/registry/registry.mjs#L35-L76): 직렬화, 재로드 시 검증, API 레코드 생성·수정.
 - [R5] [`gateway/src/auth.mjs:41-108`](../../gateway/src/auth.mjs#L41-L108), [`config.mjs:84-107`](../../gateway/src/config.mjs#L84-L107): Auth Code + PKCE, 기본 로그인 scope, 세션 계정의 silent token 취득.
 - [R6] [`gateway/index.mjs:1-60`](../../gateway/index.mjs#L1-L60): 현재 Azure credential 사용과 프로세스 메모리 세션·cache 구성.
-- [R7] [`packages/gateway-dev/src/proxy.mjs:1-83`](../../packages/gateway-dev/src/proxy.mjs#L1-L83): 개발 자격증명 주입, 401 처리, 응답 streaming, timeout과 중단 전파.
-- [R8] [`apps/dashboard/nginx.conf:1-29`](../../apps/dashboard/nginx.conf#L1-L29): 앱 nginx는 정적 파일 제공 역할.
+- [R7] [`apps/starter-template/packages/gateway-dev/src/proxy.mjs`](../../apps/starter-template/packages/gateway-dev/src/proxy.mjs): 개발 자격증명 주입, 401 처리, 응답 streaming, timeout과 중단 전파.
+- [R8] [`apps/starter-template/nginx.conf.template`](../../apps/starter-template/nginx.conf.template): 앱 nginx는 정적 파일 제공 역할.
 - [R9] [`gateway/src/admin.mjs:77-110`](../../gateway/src/admin.mjs#L77-L110), [`gateway/public/admin.js:243-250`](../../gateway/public/admin.js#L243-L250): ETag 기반 전체 PUT, 현재 API 폼이 보내는 필드.
-- [R10] [`packages/gateway-dev/index.mjs:16-104`](../../packages/gateway-dev/index.mjs#L16-L104): 로컬 same-origin과 페어링 credential 처리.
+- [R10] [`apps/starter-template/packages/gateway-dev/index.mjs`](../../apps/starter-template/packages/gateway-dev/index.mjs), [`vite.config.ts`](../../apps/starter-template/vite.config.ts): 로컬 same-origin, 페어링 credential, 앱 base 설정.
 - [R11] [`gateway/src/registry/table-store.mjs:8-51`](../../gateway/src/registry/table-store.mjs#L8-L51): `data: JSON.stringify(...)` 방식 저장.
 - [R12] [`infra/gateway.bicep:50-123`](../../infra/gateway.bicep#L50-L123): 현재 HTTP ingress, 선택된 관리 ID, 단일 replica 제한.
 

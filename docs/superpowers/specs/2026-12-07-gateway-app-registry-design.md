@@ -1,7 +1,12 @@
 # Gateway 앱 레지스트리·로컬 개발 페어링 설계
 
+> **보관용 · 레지스트리·페어링 MVP 명세.** 아래 `현재`와 Azure 검증 항목은 2026-12-07 당시 기준이다.
+> [후속 개발자 앱 설계](2026-12-08-gateway-developer-apps-design.md)에서 `dev`/`live` 단계,
+> `Gateway.Developer`, `If-Match` 및 승격을 추가했다.
+> 현재 계약은 [구현 현황](../../research/single-gateway-bff-local-dev-design.md#구현-현황)을 참고한다.
+
 근거 리서치: [단일 Cloud Gateway 기반 BFF와 독립 Client 앱 개발·배포 설계](../../research/single-gateway-bff-local-dev-design.md)
-(이하 "리서치"). 이 문서는 리서치 중 **이번에 구현할 범위**를 정한다.
+(이하 "리서치"). 이 문서는 리서치 중 **당시 MVP로 구현할 범위**를 정한다.
 
 ## 1. 의도와 배경
 
@@ -41,7 +46,7 @@
   Gateway 재배포 시 재로그인과 재페어링이 필요하다(기존 MVP 제약 그대로).
 - 공통 셸(`/gw/shell.js`) 주입, HTML 응답 변조, Gateway가 앱 응답에 적용하는 CSP
 - 앱 수명주기 4단계(`registered`/`preview`/`production`/`suspended`)와 운영 승인 절차
-- iframe + postMessage bridge 검토안(`gateway-common-shell-local-client.md`)
+- [iframe + postMessage bridge 검토안](../../research/gateway-common-shell-local-client.md)
 
 ## 4. 안티 목표 (실패로 간주)
 
@@ -229,15 +234,15 @@ API 카탈로그 레코드:
 
 ## 8. 인프라와 배포
 
-**현재 Azure 상태(2026-12-07 확인):** 리소스 그룹에는 Todo API(`ikcaldova-todoapi-vnet`, external)와
-기존 Dashboard(`ikapiclient`, external, 포트 3000)만 있다. Gateway는 아직 Azure에 배포되어 있지 않다.
+**당시 Azure 상태(2026-12-07 확인):** 리소스 그룹에는 Todo API(external)와
+기존 Dashboard(external, 포트 3000)만 있었다. Gateway는 아직 Azure에 배포되어 있지 않았다.
 
 **배포 방식(내 판단):**
 
 - 브랜치에서 운영자가 수동으로 배포한다(Bicep + `az`, `infra/README.md` 절차). 그다음 merge하고, 이후 릴리스는 CD로 한다.
   Gateway가 새로 생기므로 기존 서비스를 중단할 일이 없다.
 - Dashboard와 Todos는 **새 Container App `dashboard`, `todos`**(internal, nginx 8080)로 배포한다.
-  기존 `ikapiclient`는 건드리지 않는다. 검증이 끝난 뒤 삭제할지는 사용자가 정한다(이번 범위 아님).
+  기존 Dashboard는 건드리지 않는다. 검증이 끝난 뒤 삭제할지는 사용자가 정한다(이번 범위 아님).
 - GitHub 변수 `ACA_APP_NAME`은 target별 이름(`dashboard`, `todos`)으로 대체한다.
 - Entra 수동 작업(사용자): Gateway 앱 등록에 `https://<gateway-fqdn>/auth/callback` redirect URI를 추가한다.
 

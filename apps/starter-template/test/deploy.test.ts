@@ -165,7 +165,9 @@ describe.skipIf(!shell)('scripts/deploy.ps1', { timeout: 60_000 }, () => {
   test('refuses to overwrite an existing app without fqdn record unless -Force', () => {
     const refused = deploy({ appExists: true })
     expect(refused.result.status).not.toBe(0)
-    expect(refused.output).toContain(`Container App '${app}' already exists and was not deployed from this project. Use -Force if it is yours.`)
+    expect(squash(refused.output)).toContain(
+      squash(`Container App '${app}' already exists and was not deployed from this project. Use -Force if it is yours.`),
+    )
     expect(refused.calls.some(isCall('deployment'))).toBe(false)
     expect(refused.calls.some(isCall('acr', 'build'))).toBe(false)
 

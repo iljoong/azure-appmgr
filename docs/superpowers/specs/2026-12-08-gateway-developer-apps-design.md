@@ -1,6 +1,10 @@
 # Gateway 개발자 페이지·개발 앱 등록 설계
 
-> 상태: 사용자 확인 완료(2026-12-08). REST API 등록은 범위 밖(별도 등록 페이지 예정).
+> **보관용 · 2026-12-08 승인 설계.** `dev`/`live`, `/gw/dev`, ETag 및 관리자 승격의 설계 근거다.
+> 현재 구현은 개발 세션 조회·취소와 `app.config.json` 다운로드도 제공한다.
+> 외부 클라이언트용 Bearer 등록은 이 설계의 범위 밖이며 현재 구현되어 있지 않다.
+> 사용 절차는 [레지스트리 안내](../../../manual/registry-app-api-registration-guide.md)와
+> [스타터 README](../../../apps/starter-template/README.md)를 참고한다.
 
 ## 1. 의도
 

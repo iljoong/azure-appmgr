@@ -1,5 +1,9 @@
 # BFF 게이트웨이 설계
 
+> **보관용 · 대체됨.** 초기 BFF 설계다. 대시보드 Node 중계·정적 라우트 JSON·로컬 L1/L2는 당시 기준이다.
+> 후속 [레지스트리·페어링 설계](2026-12-07-gateway-app-registry-design.md)에서 정적 앱과 카탈로그 API의 경로를 분리했다.
+> 현재 경로·인증·앱 구성은 [구현 현황](../../research/single-gateway-bff-local-dev-design.md#구현-현황)을 참고한다.
+
 ## 배경과 목적
 
 현재 대시보드는 단일 ACA 앱(external ingress)이다. Node 서버(`server/index.mjs`)가 SPA 정적 파일, 공개 SPA 설정(`/auth/config`), `POST /api/rows` 중계를 제공하고, 브라우저의 `@azure/msal-browser`가 PKCE로 로그인해 액세스 토큰을 `sessionStorage`에 보관한다.

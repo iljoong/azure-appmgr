@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 
-export async function smoke(origin, configured = true, releaseId, app = 'todos') {
+export async function smoke(origin, configured = true, releaseId, app = 'starter') {
   const request = async (path, status, options) => {
     const response = await fetch(new URL(path, origin), {
       redirect: 'manual', signal: AbortSignal.timeout(8000), ...options,
@@ -14,6 +14,7 @@ export async function smoke(origin, configured = true, releaseId, app = 'todos')
   }
   const health = await (await request(`/healthz?release=${encodeURIComponent(releaseId ?? '')}`, 200, { cache: 'no-store' })).json()
   assert.equal(health.status, 'ok')
+  assert.equal(health.registry, 'ok', 'The app registry is unavailable.')
   if (releaseId && health.release !== releaseId) throw new Error('Ingress is not serving the requested release.')
   const appPath = `/app/${app}/`
   const nav = await request(appPath, 302, { headers: { accept: 'text/html' } })

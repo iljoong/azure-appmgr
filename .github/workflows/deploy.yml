@@ -3,14 +3,10 @@ name: Deploy to Azure Container Apps
 on:
   workflow_dispatch:
     inputs:
-      target:
-        description: Container app to release
-        required: true
-        type: choice
-        options:
-          - gateway
-          - dashboard
-          - todos
+      deploy:
+        description: Release the app manager after verifying Azure OIDC
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +20,7 @@ jobs:
     needs: verify
     environment: production
     concurrency:
-      group: aca-production-${{ inputs.target }}
+      group: aca-production-gateway
       cancel-in-progress: false
     runs-on: ${{ vars.ACA_DEPLOY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
@@ -32,34 +28,34 @@ jobs:
       contents: read
       id-token: write
     env:
-      RESOURCE_GROUP_NAME: ${{ vars.RESOURCE_GROUP_NAME }}
-      ACA_ENVIRONMENT_NAME: ${{ vars.ACA_ENVIRONMENT_NAME }}
-      GATEWAY_APP_NAME: ${{ vars.GATEWAY_APP_NAME }}
-      DASHBOARD_APP_NAME: ${{ vars.DASHBOARD_APP_NAME }}
-      TODOS_APP_NAME: ${{ vars.TODOS_APP_NAME }}
-      RELEASE_TARGET: ${{ inputs.target }}
-      CONTAINER_REGISTRY_NAME: ${{ vars.CONTAINER_REGISTRY_NAME }}
-      PREFIX: ${{ vars.PREFIX }}
+      RESOURCE_GROUP_NAME: ${{ secrets.RESOURCE_GROUP_NAME }}
+      ACA_ENVIRONMENT_NAME: ${{ secrets.ACA_ENVIRONMENT_NAME }}
+      GATEWAY_APP_NAME: ${{ secrets.GATEWAY_APP_NAME }}
+      CONTAINER_REGISTRY_NAME: ${{ secrets.CONTAINER_REGISTRY_NAME }}
     steps:
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify the deployment identity can read the target resources
+        run: |
+          az containerapp env show --resource-group "$RESOURCE_GROUP_NAME" --name "$ACA_ENVIRONMENT_NAME" --only-show-errors --output none
+          az containerapp show --resource-group "$RESOURCE_GROUP_NAME" --name "$GATEWAY_APP_NAME" --only-show-errors --output none
+          az acr show --name "$CONTAINER_REGISTRY_NAME" --only-show-errors --output none
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: inputs.deploy
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: inputs.deploy
         with:
           node-version: '24'
       - name: Build release image
+        if: inputs.deploy
         run: |
           release_id="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          case "$RELEASE_TARGET" in
-            gateway) docker build --tag aca-release:local --build-arg "RELEASE_ID=$release_id" gateway ;;
-            dashboard) docker build --tag aca-release:local --build-arg "RELEASE_ID=$release_id" --file apps/dashboard/Dockerfile . ;;
-            todos) docker build --tag aca-release:local --file apps/todos/Dockerfile . ;;
-            *) echo "Unknown target: $RELEASE_TARGET" >&2; exit 1 ;;
-          esac
-      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          docker build --tag aca-release:local --build-arg "RELEASE_ID=$release_id" gateway
       - name: Publish image and roll out revision
+        if: inputs.deploy
         run: node infra/release.mjs

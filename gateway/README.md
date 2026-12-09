@@ -1,6 +1,8 @@
-# 앱 게이트웨이 (BFF)
+# ACA 앱 매니저: BFF/Gateway
 
-Entra ID 로그인과 토큰을 서버에서만 다루는 Node.js 게이트웨이입니다. 브라우저는 HttpOnly 세션 쿠키만 가지며, 게이트웨이가 레지스트리(앱·API 카탈로그)를 보고 `/app/{app}/*` 요청을 프록시합니다. 정적 파일은 앱의 `staticUpstream`으로, `/app/{app}/api/{api}/*`는 API 카탈로그의 upstream으로 사용자의 액세스 토큰을 `Authorization: Bearer`로 붙여 전달합니다.
+이 Node.js 서버는 Azure Container Apps(ACA)에 호스팅하는 정적 웹 앱을 한 곳에서 등록하고 운영하는 **ACA 앱 매니저**의 BFF/Gateway입니다. 관리자는 `/gw/admin`에서 앱과 API를 등록하거나 개발 앱을 운영으로 승격하고, 개발자는 `/gw/dev`에서 개발 앱을 관리합니다. 앱과 API는 서버를 다시 배포하지 않고 레지스트리에서 변경할 수 있습니다.
+
+게이트웨이는 Entra ID 로그인과 토큰을 서버에서 처리하고, 브라우저에는 HttpOnly 세션 쿠키만 전달합니다. 레지스트리(앱·API 카탈로그)를 기준으로 `/app/{app}/*`의 정적 파일 요청은 앱의 `staticUpstream`으로 전달합니다. `/app/{app}/api/{api}/*` 요청은 API 카탈로그의 upstream으로 보내며, 이때 사용자의 액세스 토큰을 `Authorization: Bearer`로 붙입니다.
 
 ```text
 브라우저 ──쿠키──▶ 게이트웨이(external) ──(토큰 없음)──▶ 정적 앱(internal)

@@ -1,0 +1,37 @@
+# ACA 앱 매니저 문서 인덱스
+
+구현 계획, 설계 명세, 리서치와 각 문서의 구현 상태를 정리합니다. 상태는 이 저장소의 코드·설정 기준이며 실제 Azure 배포 여부를 뜻하지 않습니다. 현행 동작과 절차는 [게이트웨이 README](../gateway/README.md), [스타터 README](../apps/starter-template/README.md), [운영·개발 매뉴얼](../manual/README.md)을 참고하세요.
+
+- **구현됨**: 표에 적힌 핵심 범위가 현재 코드에 있습니다. 역사 문서의 세부 절차는 다를 수 있습니다.
+- **부분 구현**: 연구나 설계의 일부만 현재 코드에 있습니다.
+- **대체됨**: 당시 계획·설계이며 후속 구현으로 대체되었습니다. 과거 체크리스트는 현재 작업 목록이 아닙니다.
+- **미구현**: 현재 저장소에 해당 기능이 없습니다. **미채택**은 다른 방식을 선택한 연구안을 뜻합니다.
+
+## 구현 계획
+
+| 문서 | 상태 | 현재 범위 |
+| --- | --- | --- |
+| [2026-12-04 · Azure Container Apps 배포](superpowers/plans/2026-12-04-azure-container-apps-deployment.md) | 대체됨 | 단독 Dashboard Node 서버 배포 계획. 현행은 게이트웨이와 독립 정적 앱을 배포합니다. |
+| [2026-12-04 · BFF 게이트웨이](superpowers/plans/2026-12-04-bff-gateway.md) | 대체됨 | BFF는 유지되지만 정적 라우트 설정, Dashboard 중계, 초기 로컬 실행 방식은 레지스트리·페어링으로 대체되었습니다. |
+| [2026-12-07 · 앱 레지스트리·개발 페어링](superpowers/plans/2026-12-07-gateway-app-registry.md) | 구현됨 | 앱·API 카탈로그, 관리 화면, Vite 개발 페어링. 당시 Dashboard/Todos 앱은 현재 저장소에 없습니다. |
+| [2026-12-08 · 개발자 페이지·개발 앱 등록](superpowers/plans/2026-12-08-gateway-developer-apps.md) | 구현됨 | 개발 앱 관리와 `dev` → `live` 승격, ETag 동시성 제어. 외부 Bearer 등록은 계획 범위에서 제외되었습니다. |
+| [2026-12-08 · 독립 앱 스타터와 AI 코딩 지침](superpowers/plans/2026-12-08-app-template-harness.md) | 구현됨 | React/TypeScript 스타터, 계약 검사, 등록 요청, 페어링·배포 도구. 당시 `pgapi` 예제는 현행 스타터에 포함되지 않습니다. |
+
+## 설계 명세
+
+| 문서 | 상태 | 현재 범위 |
+| --- | --- | --- |
+| [2026-12-04 · BFF 게이트웨이 설계](superpowers/specs/2026-12-04-bff-gateway-design.md) | 대체됨 | 중앙 로그인과 토큰 처리는 유지합니다. 앱·API 프록시와 로컬 개발은 후속 설계를 따릅니다. |
+| [2026-12-07 · 앱 레지스트리·로컬 개발 페어링 설계](superpowers/specs/2026-12-07-gateway-app-registry-design.md) | 구현됨 | 파일·Azure Table Storage 레지스트리, 정적 앱·API 라우팅 분리, 로컬 페어링. |
+| [2026-12-08 · 개발자 페이지·개발 앱 등록 설계](superpowers/specs/2026-12-08-gateway-developer-apps-design.md) | 구현됨 | `dev`/`live`, 역할·멤버 권한, ETag, 관리자 승격. 이후 개발 세션 관리와 설정 다운로드가 추가되었습니다. |
+| [2026-12-08 · 독립 앱 스타터 설계](superpowers/specs/2026-12-08-app-template-harness-design.md) | 구현됨 | 독립 실행·배포, 앱 설정과 게이트웨이 계약, 등록 요청. 후속 `app.config.json` 다운로드의 현행 계약도 기록합니다. |
+
+## 리서치
+
+| 문서 | 상태 | 현재 범위 |
+| --- | --- | --- |
+| [공통 셸과 로컬 클라이언트 연동](research/gateway-common-shell-local-client.md) | 미채택 | iframe·`postMessage` 브리지와 HTML 셸 주입 대신 개발 페어링·Vite 프록시를 선택했습니다. |
+| [단일 Gateway BFF와 독립 앱 개발·배포](research/single-gateway-bff-local-dev-design.md) | 부분 구현 | 독립 앱 호스팅·페어링·개발 앱 관리는 구현되었습니다. 네 단계 수명주기, 별도 승인 워크플로, Redis 세션은 미구현입니다. |
+| [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 미구현 | 전용 카탈로그 항목과 SDK 연동은 없습니다. 기존 프록시의 SSE 전달은 모의 공급자로 확인했으며 실제 Azure 인증·ACA 환경 검증은 남아 있습니다. |
+
+**배포 자동화:** [CI](../.github/workflows/ci.yml)는 앱 매니저와 스타터를 검사하고, [배포 워크플로](../.github/workflows/deploy.yml)는 Azure OIDC로 기존 앱 매니저를 업데이트합니다. 최초 설치와 개별 클라이언트 앱 배포는 [배포 가이드](../manual/app-deployment-guide.md)를 따릅니다.

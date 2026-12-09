@@ -1,6 +1,8 @@
 # Gateway 앱 레지스트리·개발 페어링 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **보관용 · 레지스트리·페어링 MVP 구현 기록.** 아래 체크리스트, 워크트리, Dashboard/Todos 배포 대상은 당시 기준이다.
+> 앱 단계·권한·ETag는 [후속 개발자 앱 설계](../specs/2026-12-08-gateway-developer-apps-design.md)에서 확장되었다.
+> 현재 앱 경로와 절차는 [구현 현황](../../research/single-gateway-bff-local-dev-design.md#구현-현황)을 참고한다.
 
 **Goal:** Gateway를 재시작하지 않고 앱·API를 추가하고 관리할 수 있게 동적 레지스트리, 관리 화면, 개발 페어링을 구현한다. Dashboard와 Todos는 정적 SPA로 마이그레이션해 Azure에서 검증한다.
 
@@ -8,7 +10,7 @@
 
 **Tech Stack:** Node.js ≥22.18 ESM, `node:http`, `node:test`, `@azure/msal-node`, `@azure/data-tables`, `@azure/identity`, Vite 8, React 19(Dashboard), nginx(unprivileged), Bicep, GitHub Actions.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-gateway-app-registry-design.md`
+**Spec:** [Gateway 앱 레지스트리·로컬 개발 페어링 설계](../specs/2026-12-07-gateway-app-registry-design.md)
 
 ## Global Constraints
 

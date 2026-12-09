@@ -5,15 +5,6 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { smoke as gatewaySmoke } from '../gateway/smoke.mjs'
 
-const skipSmoke = async () => console.log('HTTP smoke skipped: internal ingress; revision health verified.')
-
-export function selectTarget(env) {
-  if (env.RELEASE_TARGET === 'gateway') return { app: env.GATEWAY_APP_NAME, smoke: gatewaySmoke }
-  if (env.RELEASE_TARGET === 'dashboard') return { app: env.DASHBOARD_APP_NAME, smoke: skipSmoke }
-  if (env.RELEASE_TARGET === 'todos') return { app: env.TODOS_APP_NAME, smoke: skipSmoke }
-  throw new Error('RELEASE_TARGET must be gateway, dashboard or todos.')
-}
-
 function pinnedWeights(traffic) {
   if (!Array.isArray(traffic) || !traffic.length || traffic.some((entry) =>
     entry.latestRevision || entry.label || !/^[a-z0-9][a-z0-9-]*$/.test(entry.revisionName ?? '')
@@ -63,7 +54,8 @@ export async function release({ group, environment, app, registry, sha, runId, a
   for (let poll = 0; poll < 48; poll++) {
     const revisions = await az('containerapp', 'revision', 'list', ...target)
     const state = revisions.find(({ name }) => name === revision)?.properties
-    if (state?.active && state.healthState === 'Healthy' && state.runningState === 'Running' && state.provisioningState === 'Provisioned') {
+    if (state?.active && state.healthState === 'Healthy' && state.provisioningState === 'Provisioned'
+      && ['Running', 'RunningAtMaxScale'].includes(state.runningState)) {
       ready = true
       break
     }
@@ -121,11 +113,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     return output ? JSON.parse(output) : undefined
   }
   const env = process.env
-  const target = selectTarget(env)
   const deployed = await release({
     group: env.RESOURCE_GROUP_NAME,
     environment: env.ACA_ENVIRONMENT_NAME,
-    app: target.app,
+    app: env.GATEWAY_APP_NAME,
     registry: env.CONTAINER_REGISTRY_NAME,
     sha: env.GITHUB_SHA,
     runId: env.GITHUB_RUN_ID,
@@ -137,10 +128,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await run('docker', 'tag', 'aca-release:local', taggedImage)
       await run('docker', 'push', taggedImage)
     },
-    smoke: target.smoke,
+    smoke: gatewaySmoke,
     wait: delay,
   })
   const result = `Commit: ${env.GITHUB_SHA}\n\nImage: ${deployed.image}\n\nRevision: ${deployed.revision}\n\nPrevious routing: ${deployed.previous.join(' ')}\n`
-  if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, result)
+  if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, `App manager released from commit ${env.GITHUB_SHA}.\n`)
   console.log(result)
 }

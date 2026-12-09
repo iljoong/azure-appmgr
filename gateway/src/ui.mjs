@@ -19,6 +19,7 @@ const icons = {
   download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
 }
 export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`
+const productName = 'ACA 앱 매니저'
 const displayName = user => user.name?.trim() || user.username || '사용자'
 const roleBadges = [['Gateway.Admin', 'Admin'], ['Gateway.Developer', 'Dev'], ['Gateway.User', 'User']]
 
@@ -38,7 +39,7 @@ function initials(user) {
 function header(user, page) {
   const alias = user ? escapeHtml(initials(user)) : ''
   return `<header class="topbar">
-<a class="brand" href="/">${icon('grid')}<span>앱 게이트웨이</span></a>
+<a class="brand" href="/">${icon('grid')}<span>${productName}</span></a>
 ${user ? `<div class="top-actions">
 ${isDeveloper(user) ? `<a class="admin-link" href="/gw/dev"${page === 'developer' ? ' aria-current="page"' : ''}>${icon('code')} 개발자</a>` : ''}
 ${isAdmin(user) ? `<a class="admin-link" href="/gw/admin"${page === 'admin' ? ' aria-current="page"' : ''}>${icon('settings')} 관리자</a>` : ''}
@@ -81,6 +82,6 @@ ${apps.length ? `<ul class="app-grid">${apps.map(app => {
 </a></li>`
   }).join('')}</ul><p class="empty" id="no-app-results" role="status" hidden>검색에 맞는 앱이 없습니다.</p>` : ''}
 </section></main>`
-    : '<main class="shell greeting"><h1>앱 게이트웨이</h1><p>로그인하고 업무에 필요한 앱을 열어보세요.</p><a class="button primary login-link" href="/auth/login">로그인</a></main>'
-  return uiPage({ title: '앱 게이트웨이', user, body })
+    : `<main class="shell greeting"><h1>${productName}</h1><p>Azure Container Apps에 호스팅된 앱을 한 곳에서 이용하고 관리하세요.</p><a class="button primary login-link" href="/auth/login">로그인</a></main>`
+  return uiPage({ title: productName, user, body })
 }

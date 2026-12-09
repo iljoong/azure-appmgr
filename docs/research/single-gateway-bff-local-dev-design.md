@@ -1,5 +1,7 @@
 # 단일 Cloud Gateway 기반 BFF와 독립 Client 앱 개발·배포 설계
 
+> **문서 상태:** [구현 현황](#구현-현황)만 현재 체크아웃 기준이다. 나머지는 당시의 요구사항과 설계 대안을 보존한 기록이며, 현재 운영 절차나 미완료 작업 목록이 아니다.
+
 ## 1. 문서 목적
 
 이 문서는 하나의 Cloud Gateway(BFF)가 여러 독립 Client 앱의 인증과 백엔드 API 호출을
@@ -9,40 +11,45 @@
 셀프서비스 등록 → 로컬 개발 → ACA 배포(미리보기) → 운영 승인 → 운영
 ```
 
-현재 저장소의 `gateway/`는 이 구조의 검증용 구현이다. 기존 검토 문서
+이 설계는 `gateway/`를 기반으로 검토했다. 기존 검토 문서
 [`gateway-common-shell-local-client.md`](gateway-common-shell-local-client.md)의
 iframe + postMessage bridge 방식은 이 유스케이스 기준으로 재평가해 4장에서 대안을 제시한다.
 
 ## 구현 현황
 
-이 문서의 설계 중 MVP 범위는
-[설계 명세](../superpowers/specs/2026-12-07-gateway-app-registry-design.md)와
-[구현 계획](../superpowers/plans/2026-12-07-gateway-app-registry.md)으로 구체화되어
-`copilot/gateway-registry` 브랜치에 구현되었고, Azure에 배포해 검증했다. 아래 본문(2~16장)은
-리서치 원문으로 유지하며, 실제 구현과의 대응은 다음과 같다.
+2026-12-09 체크아웃의 코드 기준이며, Azure 리소스 상태나 실제 배포 여부는 확인하지 않았다.
+아래 본문(2~16장)에 나오는 Dashboard/Todos와 파일 경로는 당시 설계의 예시다.
 
-| 설계 항목 | 구현 |
+| 영역 | 현재 구현 |
 |---|---|
-| 단일 Gateway 라우팅·token 주입(8.1) | `gateway/`. `/app/{app}/api/{api}/*`만 Bearer 주입, 정적 경로는 토큰 없이 internal upstream으로 전달 |
-| 앱 레지스트리·API 카탈로그(5.2, 5.3, 8.3) | Azure Table Storage `apps`, `apis`. 캐시 TTL 30초 + 백그라운드 갱신, 관리자 변경은 즉시 반영. 게이트웨이 재시작 없이 앱 추가·비활성화·삭제 |
-| 관리 API·화면 | `/gw/api/apps`, `/gw/api/apis`(GET·PUT·DELETE), 관리 화면 `/gw/admin`, 앱 역할 `Gateway.Admin` |
-| 개발 페어링(7장) | 게이트웨이 `/dev/pair`, `/dev/token`과 Vite plugin `packages/gateway-dev`. 1회용 code 60초 + PKCE, 개발 세션 유휴 2시간·절대 12시간 |
-| 독립 Client 앱(3.1) | `apps/dashboard`(React), `apps/todos`(Vite multi-page). 둘 다 nginx 정적 이미지, internal ingress |
-| ACA 호스팅(9장) | `infra/*.bicep`(gateway, registry, keyvault, identity, app), digest 배포, revision 고정, `deploy.yml` 수동 릴리스 |
+| 라우팅·인증 | `/app/{app}/api/{api}/*`에서 앱의 `apis`와 접근 권한을 검사하고 사용자 위임 Bearer 토큰을 주입한다. 정적 경로에는 토큰·쿠키를 전달하지 않는다. |
+| 레지스트리·API 카탈로그 | Azure Table Storage(`apps`, `apis`) 또는 로컬 JSON 파일. 기본 TTL(30초)이 지나면 다음 조회가 마지막 캐시를 반환하면서 백그라운드 갱신을 시작한다. 게이트웨이의 관리 쓰기는 성공 시 로컬 캐시에 반영된다. |
+| 관리·개발자 페이지 | `/gw/admin`은 `Gateway.Admin`, `/gw/dev`는 `Gateway.Developer` 또는 관리자용이다. 개발자 생성 앱은 `stage: dev`, `enabled: true`, `access: members`가 강제되며, 활성 개발 앱은 멤버·관리자만 접근한다. 관리자가 **앱(개발)** 탭에서 `live`로 승격할 수 있다. 기존 레코드의 수정·삭제 및 승격에는 `If-Match`가 필요하다. |
+| 로컬 페어링 | `/dev/pair`, `/dev/token`과 스타터에 포함된 [Vite 플러그인](../../apps/starter-template/packages/gateway-dev/README.md). 1회용 code(60초)와 PKCE를 사용하며 개발 세션은 유휴 2시간·절대 12시간이다. 기본 callback 포트는 `5173-5179`다. |
+| 클라이언트 앱 | [스타터 템플릿](../../apps/starter-template/README.md)만 포함한다. React/Vite와 nginx 정적 이미지, 페어링 및 독립 배포 스크립트를 제공한다. `/gw/dev`에서 앱의 `app.config.json`을 내려받을 수 있다. Dashboard/Todos 소스는 없으며 레지스트리 샘플의 항목은 예시다. |
+| ACA·세션 | `infra/`에 Bicep과 릴리스 도구가 있다. 게이트웨이는 단일 replica이며 브라우저·개발 세션과 MSAL 캐시는 프로세스 메모리에 있으므로 재시작·revision 변경 시 재로그인·재페어링이 필요하다. |
 
-설계와 달라진 점:
+연구의 네 단계 수명주기(`registered`/`preview`/`production`/`suspended`), 별도 승인 워크플로,
+공통 셸·iframe 브리지, Redis 세션은 현재 구현에 포함되지 않는다. `/gw/dev`는 쿠키 세션을
+사용하는 셀프서비스 화면이지 외부 클라이언트용 Bearer 등록 API가 아니다.
+개발 앱도 게이트웨이와 같은 출처로 서빙되므로 `dev` 상태나 승격 절차가 코드 격리를 제공하지 않는다.
+[게이트웨이 신뢰 경계](../../gateway/README.md#신뢰-경계)에 따라 신뢰할 수 있는 앱만 등록·열어야 한다.
 
-- **수명주기 축소**: 5.1의 상태(미리보기·승인)와 운영 승인(6.5), `Gateway.Developer` 역할, 셀프서비스 CLI, 공통 셸(8.5)은 구현하지 않았다. 앱은 `enabled`와 `access`(`all`|`members`)만 가지며, `members`는 UPN 또는 Entra object id다.
-- **관리 API**: 생성·수정 모두 `PUT`(전체 교체)이며 `POST`는 없다.
-- **세션**: Redis 없이 단일 replica 메모리 세션이다(8.4). 게이트웨이 revision이 바뀌면 사용자와 개발자 모두 다시 로그인·페어링한다.
-- **포트**: 개발 callback 허용 포트는 `GATEWAY_DEV_PORTS`(기본 `5173-5179`)이며 dashboard `5173`, todos `5174`를 쓴다.
-- **API `devUpstream`**: 레코드 필드로 지원하지만 검증 환경에서는 `null`로 두었다.
-- **네트워크 정책 대응**: 관리 그룹 정책이 Key Vault·Storage 공용 접근을 막는 구독을 위해 Key Vault와 레지스트리 Table의 private endpoint, ARM으로 시크릿을 등록하는 `keyvault-secret.bicep`을 추가했다. 이 경로에서는 seed 스크립트 대신 `/gw/admin`으로 초기 데이터를 등록한다.
-- **Origin 검사 수정**: `Referrer-Policy: no-referrer` 페이지의 form은 `Origin: null`을 보내 페어링 **연결**과 로그아웃이 403 `ORIGIN_NOT_ALLOWED`가 되었다. `Origin: null`이면 `Sec-Fetch-Site: same-origin`으로 판단하고, 페어링·홈 화면은 `Referrer-Policy: same-origin`을 쓰도록 고쳤다(커밋 `4c40157`).
+**자동화 불일치:** 루트 [CI](../../.github/workflows/ci.yml)와 [배포 워크플로](../../.github/workflows/deploy.yml)는
+이 체크아웃에 없는 `apps/dashboard`, `apps/todos` 또는 루트 `packages/gateway-dev`를 참조한다.
+배포의 공통 검증 작업도 이 CI를 호출하므로, 이 워크플로를 스타터나 게이트웨이의 정상 배포 경로로 간주하지 않는다.
 
-사용 절차는 매뉴얼을 따른다.
+**이전 MVP 기록:** 당시 구현 현황에는 [레지스트리 설계](../superpowers/specs/2026-12-07-gateway-app-registry-design.md)와
+[구현 계획](../superpowers/plans/2026-12-07-gateway-app-registry.md)을 바탕으로 Dashboard/Todos를 포함한
+`copilot/gateway-registry` 브랜치를 Azure에 배포해 검증했다고 기록되어 있었다. 당시 `devUpstream`은 `null`이었고,
+공용 네트워크를 제한한 환경을 위해 Key Vault/Table private endpoint와 `keyvault-secret.bicep`이 추가되었다.
+페어링·로그아웃의 같은 출처 폼 제출 수정은 당시 `4c40157`로 기록되었다. 이 커밋은 현재 체크아웃의
+Git 이력에는 없으며, 위 기록은 현재 배포 상태를 의미하지 않는다.
 
-- [로컬 개발과 개발 페어링 가이드](../../manual/local-dev-pairing-guide.md)
+현재 계약과 사용 절차는 [게이트웨이 README](../../gateway/README.md),
+[스타터 README](../../apps/starter-template/README.md) 및 매뉴얼을 따른다.
+
+- [클라이언트 앱 개발과 페어링 가이드](../../manual/client-app-development-guide.md)
 - [게이트웨이와 앱 Azure 배포 가이드](../../manual/app-deployment-guide.md)
 - [레지스트리 API·앱 등록 가이드](../../manual/registry-app-api-registration-guide.md)
 

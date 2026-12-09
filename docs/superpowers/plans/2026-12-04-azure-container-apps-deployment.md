@@ -1,6 +1,9 @@
 # Azure Container Apps 배포 계획
 
-> **실행 담당자:** 승인된 뒤 `superpowers:subagent-driven-development` 또는 `superpowers:executing-plans`로 아래 체크리스트를 실행한다. 이 문서는 배포 계획이며, Azure 리소스나 앱 설정을 변경하지 않는다.
+> **보관용 · 대체됨.** BFF 도입 전 단독 Dashboard Node 서버용 배포 계획이다.
+> 아래 리소스 이름과 체크리스트는 당시 입력값·절차이며 실행하지 않는다.
+> 현재 구성은 [구현 현황](../../research/single-gateway-bff-local-dev-design.md#구현-현황),
+> 독립 앱 배포는 [스타터 README](../../../apps/starter-template/README.md)를 참고한다.
 
 **목표:** 공공 ICT 사업 대시보드를 기존 Azure Container Apps(ACA) 환경에 배포하고, Entra 로그인과 사용자 권한에 따른 데이터 조회가 운영 주소에서 동작하도록 한다.
 
@@ -12,13 +15,13 @@
 
 ## 배포 입력과 범위
 
-| `.env` 키 | 현재 값 | 용도 |
+| `.env` 키 | 예시 값 | 용도 |
 |---|---|---|
-| `RESOURCE_GROUP_NAME` | `test-app-rg` | 기존 리소스 그룹, 앱과 관리 ID의 배포 대상 |
-| `ACA_ENVIRONMENT_NAME` | `ikcaldova-todo-vnet-env` | 기존 ACA 환경 재사용 |
-| `ACA_APP_NAME` | `ikapiclient` | 동일 이름 앱 생성 또는 검증 후 업데이트 |
-| `CONTAINER_REGISTRY_NAME` | `ikcaldovatodoacr` | 기존 ACR 재사용 |
-| `PREFIX` | `ikapiclient` | 신규 보조 리소스 이름 접두사. 이미지 pull 관리 ID는 `${PREFIX}-acr-pull-mi` → `ikapiclient-acr-pull-mi` |
+| `RESOURCE_GROUP_NAME` | `<resource-group>` | 기존 리소스 그룹, 앱과 관리 ID의 배포 대상 |
+| `ACA_ENVIRONMENT_NAME` | `<aca-environment>` | 기존 ACA 환경 재사용 |
+| `ACA_APP_NAME` | `<dashboard-app>` | 동일 이름 앱 생성 또는 검증 후 업데이트 |
+| `CONTAINER_REGISTRY_NAME` | `<registry-name>` | 기존 ACR 재사용 |
+| `PREFIX` | `<dashboard-app>` | 신규 보조 리소스 이름 접두사. 이미지 pull 관리 ID는 `${PREFIX}-acr-pull-mi` |
 
 기존 리소스 이름에는 접두사를 다시 붙이지 않는다. 앱 이름은 `ACA_APP_NAME` 그대로 사용한다. 신규 보조 리소스가 추가로 필요하면 `${PREFIX}-<용도>` 규칙을 적용한다. 이름이 GUID여야 하는 역할 할당은 결정적 GUID로 생성한다. 리소스 그룹·ACA 환경·ACR·업스트림 API를 새로 만들거나 공유 네트워크 정책을 바꾸지 않는다. 구독, 리전, 리소스 존재 여부, 네트워크 공개 범위는 실행 전 확인 항목이다.
 

@@ -22,47 +22,41 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: |
-            apps/dashboard/package-lock.json
-            apps/todos/package-lock.json
+            apps/starter-template/package-lock.json
             gateway/package-lock.json
-      - run: npm ci --prefix apps/dashboard && npm ci --prefix apps/todos && npm ci --prefix gateway
-      - run: npm test --prefix packages/gateway-dev
-      - name: Verify the dashboard app
-        working-directory: apps/dashboard
-        run: npm test && npm run lint && npm run build
-      - name: Verify the todos app
-        working-directory: apps/todos
-        run: npm test && npm run build
+      - name: Verify the starter app and its development plugin
+        working-directory: apps/starter-template
+        run: |
+          npm ci
+          npm run verify
+          npm test --prefix packages/gateway-dev
       - run: node --test infra/release.test.mjs
-      - run: npm test --prefix gateway && npm run lint --prefix gateway
+      - name: Verify the gateway
+        working-directory: gateway
+        run: npm ci && npm test && npm run lint
       - name: Compile Bicep without Azure login
         run: |
           az bicep install --only-show-errors
-          for file in infra/*.bicep; do
+          for file in infra/*.bicep apps/starter-template/.github/skills/azure-deploy/assets/app.bicep; do
             az bicep build --file "$file" --stdout > /dev/null
           done
-      - name: Build and verify the static app images
+      - name: Build and verify the starter image
         run: |
-          port=18080
-          trap 'docker rm --force aca-dashboard-ci-smoke aca-todos-ci-smoke >/dev/null 2>&1 || true' EXIT
-          for app in dashboard todos; do
-            docker build --file "apps/$app/Dockerfile" --tag "aca-$app-ci:local" .
-            docker run --detach --name "aca-$app-ci-smoke" --publish "127.0.0.1:$port:8080" "aca-$app-ci:local"
-            origin="http://127.0.0.1:$port"
-            curl --retry 20 --retry-connrefused --retry-delay 1 --fail --silent --show-error --output /dev/null "$origin/healthz"
-            curl --fail --silent --show-error --output /dev/null "$origin/app/$app/"
-            docker rm --force "aca-$app-ci-smoke" > /dev/null
-            port=$((port + 1))
-          done
+          docker build --tag aca-starter-ci:local apps/starter-template
+          trap 'if [ "$?" -ne 0 ]; then docker logs aca-starter-ci-smoke || true; fi; docker rm --force aca-starter-ci-smoke >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name aca-starter-ci-smoke --publish 127.0.0.1:18080:8080 aca-starter-ci:local
+          origin=http://127.0.0.1:18080
+          curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 --retry-max-time 30 --fail --silent --show-error --output /dev/null "$origin/healthz"
+          curl --fail --silent --show-error --output /dev/null "$origin/app/starter/"
       - name: Build and verify the gateway image
         run: |
           docker build --tag aca-gw-ci:local gateway
           origin=http://127.0.0.1:18082
-          trap 'docker rm --force aca-gw-ci-smoke >/dev/null 2>&1 || true' EXIT
+          trap 'if [ "$?" -ne 0 ]; then docker logs aca-gw-ci-smoke || true; fi; docker rm --force aca-gw-ci-smoke >/dev/null 2>&1 || true' EXIT
           docker run --detach --name aca-gw-ci-smoke --publish 127.0.0.1:18082:3000 \
             --env "GATEWAY_PUBLIC_ORIGIN=http://localhost:18082" --env ENTRA_TENANT_ID=smoke-tenant \
             --env ENTRA_CLIENT_ID=smoke-client --env ENTRA_CLIENT_SECRET=smoke-secret \
             --env REGISTRY_STORE=file --env REGISTRY_FILE=registry.sample.json --env RELEASE_ID=local \
             aca-gw-ci:local
-          curl --retry 20 --retry-connrefused --retry-delay 1 --fail --silent --show-error --output /dev/null "$origin/healthz"
+          curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 --retry-max-time 30 --fail --silent --show-error --output /dev/null "$origin/healthz"
           node gateway/smoke.mjs "$origin" --configured local

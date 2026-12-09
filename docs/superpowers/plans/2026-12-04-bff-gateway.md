@@ -1,6 +1,8 @@
 # BFF 게이트웨이 구현 계획
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **보관용 · 대체됨.** 초기 BFF 전환 계획이다. `GATEWAY_ROUTES`, Dashboard Node 중계, Azure CLI 토큰을 쓰는 L2 절차는 현재 구현이 아니다.
+> [레지스트리·페어링 설계](../specs/2026-12-07-gateway-app-registry-design.md)와
+> [현재 구현](../../research/single-gateway-bff-local-dev-design.md#구현-현황)을 참고한다. 아래 체크박스는 실행할 작업 목록이 아니다.
 
 **Goal:** Entra 로그인과 토큰을 서버에서만 다루는 Node BFF 게이트웨이(external)를 추가하고, 기존 대시보드를 로그인 코드 없는 internal 앱으로 바꿔 `https://<gw>/app/dashboard1/`로 제공한다.
 
@@ -8,7 +10,7 @@
 
 **Tech Stack:** Node.js ≥ 22.18(`node:test`, `--experimental-strip-types`), `@azure/msal-node`, React 19 + Vite 8, Bicep, GitHub Actions, Azure Container Apps, Key Vault.
 
-**Spec:** `docs/superpowers/specs/2026-12-04-bff-gateway-design.md`
+**Spec:** [BFF 게이트웨이 설계](../specs/2026-12-04-bff-gateway-design.md)
 
 ## Global Constraints
 

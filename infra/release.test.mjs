@@ -83,6 +83,15 @@ test('an unhealthy revision never receives production traffic', async () => {
   assert.equal(writes.length, 2)
 })
 
+test('a healthy single-replica revision at maximum scale can receive traffic', async () => {
+  const { release } = await import(releaseFile)
+  const { writes, ports } = fixture({
+    revision: { active: true, healthState: 'Healthy', runningState: 'RunningAtMaxScale', provisioningState: 'Provisioned' },
+  })
+  await release(config, ports)
+  assert.deepEqual(writes.at(-1), [`${newRevision}=100`])
+})
+
 test('a failed smoke check restores every previous traffic weight', async () => {
   const { release } = await import(releaseFile)
   const { writes, ports } = fixture({
@@ -120,31 +129,4 @@ test('an app in a different environment is rejected before pushing an image', as
   const { writes, ports } = fixture({ appEnvironmentId: `${environmentId}-other` })
   await assert.rejects(release(config, ports), /expected ACA environment/)
   assert.deepEqual(writes, [])
-})
-
-test('selectTarget picks the gateway app and gateway smoke', async () => {
-  const { selectTarget } = await import('./release.mjs')
-  const { smoke: gatewaySmoke } = await import('../gateway/smoke.mjs')
-  const target = selectTarget({ RELEASE_TARGET: 'gateway', GATEWAY_APP_NAME: 'gw', DASHBOARD_APP_NAME: 'dash', TODOS_APP_NAME: 'td' })
-  assert.equal(target.app, 'gw')
-  assert.equal(target.smoke, gatewaySmoke)
-})
-
-for (const [name, variable] of [['dashboard', 'DASHBOARD_APP_NAME'], ['todos', 'TODOS_APP_NAME']]) {
-  test(`selectTarget maps ${name} to its app and skips the internal HTTP smoke`, async () => {
-    const { selectTarget } = await import('./release.mjs')
-    const { smoke: gatewaySmoke } = await import('../gateway/smoke.mjs')
-    const target = selectTarget({ RELEASE_TARGET: name, [variable]: `app-${name}`, GATEWAY_APP_NAME: 'gw' })
-    assert.equal(target.app, `app-${name}`)
-    assert.notEqual(target.smoke, gatewaySmoke)
-    await target.smoke('https://unreachable.invalid', true, 'id')
-  })
-}
-
-test('selectTarget rejects unknown or missing targets', async () => {
-  const { selectTarget } = await import('./release.mjs')
-  const message = /^Error: RELEASE_TARGET must be gateway, dashboard or todos\.$/
-  for (const env of [{ RELEASE_TARGET: 'dashboard1' }, { RELEASE_TARGET: 'other' }, {}]) {
-    assert.throws(() => selectTarget(env), (error) => message.test(String(error)))
-  }
 })
