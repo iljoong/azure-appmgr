@@ -1,0 +1,85 @@
+import { icon, uiPage } from './ui.mjs'
+
+export function adminPage(user) {
+  return uiPage({ title: '게이트웨이 관리', user, page: 'admin', body: `
+<main class="shell admin-page">
+<div class="admin-heading">
+  <div><h1>게이트웨이 관리</h1><p>앱의 정보와 접근 권한, 연결할 API를 관리합니다.</p></div>
+  <button class="button primary" type="button" id="add-record" aria-controls="editor-panel" aria-expanded="false" disabled>앱 추가</button>
+</div>
+<div class="section-tabs" aria-label="관리 항목">
+  <button type="button" id="apps-tab" aria-controls="apps-list" aria-pressed="true">앱</button>
+  <button type="button" id="dev-apps-tab" aria-controls="dev-apps-list" aria-pressed="false">앱(개발)</button>
+  <button type="button" id="apis-tab" aria-controls="apis-list" aria-pressed="false">API 카탈로그</button>
+</div>
+<p id="message" role="status" class="notice" hidden></p>
+<div class="registry-list">
+  <div class="table-panel" id="apps-list">
+    <table id="apps">
+      <thead><tr><th scope="col">표시 이름</th><th scope="col">설명</th><th scope="col">상태</th><th scope="col" class="wide-column">접근</th><th scope="col" class="wide-column">API</th><th scope="col" class="wide-column">앱 주소</th><th scope="col">편집</th></tr></thead>
+      <tbody><tr><td colspan="7">앱 목록을 불러오는 중입니다.</td></tr></tbody>
+    </table>
+  </div>
+  <div class="table-panel" id="dev-apps-list" hidden>
+    <table id="dev-apps">
+      <thead><tr><th scope="col">표시 이름</th><th scope="col">설명</th><th scope="col">상태</th><th scope="col" class="wide-column">접근</th><th scope="col" class="wide-column">API</th><th scope="col" class="wide-column">앱 주소</th><th scope="col">편집</th></tr></thead>
+      <tbody><tr><td colspan="7">앱 목록을 불러오는 중입니다.</td></tr></tbody>
+    </table>
+  </div>
+  <div class="table-panel" id="apis-list" hidden>
+    <table id="apis">
+      <thead><tr><th scope="col">API 이름</th><th scope="col">API 주소</th><th scope="col" class="wide-column">인증 범위</th><th scope="col">편집</th></tr></thead>
+      <tbody><tr><td colspan="4">API 목록을 불러오는 중입니다.</td></tr></tbody>
+    </table>
+  </div>
+  <section class="editor-panel" id="editor-panel" aria-labelledby="editor-title" hidden>
+    <div class="panel-heading"><h2 id="editor-title" tabindex="-1">편집</h2><button class="button compact icon-button" type="button" id="cancel-edit" aria-label="닫기" title="닫기">${icon('close')}</button></div>
+    <form method="post" id="editor">
+      <fieldset id="record-fields">
+        <section class="form-group">
+          <h3>기본 정보</h3>
+          <label class="field"><span id="record-name-label">앱 ID</span><input id="record-name" name="name" required pattern="[a-z0-9][a-z0-9\\-]{1,30}" aria-describedby="record-name-hint"></label>
+          <p class="field-hint" id="record-name-hint">소문자, 숫자, 하이픈으로 입력하세요.</p>
+        </section>
+        <fieldset id="app-fields" hidden disabled>
+          <section class="form-group">
+            <label class="field"><span>표시 이름</span><input name="displayName" required></label>
+            <label class="field"><span>앱 설명</span><textarea name="description" rows="2"></textarea></label>
+          </section>
+          <section class="form-group">
+            <h3>접근 권한</h3>
+            <label class="toggle"><input type="checkbox" name="enabled"><span>앱 활성화 <small>비활성 앱은 홈에서 숨겨집니다.</small></span></label>
+            <label class="field"><span>볼 수 있는 사용자</span><select name="access"><option value="all">모든 로그인 사용자</option><option value="members">지정 멤버만</option></select></label>
+            <label class="field"><span>앱 멤버</span><textarea name="members" rows="2"></textarea><small>UPN 또는 Entra 개체 ID를 한 줄에 하나씩 입력하세요. 개발 연결에도 사용됩니다.</small></label>
+          </section>
+          <section class="form-group">
+            <h3>연결 설정</h3>
+            <label class="field"><span>앱 주소 (static upstream)</span><input type="url" name="staticUpstream" placeholder="https://app.internal.example.com"><small>앱 배포 전에는 비워둘 수 있습니다.</small></label>
+            <fieldset><legend>연결할 API</legend><div class="api-options" id="api-options"></div></fieldset>
+          </section>
+        </fieldset>
+        <fieldset id="api-fields" hidden disabled>
+          <section class="form-group">
+            <h3>연결 설정</h3>
+            <label class="field"><span>API 주소</span><input type="url" name="upstream" required placeholder="https://api.example.com"></label>
+            <label class="field"><span>개발용 API 주소</span><input type="url" name="devUpstream"><small>비워두면 개발 세션도 API 주소를 사용합니다.</small></label>
+            <label class="field"><span>인증 범위 (scope)</span><textarea name="scopes" rows="3" required></textarea><small>한 줄에 하나씩 입력하세요.</small></label>
+          </section>
+        </fieldset>
+      </fieldset>
+      <p class="notice error" id="editor-error" role="alert" hidden></p>
+      <div class="editor-actions"><button class="button danger" type="button" id="delete-record" hidden>삭제</button><button class="button primary" type="submit" id="save-record">변경 저장</button></div>
+    </form>
+  </section>
+</div>
+<dialog id="promote-dialog" aria-labelledby="promote-title">
+  <form method="dialog" id="promote-form">
+    <h2 id="promote-title">앱 등록</h2>
+    <p>등록하면 운영 앱으로 전환되어 선택한 사용자가 접근할 수 있습니다.</p>
+    <label class="field"><span>볼 수 있는 사용자</span><select name="access" id="promote-access"><option value="all">모든 로그인 사용자</option><option value="members">지정 멤버만</option></select></label>
+    <p class="notice error" id="promote-error" role="alert" hidden></p>
+    <div class="editor-actions"><button class="button" type="button" id="promote-cancel">취소</button><button class="button primary icon-button" type="submit" id="promote-submit" aria-label="등록" title="등록">${icon('promote')}</button></div>
+  </form>
+</dialog>
+</main>` })
+}

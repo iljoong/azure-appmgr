@@ -1,0 +1,139 @@
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { Transform, pipeline } from 'node:stream'
+
+const hopByHop = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
+
+function safePath(path) {
+  return path.split('/').every(segment => {
+    let decoded
+    try { decoded = decodeURIComponent(segment) } catch { return false }
+    return decoded !== '.' && decoded !== '..' && !decoded.includes('\\') && !decoded.includes('/')
+  })
+}
+
+export function parseAppPath(pathname) {
+  const match = /^\/app\/([^/]+)(\/.*)?$/.exec(pathname)
+  if (!match || !safePath(match[1])) return undefined
+  const app = match[1]
+  const rest = match[2]
+  if (rest === undefined) return { app, redirect: `/app/${app}/` }
+  if (!safePath(rest)) return undefined
+  const api = /^\/api(?:\/([^/]*)(\/.*)?)?$/.exec(rest)
+  if (!api) return { app, kind: 'static', rest: pathname }
+  if (!api[1]) return undefined
+  return { app, kind: 'api', api: decodeURIComponent(api[1]), rest: api[2] ?? '/' }
+}
+function connectionTokens(headers) {
+  return new Set(String(headers.connection ?? '').toLowerCase().split(',').map(token => token.trim()).filter(Boolean))
+}
+
+
+
+function requestHeaders(req, { token, forwarded }) {
+  const drop = connectionTokens(req.headers)
+  const headers = {}
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (hopByHop.has(name) || drop.has(name) || name === 'cookie' || name === 'authorization' || name === 'host'
+      || name === 'x-gateway-dev-session' || name === 'forwarded' || name.startsWith('x-forwarded-')) continue
+    headers[name] = value
+  }
+  if (token) headers.authorization = `Bearer ${token}`
+  if (forwarded) {
+    headers['x-forwarded-prefix'] = forwarded.prefix
+    headers['x-forwarded-host'] = forwarded.publicOrigin.host
+    headers['x-forwarded-proto'] = forwarded.publicOrigin.protocol.slice(0, -1)
+  }
+  return headers
+}
+
+function rewriteLocation(location, target, rewriteBase) {
+  if (rewriteBase === undefined && location.startsWith('/') && !location.startsWith('//')) return location
+  let url
+  try { url = new URL(location, target) } catch { return undefined }
+  if (url.origin !== target.origin) return undefined
+  if (rewriteBase === undefined) return url.pathname + url.search + url.hash
+  const base = target.pathname.replace(/\/$/, '')
+  const path = base && url.pathname.startsWith(`${base}/`) ? url.pathname.slice(base.length) : url.pathname
+  return rewriteBase + path + url.search + url.hash
+}
+
+function responseHeaders(upstream, target, rewriteBase) {
+  const drop = connectionTokens(upstream.headers)
+  const headers = {}
+  for (const [name, value] of Object.entries(upstream.headers)) {
+    if (hopByHop.has(name) || drop.has(name) || name === 'set-cookie') continue
+    headers[name] = value
+  }
+  if (headers.location !== undefined) {
+    const location = rewriteLocation(String(headers.location), target, rewriteBase)
+    if (location === undefined) delete headers.location
+    else headers.location = location
+  }
+  headers['cache-control'] ??= 'private, no-store'
+  return headers
+}
+
+function errorResponse(res, status, code) {
+  if (res.headersSent) {
+    res.destroy()
+    return
+  }
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', connection: 'close' })
+  res.end(JSON.stringify({ code }))
+}
+
+function limitBytes(maxBodyBytes) {
+  let total = 0
+  return new Transform({
+    transform(chunk, encoding, callback) {
+      total += chunk.length
+      if (total > maxBodyBytes) callback(Object.assign(new Error('request body too large'), { code: 'REQUEST_TOO_LARGE' }))
+      else callback(null, chunk)
+    },
+  })
+}
+
+export function proxyRequest(req, res, { target, rest, search, token, forwarded, maxBodyBytes, timeoutMs = 30_000, rewriteBase }) {
+  return new Promise(resolve => {
+    if (maxBodyBytes !== undefined && Number(req.headers['content-length']) > maxBodyBytes) {
+      errorResponse(res, 413, 'REQUEST_TOO_LARGE')
+      resolve()
+      return
+    }
+    const url = new URL(target)
+    url.pathname = target.pathname.replace(/\/$/, '') + rest
+    url.search = search
+    const send = url.protocol === 'https:' ? httpsRequest : httpRequest
+    let settled = false
+    const upstream = send(url, { method: req.method, headers: requestHeaders(req, { token, forwarded }) })
+    const timer = setTimeout(() => upstream.destroy(new Error('upstream timeout')), timeoutMs)
+
+    const fail = error => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      if (error?.code === 'REQUEST_TOO_LARGE') errorResponse(res, 413, 'REQUEST_TOO_LARGE')
+      else errorResponse(res, 502, 'UPSTREAM_UNAVAILABLE')
+    }
+
+    upstream.on('error', fail)
+    upstream.on('response', response => {
+      clearTimeout(timer)
+      if (settled) {
+        response.resume()
+        return
+      }
+      settled = true
+      res.writeHead(response.statusCode ?? 502, responseHeaders(response, target, rewriteBase))
+      pipeline(response, res, () => {})
+    })
+    res.on('close', () => {
+      clearTimeout(timer)
+      if (!res.writableFinished) upstream.destroy()
+      resolve()
+    })
+    const body = maxBodyBytes === undefined ? [req, upstream] : [req, limitBytes(maxBodyBytes), upstream]
+    pipeline(...body, error => { if (error) fail(error) })
+  })
+}

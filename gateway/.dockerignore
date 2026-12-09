@@ -1,0 +1,8 @@
+node_modules
+.env
+.env.*
+**/*.test.mjs
+release-id.txt
+README.md
+
+registry.json

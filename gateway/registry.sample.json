@@ -1,0 +1,38 @@
+{
+  "apps": [
+    {
+      "app": "dashboard",
+      "displayName": "Dashboard",
+      "description": "영업 데이터를 조회하는 대시보드",
+      "enabled": true,
+      "access": "all",
+      "members": [],
+      "apis": ["pgapi"],
+      "staticUpstream": null
+    },
+    {
+      "app": "todos",
+      "displayName": "Todos",
+      "description": "할 일을 추가하고 관리하는 앱",
+      "enabled": true,
+      "access": "all",
+      "members": [],
+      "apis": ["todo"],
+      "staticUpstream": null
+    }
+  ],
+  "apis": [
+    {
+      "name": "pgapi",
+      "upstream": "https://pgapi.example.com",
+      "devUpstream": null,
+      "scopes": ["api://00000000-0000-0000-0000-000000000000/.default"]
+    },
+    {
+      "name": "todo",
+      "upstream": "https://todoapi.example.com",
+      "devUpstream": null,
+      "scopes": ["api://00000000-0000-0000-0000-000000000000/.default"]
+    }
+  ]
+}

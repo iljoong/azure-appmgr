@@ -1,0 +1,292 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { handleAdmin } from './admin.mjs'
+import { handleDeveloper } from './developer.mjs'
+import { safeReturnTo } from './auth.mjs'
+import { handlePairing } from './pairing.mjs'
+import { parseAppPath, proxyRequest } from './proxy.mjs'
+import { canAccess, canDevelop } from './registry/registry.mjs'
+import { clearCookie, cookieName, loginBindingCookie, readCookie, sessionCookie } from './sessions.mjs'
+import { homePage } from './ui.mjs'
+
+const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS'])
+const uiAssets = new Map([
+  ['/gateway.css', { file: new URL('../public/gateway.css', import.meta.url), type: 'text/css' }],
+  ['/gateway.js', { file: new URL('../public/gateway.js', import.meta.url), type: 'text/javascript' }],
+])
+
+function json(res, status, data, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers })
+  res.end(JSON.stringify(data))
+}
+
+function redirect(res, status, location, headers = {}) {
+  res.writeHead(status, { Location: location, 'Cache-Control': 'no-store', ...headers })
+  res.end()
+}
+
+function isNavigation(req) {
+  if (req.headers['sec-fetch-mode'] === 'navigate') return true
+  return req.method === 'GET' && String(req.headers.accept ?? '').includes('text/html')
+}
+
+const bindingPattern = /^[A-Za-z0-9_-]{43}$/
+
+function sameBinding(expected, actual) {
+  return typeof actual === 'string' && actual.length === expected.length && timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
+}
+
+function sameOrigin(req, publicOrigin) {
+  const origin = req.headers.origin
+  // A browser serializes Origin as the literal string "null" for non-CORS POSTs
+  // from pages sent with Referrer-Policy: no-referrer (e.g. our own HTML forms).
+  // Treat that as "no usable origin" and fall back to Sec-Fetch-Site instead of
+  // rejecting legitimate same-origin form submissions.
+  if (origin && origin !== 'null') return origin === publicOrigin.origin
+  return req.headers['sec-fetch-site'] === 'same-origin'
+}
+
+const devHeader = 'x-gateway-dev-session'
+const interactionGraceMs = 2 * 60 * 1000
+const maxApiBodyBytes = 1_048_576
+
+export function resolveCaller(req, { sessions, devSessions, cookieName }) {
+  const devToken = req.headers[devHeader]
+  if (devToken !== undefined) {
+    const dev = devSessions?.get(String(devToken))
+    const session = dev && sessions.get(dev.sessionId)
+    return session ? { kind: 'dev', dev, session } : undefined
+  }
+  const session = sessions.get(readCookie(req.headers.cookie, cookieName))
+  return session ? { kind: 'cookie', session } : undefined
+}
+
+export function createGatewayServer({ config, auth, sessions, devSessions, registry, releaseId, now = Date.now, log = message => console.warn(message) }) {
+  const cookie = cookieName(config.secureCookies)
+  // Browsers apply form-action to redirects after a form POST, so the logout
+  // form must be allowed to follow /auth/logout's 303 to the Entra sign-out page.
+  const formAction = `form-action 'self' ${new URL(auth.logoutUrl()).origin}`
+  // Ties each login state to the browser that started it, so a callback URL cannot be replayed in another browser (login CSRF).
+  const loginCookie = `${cookie}-login`
+
+  const caller = req => resolveCaller(req, { sessions, devSessions, cookieName: cookie })
+
+  // Dev sessions are re-checked on every request so registry changes take effect immediately.
+  const stillDeveloping = (who, app) => {
+    if (app?.enabled && canDevelop(app, who.dev.user)) return true
+    if (app?.enabled) devSessions.revokeWhere(app.app, user => !canDevelop(app, user))
+    else devSessions.revokeApp(who.dev.app)
+    return false
+  }
+
+  // API requests return to the app root, not to a raw API URL.
+  const loginResponse = (req, res, rawPath, returnTo = rawPath) => {
+    const loginUrl = `/auth/login?returnTo=${encodeURIComponent(returnTo)}`
+    if (isNavigation(req)) return redirect(res, 302, loginUrl)
+    return json(res, 401, { code: 'AUTH_REQUIRED', loginUrl })
+  }
+
+  async function handleApp(req, res, pathname, search) {
+    const match = parseAppPath(pathname)
+    if (!match) return json(res, 404, { code: 'NOT_FOUND' })
+    if (match.redirect) return redirect(res, 301, match.redirect + search)
+    // Resolve the caller before any registry lookup so unknown and known apps look the same to anonymous users.
+    const who = caller(req)
+    if (req.headers[devHeader] !== undefined) {
+      if (!who) return json(res, 401, { code: 'DEV_SESSION_INVALID' })
+      if (match.kind !== 'api' || match.app !== who.dev.app) return json(res, 403, { code: 'DEV_SESSION_NOT_ALLOWED' })
+    }
+    if (!who) return loginResponse(req, res, pathname + search, match.kind === 'api' ? `/app/${match.app}/` : undefined)
+    const { session } = who
+    let app
+    try {
+      app = await registry.getApp(match.app)
+    } catch (error) {
+      if (error?.code === 'REGISTRY_UNAVAILABLE') return json(res, 503, { code: 'REGISTRY_UNAVAILABLE' })
+      throw error
+    }
+    if (who.kind === 'dev') {
+      if (!stillDeveloping(who, app)) return json(res, 401, { code: 'DEV_SESSION_INVALID' })
+    } else {
+      if (!app || !app.enabled) return json(res, 404, { code: 'NOT_FOUND' })
+      if (!canAccess(app, session.user)) return json(res, 403, { code: 'APP_FORBIDDEN' })
+      if (!safeMethods.has(req.method) && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
+    }
+
+    if (match.kind === 'static') {
+      if (!app.staticUpstream) return json(res, 503, { code: 'APP_NOT_DEPLOYED' })
+      return proxyRequest(req, res, {
+        target: app.staticUpstream,
+        rest: match.rest,
+        search,
+        forwarded: { prefix: `/app/${match.app}`, publicOrigin: config.publicOrigin },
+      })
+    }
+
+    if (!app.apis.includes(match.api)) return json(res, 403, { code: 'API_NOT_ALLOWED' })
+    let api
+    try {
+      api = await registry.getApi(match.api)
+    } catch (error) {
+      if (error?.code === 'REGISTRY_UNAVAILABLE') return json(res, 503, { code: 'REGISTRY_UNAVAILABLE' })
+      throw error
+    }
+    if (!api) return json(res, 404, { code: 'NOT_FOUND' })
+    let token
+    try {
+      token = await auth.acquireToken(session, api.scopes)
+    } catch (error) {
+      if (error?.code === 'CONSENT_REQUIRED') return json(res, 403, { code: 'CONSENT_REQUIRED' })
+      if (error?.code === 'AUTH_REQUIRED') {
+        if (who.kind === 'dev') return json(res, 401, { code: 'DEV_SESSION_INVALID' })
+        if (now() - session.loginAt < interactionGraceMs) return json(res, 403, { code: 'AUTH_INTERACTION_REQUIRED' })
+        return loginResponse(req, res, pathname + search, `/app/${match.app}/`)
+      }
+      return json(res, 502, { code: 'TOKEN_UNAVAILABLE' })
+    }
+    return proxyRequest(req, res, {
+      target: who.kind === 'dev' ? api.devUpstream ?? api.upstream : api.upstream,
+      rest: match.rest,
+      search,
+      token,
+      maxBodyBytes: maxApiBodyBytes,
+      rewriteBase: `/app/${match.app}/api/${match.api}`,
+    })
+  }
+
+  async function handleGw(req, res, pathname, search) {
+    if (req.headers[devHeader] !== undefined) return json(res, 403, { code: 'DEV_SESSION_NOT_ALLOWED' })
+    const who = caller(req)
+    if (!who) return loginResponse(req, res, pathname + search)
+    if (!safeMethods.has(req.method) && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
+    const handler = pathname === '/gw/dev' || pathname === '/gw/dev.js' || pathname.startsWith('/gw/api/dev/') ? handleDeveloper : handleAdmin
+    return handler(req, res, pathname, { caller: who, registry, devSessions, config, formAction, log })
+  }
+
+  async function handleDev(req, res, pathname, search) {
+    if (!devSessions) return json(res, 404, { code: 'NOT_FOUND' })
+    const context = { registry, devSessions, config, log }
+    if (pathname === '/dev/pair') {
+      if (req.headers[devHeader] !== undefined) return json(res, 403, { code: 'DEV_SESSION_NOT_ALLOWED' })
+      if (req.method === 'POST' && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
+      return handlePairing(req, res, pathname, new URLSearchParams(search), { ...context, caller: caller(req) })
+    }
+    return handlePairing(req, res, pathname, new URLSearchParams(search), context)
+  }
+
+  async function homeApps(session) {
+    if (!session) return { apps: [] }
+    try {
+      return { apps: (await registry.listApps()).filter(app => app.stage === 'live' && canAccess(app, session.user)) }
+    } catch {
+      return { apps: [], listError: true }
+    }
+  }
+
+  async function handleAuth(req, res, pathname, query) {
+    if (pathname === '/auth/login') {
+      if (req.method !== 'GET') return json(res, 405, { code: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET' })
+      const existing = readCookie(req.headers.cookie, loginCookie)
+      const binding = bindingPattern.test(existing ?? '') ? existing : randomBytes(32).toString('base64url')
+      const returnTo = safeReturnTo(query.get('returnTo') ?? '/')
+      const { url, pending } = await auth.beginLogin(returnTo)
+      sessions.putPending({ ...pending, binding })
+      return redirect(res, 302, url, { 'Set-Cookie': loginBindingCookie(loginCookie, binding, config.secureCookies) })
+    }
+    if (pathname === '/auth/callback') {
+      if (req.method !== 'GET') return json(res, 405, { code: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET' })
+      const pending = sessions.takePending(query.get('state') ?? undefined)
+      const loginFailed = reason => {
+        log(`Login failed: ${reason}`)
+        return json(res, 400, { code: 'LOGIN_FAILED' })
+      }
+      if (!pending) return loginFailed('unknown or expired state (login older than 10 minutes, gateway restarted, or callback replayed).')
+      if (!sameBinding(pending.binding, readCookie(req.headers.cookie, loginCookie))) {
+        return loginFailed(`login cookie missing or mismatched; open the gateway at GATEWAY_PUBLIC_ORIGIN (${config.publicOrigin.origin}) in the same browser.`)
+      }
+      let result
+      try { result = await auth.completeLogin(query, pending) } catch (error) { return loginFailed(error?.reason ?? 'unexpected error') }
+      sessions.destroy(readCookie(req.headers.cookie, cookie))
+      const session = sessions.create(result)
+      return redirect(res, 302, pending.returnTo, { 'Set-Cookie': sessionCookie(cookie, session.id, config.secureCookies) })
+    }
+    if (pathname === '/auth/logout') {
+      if (req.method !== 'POST') return json(res, 405, { code: 'METHOD_NOT_ALLOWED' }, { Allow: 'POST' })
+      if (!sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
+      const sessionId = readCookie(req.headers.cookie, cookie)
+      sessions.destroy(sessionId)
+      devSessions?.revokeSession(sessionId)
+      return redirect(res, 303, auth.logoutUrl(), { 'Set-Cookie': clearCookie(cookie, config.secureCookies) })
+    }
+    if (pathname === '/auth/me') {
+      if (req.method !== 'GET') return json(res, 405, { code: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET' })
+      const who = caller(req)
+      if (!who) return json(res, 401, { code: req.headers[devHeader] === undefined ? 'AUTH_REQUIRED' : 'DEV_SESSION_INVALID' })
+      if (who.kind === 'dev') {
+        let app
+        try {
+          app = await registry.getApp(who.dev.app)
+        } catch (error) {
+          if (error?.code === 'REGISTRY_UNAVAILABLE') return json(res, 503, { code: 'REGISTRY_UNAVAILABLE' })
+          throw error
+        }
+        if (!stillDeveloping(who, app)) return json(res, 401, { code: 'DEV_SESSION_INVALID' })
+      }
+      const { name, username, roles } = who.session.user
+      return json(res, 200, { name, username, roles })
+    }
+    return json(res, 404, { code: 'NOT_FOUND' })
+  }
+
+  // Probe the registry without letting a slow store hold up the readiness probe.
+  async function registryHealth() {
+    const timeout = new Promise(resolve => { setTimeout(resolve, 2000).unref() })
+    await Promise.race([registry.listApps().catch(() => {}), timeout])
+    return registry.lastError() ? 'unavailable' : 'ok'
+  }
+
+  return createServer(async (req, res) => {
+    try {
+      const raw = req.url ?? ''
+      if (!raw.startsWith('/')) return json(res, 400, { code: 'INVALID_PATH' })
+      const queryIndex = raw.indexOf('?')
+      const pathname = queryIndex === -1 ? raw : raw.slice(0, queryIndex)
+      const search = queryIndex === -1 ? '' : raw.slice(queryIndex)
+      if (pathname === '/app' || pathname.startsWith('/app/')) return await handleApp(req, res, pathname, search)
+      const query = new URLSearchParams(search)
+      if (pathname.startsWith('/auth/')) return await handleAuth(req, res, pathname, query)
+      if (pathname.startsWith('/gw/')) return await handleGw(req, res, pathname, search)
+      if (pathname.startsWith('/dev/')) return await handleDev(req, res, pathname, search)
+      if (pathname === '/healthz') return json(res, 200, { status: 'ok', release: releaseId, registry: await registryHealth() })
+      const asset = uiAssets.get(pathname)
+      if (asset) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { code: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, HEAD' })
+        const body = req.method === 'HEAD' ? undefined : await readFile(asset.file)
+        res.writeHead(200, {
+          'Content-Type': `${asset.type}; charset=utf-8`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        })
+        return res.end(body)
+      }
+      if (pathname === '/') {
+        if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { code: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, HEAD' })
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self'; ${formAction}; frame-ancestors 'none'`,
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'same-origin',
+        })
+        const session = sessions.get(readCookie(req.headers.cookie, cookie))
+        const { apps, listError } = await homeApps(session)
+        return res.end(req.method === 'HEAD' ? undefined : homePage(session, apps, listError))
+      }
+      return json(res, 404, { code: 'NOT_FOUND' })
+    } catch {
+      if (!res.headersSent && !res.destroyed) json(res, 500, { code: 'INTERNAL_ERROR' })
+      else res.destroy()
+    }
+  })
+}

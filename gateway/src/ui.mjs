@@ -1,0 +1,86 @@
+import { isAdmin, isDeveloper } from './registry/registry.mjs'
+
+const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => entities[char])
+
+const icons = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  dashboard: '<path d="M4 20V4m0 16h16M8 16v-4m4 4V8m4 8v-6m4 6V6"/>',
+  todos: '<rect x="5" y="4" width="14" height="16" rx="2"/><path d="m8 10 1.5 1.5L12 9m2 2h2m-8 5h8"/>',
+  sample: '<path d="M9 3h6m-5 0v7l-4.9 8a2 2 0 0 0 1.7 3h10.4a2 2 0 0 0 1.7-3L14 10V3M8 15h8"/>',
+  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
+  arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
+  settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="17" r="2" fill="currentColor"/>',
+  code: '<path d="m8 8-4 4 4 4m8-8 4 4-4 4m-2.5-11-3 14"/>',
+  edit: '<path d="m14 6 4 4M4 20l5-.9L20 8l-4-4L5 15z"/>',
+  collapse: '<path d="m6 15 6-6 6 6"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  promote: '<path d="m5 12 4 4L19 6"/>',
+  download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
+}
+export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`
+const displayName = user => user.name?.trim() || user.username || '사용자'
+const roleBadges = [['Gateway.Admin', 'Admin'], ['Gateway.Developer', 'Dev'], ['Gateway.User', 'User']]
+
+function roles(user) {
+  const assigned = Array.isArray(user.roles) ? user.roles : []
+  const badges = roleBadges.filter(([role]) => assigned.includes(role))
+    .map(([role, label]) => `<span class="badge role" title="${role}">${label}</span>`)
+  return badges.length ? `<span class="profile-roles" aria-label="역할">${badges.join('')}</span>` : ''
+}
+
+function initials(user) {
+  const words = (user.name?.trim() || user.username?.split('@')[0] || '').split(/\s+/)
+  const letters = words.length > 1 ? words.slice(0, 2).map(word => [...word][0]) : [...words[0]].slice(0, 2)
+  return letters.join('').toUpperCase() || 'U'
+}
+
+function header(user, page) {
+  const alias = user ? escapeHtml(initials(user)) : ''
+  return `<header class="topbar">
+<a class="brand" href="/">${icon('grid')}<span>앱 게이트웨이</span></a>
+${user ? `<div class="top-actions">
+${isDeveloper(user) ? `<a class="admin-link" href="/gw/dev"${page === 'developer' ? ' aria-current="page"' : ''}>${icon('code')} 개발자</a>` : ''}
+${isAdmin(user) ? `<a class="admin-link" href="/gw/admin"${page === 'admin' ? ' aria-current="page"' : ''}>${icon('settings')} 관리자</a>` : ''}
+<details class="account">
+<summary aria-label="${escapeHtml(displayName(user))} 프로필">${alias}</summary>
+<section class="profile" aria-label="프로필 메뉴">
+<div class="profile-heading"><strong>프로필</strong><form method="post" action="/auth/logout"><button class="button compact" type="submit">로그아웃</button></form></div>
+<div class="profile-identity"><span class="avatar" aria-hidden="true">${alias}</span><div><p class="profile-name"><strong>${escapeHtml(displayName(user))}</strong>${roles(user)}</p><p>${escapeHtml(user.username)}</p></div></div>
+</section>
+</details>
+</div>` : ''}
+</header>`
+}
+
+export function uiPage({ title, user, page, body }) {
+  return `<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title>
+<link rel="stylesheet" href="/gateway.css">
+<script src="/gateway.js" defer></script>
+${page ? `<script src="/gw/${page === 'admin' ? 'admin' : 'dev'}.js" defer></script>\n` : ''}</head>
+<body${page ? ` data-mode="${page}"` : ''}>${header(user, page)}
+${page ? ['edit', 'collapse', page === 'admin' ? 'promote' : 'download'].map(name => `<template id="icon-${name}">${icon(name)}</template>`).join('') : ''}
+${body}
+</body></html>`
+}
+
+export function homePage(session, apps, listError) {
+  const user = session?.user
+  const body = user
+    ? `<main class="shell home"><section class="greeting"><h1>${escapeHtml(displayName(user))} 님, 안녕하세요.</h1><p>업무에 필요한 앱을 한 곳에서 찾아보세요.</p></section>
+<section aria-labelledby="apps-title"><div class="catalog-header"><h2 id="apps-title">내 앱</h2>
+${apps.length ? `<label class="search" hidden>${icon('search')}<input type="search" aria-label="앱 이름 또는 설명 검색" placeholder="앱 이름 또는 설명 검색"></label>` : ''}</div>
+${listError ? '<p class="empty" role="status">앱 목록을 불러올 수 없습니다. 잠시 후 새로고침하세요.</p>' : ''}
+${!listError && !apps.length ? '<p class="empty">사용할 수 있는 앱이 없습니다.</p>' : ''}
+${apps.length ? `<ul class="app-grid">${apps.map(app => {
+    const appIcon = ['dashboard', 'todos', 'sample'].includes(app.app) ? app.app : 'grid'
+    return `<li data-app-card><a href="/app/${encodeURIComponent(app.app)}/" class="app-card">
+<span class="app-icon icon-${appIcon}">${icon(appIcon)}</span>
+<span class="app-card-copy"><strong>${escapeHtml(app.displayName)}</strong>${app.description ? `<span>${escapeHtml(app.description)}</span>` : ''}</span>${icon('arrow')}
+</a></li>`
+  }).join('')}</ul><p class="empty" id="no-app-results" role="status" hidden>검색에 맞는 앱이 없습니다.</p>` : ''}
+</section></main>`
+    : '<main class="shell greeting"><h1>앱 게이트웨이</h1><p>로그인하고 업무에 필요한 앱을 열어보세요.</p><a class="button primary login-link" href="/auth/login">로그인</a></main>'
+  return uiPage({ title: '앱 게이트웨이', user, body })
+}

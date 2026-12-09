@@ -1,0 +1,17 @@
+{
+  "app": "starter",
+  "displayName": "Starter 앱",
+  "description": "데모 스타터 앱",
+  "port": 5175,
+  "apis": [],
+  "gatewayUrl": "https://ikgateway.purplewater-cc22875c.koreacentral.azurecontainerapps.io",
+  "deploy": {
+    "resourceGroup": "test-app-rg",
+    "environmentName": "ikcaldova-todo-vnet-env",
+    "registryName": "ikcaldovatodoacr",
+    "pullIdentityId": "ikgw-gateway-mi",
+    "pullIdentityResourceGroup": "",
+    "workloadProfileName": "",
+    "fqdn": ""
+  }
+}

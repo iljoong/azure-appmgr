@@ -1,0 +1,75 @@
+import { DefaultAzureCredential } from '@azure/identity'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseEnv } from 'node:util'
+import { createAuth } from './src/auth.mjs'
+import { loadConfig } from './src/config.mjs'
+import { createDevSessionStore } from './src/dev-sessions.mjs'
+import { createFileStore } from './src/registry/file-store.mjs'
+import { createRegistry } from './src/registry/registry.mjs'
+import { createTableStore } from './src/registry/table-store.mjs'
+import { createGatewayServer } from './src/server.mjs'
+import { createSessionStore } from './src/sessions.mjs'
+
+const root = dirname(fileURLToPath(import.meta.url))
+const dev = process.argv.includes('--dev')
+
+function localDeploymentEnv() {
+  try {
+    return parseEnv(readFileSync(resolve(root, '..', '.env'), 'utf8'))
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
+
+let config
+try {
+  config = loadConfig(process.env, dev ? localDeploymentEnv() : undefined)
+} catch (error) {
+  console.error(`Gateway configuration error: ${error.message}`)
+  process.exit(1)
+}
+
+const log = message => console.warn(message)
+const store = config.registry.store === 'table'
+  ? createTableStore({ endpoint: config.registry.tableEndpoint, credential: new DefaultAzureCredential(), log })
+  : createFileStore(resolve(config.registry.file))
+const registry = createRegistry({
+  store,
+  ttlMs: config.registry.ttlMs,
+  staticUpstreamSuffix: config.staticUpstreamSuffix,
+  log,
+})
+// The gateway starts even when the first load fails; requests retry after the cache TTL.
+registry.listApps().catch(() => {})
+
+let releaseId = process.env.RELEASE_ID
+if (!releaseId) {
+  try { releaseId = readFileSync(resolve(root, 'release-id.txt'), 'utf8').trim() } catch { /* Local runs have no release ID. */ }
+}
+
+const devSessions = createDevSessionStore()
+const sessions = createSessionStore({ onDestroy: sessionId => devSessions.revokeSession(sessionId) })
+const sweeper = setInterval(() => {
+  sessions.sweep()
+  devSessions.sweep()
+}, 60_000)
+sweeper.unref()
+
+const server = createGatewayServer({ config, auth: createAuth(config), sessions, devSessions, registry, releaseId })
+const host = process.env.HOST || (dev ? '127.0.0.1' : '0.0.0.0')
+const port = Number(process.env.PORT || (dev ? 8080 : 3000))
+
+server.on('error', () => {
+  console.error('Unable to start gateway server. Check HOST and PORT.')
+  process.exitCode = 1
+})
+server.listen(port, host, () => console.log(`Gateway: http://${host}:${port}`))
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    clearInterval(sweeper)
+    server.close()
+    server.closeAllConnections()
+  })
+}

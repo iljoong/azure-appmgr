@@ -1,0 +1,102 @@
+# 앱 게이트웨이 (BFF)
+
+Entra ID 로그인과 토큰을 서버에서만 다루는 Node.js 게이트웨이입니다. 브라우저는 HttpOnly 세션 쿠키만 가지며, 게이트웨이가 레지스트리(앱·API 카탈로그)를 보고 `/app/{app}/*` 요청을 프록시합니다. 정적 파일은 앱의 `staticUpstream`으로, `/app/{app}/api/{api}/*`는 API 카탈로그의 upstream으로 사용자의 액세스 토큰을 `Authorization: Bearer`로 붙여 전달합니다.
+
+```text
+브라우저 ──쿠키──▶ 게이트웨이(external) ──(토큰 없음)──▶ 정적 앱(internal)
+                                       └──Bearer──▶ API(pgapi, todo ...)
+```
+
+## 로컬 실행
+
+1. 게이트웨이 앱 등록(Web 플랫폼)의 리디렉션 URI에 `http://localhost:8080/auth/callback`과 로그아웃 후 돌아올 `http://localhost:8080/`을 추가합니다.
+2. `.env.example`을 `.env`로 복사하고 테넌트, 클라이언트 ID, client secret을 채웁니다. `.env`는 Git에 포함되지 않습니다. 로컬은 `REGISTRY_STORE=file`을 씁니다.
+3. 샘플 레지스트리를 파일 저장소에 넣고 게이트웨이를 실행합니다(`registry.sample.json`의 API 호스트와 scope는 자리표시자이므로 실제 값으로 바꿉니다).
+
+```powershell
+cd gateway
+npm ci
+$env:REGISTRY_STORE = 'file'; $env:REGISTRY_FILE = './registry.json'
+node --env-file-if-exists=.env scripts/seed-registry.mjs registry.sample.json
+npm run dev                           # 게이트웨이 http://localhost:8080
+```
+
+브라우저에서 `http://localhost:8080/app/todos/`를 엽니다. 샘플 앱의 `staticUpstream`은 `null`이므로 정적 요청은 `503 APP_NOT_DEPLOYED`입니다. 로컬 개발 서버를 쓰려면 개발 페어링(아래)을 사용합니다.
+
+테스트: `npm test`, lint: `npm run lint` (게이트웨이 폴더)
+
+## 엔드포인트
+
+| 경로 | 동작 |
+|---|---|
+| `GET /` | 로그인 시 접근 가능한 활성 앱 목록(관리자는 관리 링크), 미로그인 시 로그인 링크 |
+| `GET /auth/login?returnTo=` | Auth Code + PKCE 로그인 시작. 10분짜리 HttpOnly 쿠키 `gw-login`(HTTPS: `__Host-gw-login`)으로 state를 브라우저에 묶습니다(로그인 CSRF 방지) |
+| `GET /auth/callback` | 코드 교환, 세션 ID 새로 발급, `returnTo`로 이동 |
+| `POST /auth/logout` | 같은 출처만 허용. 세션과 해당 개발 세션을 폐기하고 Entra 로그아웃으로 이동(303). 로그아웃 폼이 있는 페이지의 CSP `form-action`은 이 리디렉션을 위해 Entra authority 출처를 허용 |
+| `GET /auth/me` | `{ name, username, roles }` 또는 401. 개발 세션 헤더로도 호출 가능 |
+| `GET /healthz` | `{ status: 'ok', release, registry: 'ok' \| 'unavailable' }`. 항상 200이며 저장소 장애는 `registry`로만 표시 |
+| `/app/{app}/api/{api}/*` | 쿠키 세션 또는 개발 세션. 앱의 `apis`에 있는 API만 토큰을 붙여 프록시 |
+| `/app/{app}/*` | 쿠키 세션. `staticUpstream`으로 프록시(`Authorization`·쿠키 제거) |
+| `/gw/admin`, `/gw/api/*` | `Gateway.Admin` 역할 필요. 앱·API 관리, 개발 앱 승격(`POST /gw/api/apps/{app}/promote`) |
+| `/gw/dev`, `/gw/api/dev/*` | `Gateway.Developer`(또는 `Gateway.Admin`) 역할 필요. 개발 앱 관리(`/gw/api/dev/apps`, `/gw/api/dev/apps/{app}`), 개발 세션 조회·전체 취소(`/gw/api/dev/apps/{app}/dev-sessions`)와 API 이름 목록(`GET /gw/api/dev/apis`) |
+| `/dev/pair`, `/dev/token` | 개발 페어링 |
+
+미인증 탐색 요청은 로그인으로 302, API 요청은 401 `{ code: 'AUTH_REQUIRED', loginUrl }`을 받습니다. 브라우저의 `Cookie`와 `Authorization`은 업스트림에 전달되지 않고, 업스트림 `Set-Cookie`는 제거됩니다. 상태 변경 요청은 `Origin`이 게이트웨이 출처와 같아야 합니다(`Origin`이 없거나 `null`이면 `Sec-Fetch-Site: same-origin`이어야 함). 프록시 요청 본문은 1MB까지입니다.
+
+## 설정
+
+| 변수 | 설명 |
+|---|---|
+| `GATEWAY_PUBLIC_ORIGIN` | 공개 출처. 리디렉션 URI = `<origin>/auth/callback`. HTTPS면 쿠키 `__Host-gw`(Secure) |
+| `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | 게이트웨이 앱 등록. ACA에서는 secret을 Key Vault 참조로 주입 |
+| `REGISTRY_STORE` | `table`(Azure Table Storage) 또는 `file`(로컬 실행) |
+| `REGISTRY_TABLE_ENDPOINT` | `table`일 때 필수. 예: `https://<account>.table.core.windows.net` |
+| `AZURE_CLIENT_ID` | Table 접근용 user-assigned managed identity client ID(`DefaultAzureCredential`) |
+| `REGISTRY_FILE` | `file`일 때 필수. 저장소 JSON 경로 |
+| `REGISTRY_CACHE_TTL_SECONDS` | 레지스트리 캐시 TTL, 기본 30 |
+| `GATEWAY_STATIC_UPSTREAM_SUFFIX` | 정적 upstream 허용 접미사. 예: `.internal.<defaultDomain>`. 비우면 loopback HTTP만 허용 |
+| `GATEWAY_DEV_PORTS` | 개발 callback 허용 포트, 기본 `5173-5179` |
+| `HOST`, `PORT` | 기본 `--dev` `127.0.0.1:8080`, 그 외 `0.0.0.0:3000` |
+
+설정이 잘못되면 비밀 값 없이 원인만 출력하고 종료합니다. 시작 시 레지스트리 첫 로드가 실패해도 게이트웨이는 기동하며, 캐시가 없는 동안 앱 요청은 `503 REGISTRY_UNAVAILABLE`입니다.
+
+## 레지스트리와 관리 화면
+
+앱 레코드(`app`, `displayName`, `description`, `enabled`, `access: all|members`, `members`, `apis`, `staticUpstream`)와 `stage`(`dev`\|`live`, 누락 시 `live`), API 카탈로그 레코드(`name`, `upstream`, `devUpstream`, `scopes`)는 저장소에 있고, 재배포 없이 바뀝니다. 이름은 `^[a-z0-9][a-z0-9-]{1,30}$`이며 `auth`, `dev`, `gw`, `api`, `app`, `healthz`는 쓸 수 없습니다. API upstream은 HTTPS(또는 loopback HTTP)만 허용합니다.
+
+- **앱 설명**: 선택 필드 `description`에 문자열을 지정하면 홈 앱 목록, 관리 화면, 개발 페어링 승인 화면에 표시합니다. 생략하거나 빈 문자열을 지정하면 설명 없이 앱 이름만 표시합니다.
+- **관리 화면**: `Gateway.Admin` 앱 역할을 가진 사용자가 `/gw/admin`에서 앱·API를 관리합니다. **편집**을 누르면 해당 행 바로 아래에 폼이 펼쳐집니다. 레코드를 추가·수정·삭제합니다. 관리 화면에는 개발 세션 표시가 없으며, 관리자는 관리 API(`/gw/api/apps/{app}/dev-sessions`)로 조회·취소합니다. 프로필 메뉴는 사용자 이름 옆에 역할 배지(`Gateway.Admin`→Admin, `Gateway.Developer`→Dev, `Gateway.User`→User)를 표시합니다. 변경은 캐시에 즉시 반영되고 감사 로그 한 줄이 남습니다.
+- **개발자 페이지와 개발 앱**: `Gateway.Developer` 역할(관리자도 개발자로 취급)을 가진 사용자는 `/gw/dev`에서 `stage: dev` 앱을 직접 만들고 수정·삭제합니다. 서버가 개발자가 만들거나 수정한 앱을 `stage: dev`, `enabled: true`, `access: members`로 강제하고, 만든 사람을 `members`에 자동 추가합니다(본인을 빼면 400 `MEMBER_REQUIRED`, 관리자는 예외). 개발자는 편집 패널의 **개발 세션**에서 앱의 개발 세션을 보고 전체 취소할 수 있습니다. 개발자는 자기가 멤버인 개발 앱만 보며 다른 사람의 앱이나 `live` 앱은 404 `NOT_FOUND`입니다. 역할이 없으면 403 `DEVELOPER_REQUIRED`입니다. 개발 앱은 홈 목록에 나오지 않고 `access`와 관계없이 멤버와 관리자만 열 수 있습니다. 관리 화면의 **앱(개발)** 탭에서 관리자가 `POST /gw/api/apps/{app}/promote`(본문 `{ access, members?, enabled? }`)로 `live`로 승격하면 개발자 페이지에서는 사라지고 홈에 노출되며, 이미 `live`면 409 `ALREADY_LIVE`입니다. 승격 뒤에도 멤버의 로컬 개발 페어링 권한은 그대로입니다. 감사 action은 `create-dev-app`, `put-dev-app`, `delete-dev-app`, `revoke-dev-sessions`, `promote-app`입니다.
+- **동시성(ETag)**: 목록 응답은 레코드마다 JSON `etag` 필드를, 단건 `GET`·`PUT`·`POST`·승격 응답은 `etag` 필드와 `ETag` 헤더를 줍니다(저장 데이터에는 포함되지 않음), 기존 레코드의 `PUT`·`DELETE`·승격은 `If-Match`가 필요합니다(누락 428 `PRECONDITION_REQUIRED`, 오래된 값 412 `RECORD_MODIFIED`). 생성은 원자적이어서 같은 이름이 있으면 409 `APP_EXISTS`·`API_EXISTS`입니다. 앱 ID와 API 이름은 생성 후 바꿀 수 없습니다(본문 이름 불일치 400 `NAME_MISMATCH`).
+- **초기 데이터**: 저장소 설정 env를 지정하고 `node scripts/seed-registry.mjs <file.json>`을 실행하면 `{ "apps": [], "apis": [] }` 파일을 검증한 뒤 upsert합니다. 출력은 레코드 이름뿐입니다. 예시는 `registry.sample.json`(`dashboard`는 `pgapi`, `todos`는 `todo` 사용)입니다.
+
+## 신뢰 경계
+
+등록된 모든 앱은 게이트웨이와 **같은 출처(origin)**에서 서빙됩니다. 따라서 어떤 앱의 JavaScript든 로그인한 사용자의 쿠키로 /gw/api를 호출할 수 있고, 관리자(`Gateway.Admin`)가 그 앱을 열면 관리 API까지 호출될 수 있습니다. 게이트웨이 관리자와 같은 수준으로 신뢰할 수 있는 코드의 앱만 등록하고, 관리자가 신뢰할 수 없는 앱을 사용할 때의 위험을 염두에 두세요. **개발 앱도 같습니다**: 개발자가 만든 앱의 코드는 검토 없이 같은 출처에서 실행되므로, 관리자가 개발 앱을 열면 그 앱의 JavaScript가 관리자의 쿠키 세션으로 관리 API까지 호출할 수 있습니다(수용한 위험). 관리자는 신뢰할 수 없는 개발 앱을 열지 말고, 검토 후에만 승격하세요. 아키텍처는 이 전제를 바꾸지 않습니다.
+
+개발자는 자기 개발 앱의 `members`와 `staticUpstream`을 직접 정하므로 다음 위험이 있습니다. `Gateway.Developer`는 신뢰할 수 있는 개발자에게만 부여하세요.
+
+- **멤버 추가:** 개발자는 임의의 UPN을 멤버로 추가할 수 있습니다. 그 사람이 개발 앱을 열면 검토되지 않은 코드가 게이트웨이 출처에서 그 사람의 쿠키 세션으로 실행되고, 다른 앱의 `/app/<other>/api/*`를 그 사람의 토큰으로 호출할 수 있습니다.
+- **`staticUpstream`:** 개발자는 upstream 접미사 규칙이 허용하는 내부 호스트라면 어디든 `staticUpstream`으로 지정할 수 있습니다.
+- **파일 저장소:** 원자적 생성과 etag(If-Match)는 단일 프로세스에서만 보장됩니다(개발·단일 인스턴스 용도). 운영은 Azure Table 저장소를 사용하세요.
+- **시드 스크립트:** `putApp`은 시드 레코드에 `stage`가 없으면 `stage: live`로 씁니다. 현재 개발 앱인 ID를 시드하면 그 앱이 승격됩니다.
+
+## 개발 페어링
+
+로컬 개발 서버(Vite plugin)는 브라우저에서 `/dev/pair?app=…&port=…&challenge=…&state=…`를 열어 로그인과 승인을 거친 뒤, 60초짜리 1회용 code를 `http://localhost:{port}/__gw/callback`으로 받습니다. plugin이 `POST /dev/token`으로 code와 PKCE verifier를 교환하면 불투명한 개발 자격증명을 받고, 이후 `X-Gateway-Dev-Session` 헤더로 `/app/{app}/api/*`와 `/auth/me`만 호출할 수 있습니다. 앱 멤버 또는 관리자만 페어링할 수 있고, 앱 비활성화·멤버 제거·로그아웃 시 자격증명이 거부됩니다. 개발 세션은 유휴 2시간, 절대 12시간입니다.
+
+## MVP 단일 인스턴스 주의사항
+
+세션, MSAL 토큰 캐시, 개발 세션과 페어링 code는 프로세스 메모리에만 있습니다(1분마다 만료 항목 정리).
+
+| 주의사항 | 확장 시 수정 |
+|---|---|
+| 재시작·재배포·스케일 이벤트 시 모든 세션 소실 → 재로그인, 개발 세션 재페어링 | 공유 세션 저장소(Azure Managed Redis) + MSAL 분산 캐시 플러그인 |
+| replica > 1이면 세션 불일치로 로그인 루프 | 위 저장소 도입 전까지 `maxReplicas` 1 고정, 트래픽 분할 금지 |
+| 메모리 사용량이 활성 세션 수에 비례 | 세션 수 상한·만료 정리, 저장소 이관 |
+| client secret 만료 시 로그인 불가 | 만료 모니터링 → 관리 ID Federated Credential로 전환 검토 |
+
+## client secret 관리
+
+- secret은 Key Vault(`gateway-entra-client-secret`)에만 저장하고 로컬은 `.env`에만 둡니다.
+- 만료 전에 새 secret을 발급해 `az keyvault secret set`으로 갱신하고, 게이트웨이 revision을 다시 시작해 반영합니다. 이전 secret은 확인 후 삭제합니다.

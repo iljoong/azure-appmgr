@@ -1,0 +1,25 @@
+{
+  "name": "azure-pgapi-gateway",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env index.mjs --dev",
+    "start": "node --env-file-if-exists=.env index.mjs",
+    "test": "node --test src/*.test.mjs src/registry/*.test.mjs smoke.test.mjs",
+    "lint": "eslint ."
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@azure/data-tables": "^13.3.2",
+    "@azure/identity": "^4.14.1",
+    "@azure/msal-node": "^7.2.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0"
+  }
+}

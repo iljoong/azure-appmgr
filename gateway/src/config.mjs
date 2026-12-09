@@ -1,0 +1,107 @@
+const loopback = ['localhost', '127.0.0.1', '[::1]']
+
+function fail(message) {
+  throw new Error(message)
+}
+
+function required(env, key) {
+  const value = env[key]
+  if (typeof value !== 'string' || !value.trim()) fail(`${key} is required.`)
+  return value.trim()
+}
+
+function httpUrl(value, label, { allowPath = false } = {}) {
+  let url
+  try { url = new URL(value) } catch { fail(`${label} must be an absolute URL.`) }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback.includes(url.hostname))) {
+    fail(`${label} must use HTTPS (HTTP is allowed only on loopback).`)
+  }
+  if (url.username || url.password || url.search || url.hash) fail(`${label} must not contain credentials, a query, or a fragment.`)
+  if (!allowPath && url.pathname !== '/') fail(`${label} must not contain a path.`)
+  return url
+}
+
+function parsePort(text) {
+  if (!/^\d{1,5}$/.test(text)) fail('GATEWAY_DEV_PORTS must contain ports or ranges.')
+  const port = Number(text)
+  if (port < 1 || port > 65535) fail('GATEWAY_DEV_PORTS ports must be 1-65535.')
+  return port
+}
+
+function parseDevPorts(value) {
+  const ports = new Set()
+  for (const part of (value?.trim() || '5173-5179').split(',')) {
+    const [from, to, extra] = part.trim().split('-')
+    if (extra !== undefined) fail('GATEWAY_DEV_PORTS has an invalid range.')
+    const start = parsePort(from)
+    const end = to === undefined ? start : parsePort(to)
+    if (end < start) fail('GATEWAY_DEV_PORTS has a descending range.')
+    for (let port = start; port <= end; port++) ports.add(port)
+  }
+  return ports
+}
+
+function parseTtlMs(value) {
+  if (value === undefined || !value.trim()) return 30_000
+  if (!/^\d+$/.test(value.trim())) fail('REGISTRY_CACHE_TTL_SECONDS must be a non-negative integer.')
+  return Number(value.trim()) * 1000
+}
+
+function parseRegistry(env) {
+  const store = required(env, 'REGISTRY_STORE')
+  const ttlMs = parseTtlMs(env.REGISTRY_CACHE_TTL_SECONDS)
+  if (store === 'file') return { store, file: required(env, 'REGISTRY_FILE'), ttlMs }
+  if (store === 'table') {
+    const endpoint = httpUrl(required(env, 'REGISTRY_TABLE_ENDPOINT'), 'REGISTRY_TABLE_ENDPOINT')
+    if (endpoint.protocol !== 'https:') fail('REGISTRY_TABLE_ENDPOINT must use HTTPS.')
+    return { store, tableEndpoint: endpoint.origin, ttlMs }
+  }
+  return fail('REGISTRY_STORE must be table or file.')
+}
+
+function parseSuffix(value) {
+  if (value === undefined || !value.trim()) return undefined
+  const suffix = value.trim()
+  if (!/^\.[a-z0-9][a-z0-9.-]*$/i.test(suffix)) fail('GATEWAY_STATIC_UPSTREAM_SUFFIX must start with a dot.')
+  return suffix
+}
+
+function parseAppDeploy(env, deploymentEnv) {
+  const setting = key => env[key]?.trim() || deploymentEnv[key]?.trim() || ''
+  const resourceGroup = setting('RESOURCE_GROUP_NAME')
+  const localPrefix = deploymentEnv.RESOURCE_GROUP_NAME?.trim() === resourceGroup ? deploymentEnv.PREFIX?.trim() : ''
+  const prefix = env.PREFIX?.trim() || localPrefix
+  return {
+    resourceGroup,
+    environmentName: setting('ACA_ENVIRONMENT_NAME'),
+    registryName: setting('CONTAINER_REGISTRY_NAME'),
+    pullIdentityId: setting('APP_PULL_IDENTITY_ID') || (prefix && resourceGroup ? `${prefix}-acr-pull-mi` : ''),
+    pullIdentityResourceGroup: setting('APP_PULL_IDENTITY_RESOURCE_GROUP'),
+    workloadProfileName: setting('APP_WORKLOAD_PROFILE_NAME'),
+  }
+}
+
+export function loadConfig(env, deploymentEnv = {}) {
+  const publicOrigin = httpUrl(required(env, 'GATEWAY_PUBLIC_ORIGIN'), 'GATEWAY_PUBLIC_ORIGIN')
+  const tenantId = required(env, 'ENTRA_TENANT_ID')
+  if (!/^[a-z0-9][a-z0-9.-]*$/i.test(tenantId)) fail('ENTRA_TENANT_ID is invalid.')
+  const clientId = required(env, 'ENTRA_CLIENT_ID')
+  const clientSecret = required(env, 'ENTRA_CLIENT_SECRET')
+  const registry = parseRegistry(env)
+  const staticUpstreamSuffix = parseSuffix(env.GATEWAY_STATIC_UPSTREAM_SUFFIX)
+  const devPorts = parseDevPorts(env.GATEWAY_DEV_PORTS)
+  return {
+    publicOrigin,
+    redirectUri: new URL('/auth/callback', publicOrigin).href,
+    secureCookies: publicOrigin.protocol === 'https:',
+    tenantId,
+    clientId,
+    clientSecret,
+    authority: `https://login.microsoftonline.com/${tenantId}`,
+    loginScopes: ['openid', 'profile', 'offline_access'],
+    registry,
+    ...(staticUpstreamSuffix && { staticUpstreamSuffix }),
+    devPorts,
+    appDeploy: parseAppDeploy(env, deploymentEnv),
+  }
+}

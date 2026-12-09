@@ -1,0 +1,22 @@
+{
+  "name": "@iljoong/gateway-dev",
+  "version": "0.0.0",
+  "description": "Vite plugin that pairs a local dev server with the deployed Gateway",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src/pairing.mjs",
+    "src/proxy.mjs"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "peerDependencies": {
+    "vite": ">=8"
+  }
+}

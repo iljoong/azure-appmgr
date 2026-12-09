@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { test } from 'node:test'
+import { loadConfig } from './config.mjs'
+import { createRegistry } from './registry/registry.mjs'
+import { createGatewayServer } from './server.mjs'
+import { cookieName, createSessionStore } from './sessions.mjs'
+import { createMemoryStore } from './test-store.mjs'
+
+const origin = 'http://localhost:8080'
+const ann = { name: 'Ann', username: 'ann@example.io', oid: 'oid-1' }
+const bob = { name: 'Bob', username: 'bob@example.io', oid: 'oid-2' }
+const alpha = { app: 'alpha', displayName: 'A', access: 'all', enabled: true }
+const pgapi = { name: 'pgapi', upstream: 'https://pg.example.com', scopes: ['api://pg/.default'] }
+
+async function setup(t, { seed = {}, env = {}, deploymentEnv } = {}) {
+  const store = createMemoryStore({ apps: seed.apps ?? [], apis: seed.apis ?? [] })
+  const config = loadConfig({
+    GATEWAY_PUBLIC_ORIGIN: origin,
+    ENTRA_TENANT_ID: 't1',
+    ENTRA_CLIENT_ID: 'c1',
+    ENTRA_CLIENT_SECRET: 'client-secret-value',
+    REGISTRY_STORE: 'file',
+    REGISTRY_FILE: 'registry.json',
+    ...env,
+  }, deploymentEnv)
+  const registry = createRegistry({ store, staticUpstreamSuffix: config.staticUpstreamSuffix })
+  const sessions = createSessionStore({})
+  const logs = []
+  const revoked = []
+  const revokedWhere = []
+  const devSessions = { list: () => [], revokeApp: app => revoked.push(app), revokeWhere: (app, predicate) => revokedWhere.push({ app, predicate }) }
+  const server = createGatewayServer({ config, auth: { logoutUrl: () => 'https://login.microsoftonline.com/t1/oauth2/v2.0/logout' }, sessions, devSessions, registry, releaseId: 'r1', log: message => logs.push(message) })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const base = `http://127.0.0.1:${server.address().port}`
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const cookieFor = (roles, user = ann) => {
+    const session = sessions.create({ client: {}, account: {}, user: { ...user, roles } })
+    return `${cookieName(config.secureCookies)}=${session.id}`
+  }
+  const dev = cookieFor(['Gateway.Developer'])
+  const call = (path, { cookie = dev, method = 'GET', body, headers = {} } = {}) => fetch(base + path, {
+    method,
+    redirect: 'manual',
+    headers: { cookie, ...(method === 'GET' ? {} : { origin }), ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const etagFor = async (path, cookie = dev) => (await call(path, { cookie })).headers.get('etag')
+  return { call, cookieFor, dev, logs, revoked, revokedWhere, etagFor, registry }
+}
+
+const create = (call, cookie, app = 'beta') => call('/gw/api/dev/apps', { cookie, method: 'POST', body: { app, displayName: 'B', access: 'all', enabled: false, stage: 'live' } })
+
+test('non developer gets 403', async t => {
+  const { call, cookieFor } = await setup(t)
+  const res = await call('/gw/api/dev/apps', { cookie: cookieFor([]) })
+  assert.equal(res.status, 403)
+  assert.equal((await res.json()).code, 'DEVELOPER_REQUIRED')
+})
+
+test('developer creates dev app with forced fields', async t => {
+  const { call, logs } = await setup(t)
+  const res = await create(call)
+  assert.equal(res.status, 201)
+  const body = await res.json()
+  assert.equal(body.stage, 'dev')
+  assert.equal(body.access, 'members')
+  assert.equal(body.enabled, true)
+  assert.ok(body.members.includes('ann@example.io'))
+  assert.ok(body.etag)
+  assert.equal(res.headers.get('etag'), body.etag)
+  assert.ok(logs.some(line => line.includes('create-dev-app')))
+})
+
+test('name collision and reserved names are rejected', async t => {
+  const { call, registry } = await setup(t, { seed: { apps: [alpha] } })
+  const res = await create(call, undefined, 'alpha')
+  assert.equal(res.status, 409)
+  assert.equal((await res.json()).code, 'APP_EXISTS')
+  assert.equal((await registry.getApp('alpha')).stage, 'live')
+  const reserved = await create(call, undefined, 'gw')
+  assert.equal(reserved.status, 400)
+  assert.equal((await reserved.json()).code, 'INVALID_APP')
+})
+
+test('list is scoped to own dev apps; admin sees all', async t => {
+  const { call, cookieFor } = await setup(t, { seed: { apps: [alpha] } })
+  const a = cookieFor(['Gateway.Developer'], ann)
+  const b = cookieFor(['Gateway.Developer'], bob)
+  const admin = cookieFor(['Gateway.Admin'], { name: 'Root', username: 'root@example.io', oid: 'oid-9' })
+  await create(call, a, 'aaa')
+  await create(call, b, 'bbb')
+  const names = async cookie => (await (await call('/gw/api/dev/apps', { cookie })).json()).map(app => app.app).sort()
+  assert.deepEqual(await names(a), ['aaa'])
+  assert.deepEqual(await names(b), ['bbb'])
+  assert.deepEqual(await names(admin), ['aaa', 'bbb'])
+})
+
+test("other developer's and live apps are 404", async t => {
+  const { call, cookieFor, etagFor } = await setup(t, { seed: { apps: [alpha] } })
+  const a = cookieFor(['Gateway.Developer'], ann)
+  const b = cookieFor(['Gateway.Developer'], bob)
+  await create(call, a)
+  const etag = await etagFor('/gw/api/dev/apps/beta', a)
+  for (const method of ['GET', 'PUT', 'DELETE']) {
+    const res = await call('/gw/api/dev/apps/beta', { cookie: b, method, body: method === 'PUT' ? { displayName: 'x' } : undefined, headers: { 'if-match': etag } })
+    assert.equal(res.status, 404, method)
+  }
+  const live = await call('/gw/api/dev/apps/alpha', { cookie: a, method: 'PUT', body: { displayName: 'x' }, headers: { 'if-match': 'x' } })
+  assert.equal(live.status, 404)
+})
+
+test('developer downloads saved app settings with deployment metadata as an attachment', async t => {
+  const { call } = await setup(t, {
+    seed: { apis: [pgapi] },
+    env: {
+      RESOURCE_GROUP_NAME: ' app-rg ',
+      ACA_ENVIRONMENT_NAME: 'app-env',
+      CONTAINER_REGISTRY_NAME: 'appregistry',
+      APP_PULL_IDENTITY_ID: '/subscriptions/sub/resourceGroups/identities/providers/Microsoft.ManagedIdentity/userAssignedIdentities/app-pull',
+      APP_PULL_IDENTITY_RESOURCE_GROUP: 'identities',
+      APP_WORKLOAD_PROFILE_NAME: 'apps',
+      AZURE_CLIENT_ID: 'gateway-identity-client-id',
+      GATEWAY_STATIC_UPSTREAM_SUFFIX: '.internal.example.com',
+    },
+    deploymentEnv: { RESOURCE_GROUP_NAME: 'local-rg', PREFIX: 'local' },
+  })
+  const created = await call('/gw/api/dev/apps', {
+    method: 'POST',
+    body: { app: 'beta', displayName: '베타', description: '할 일 관리', apis: ['pgapi'], staticUpstream: 'https://beta.internal.example.com' },
+  })
+  assert.equal(created.status, 201)
+  const res = await call('/gw/api/dev/apps/beta/app.config.json', { headers: { host: 'different.example.com' } })
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-type'), /^application\/json/)
+  assert.equal(res.headers.get('content-disposition'), 'attachment; filename="app.config.json"')
+  assert.equal(res.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await res.json(), {
+    app: 'beta',
+    displayName: '베타',
+    description: '할 일 관리',
+    port: 5175,
+    apis: ['pgapi'],
+    gatewayUrl: origin,
+    deploy: {
+      resourceGroup: 'app-rg',
+      environmentName: 'app-env',
+      registryName: 'appregistry',
+      pullIdentityId: '/subscriptions/sub/resourceGroups/identities/providers/Microsoft.ManagedIdentity/userAssignedIdentities/app-pull',
+      pullIdentityResourceGroup: 'identities',
+      workloadProfileName: 'apps',
+      fqdn: 'beta.internal.example.com',
+    },
+  })
+})
+
+test('download uses local deployment settings, leaving unknown fields empty', async t => {
+  const { call } = await setup(t, {
+    deploymentEnv: {
+      RESOURCE_GROUP_NAME: 'local-rg', ACA_ENVIRONMENT_NAME: 'local-env', CONTAINER_REGISTRY_NAME: 'localregistry', PREFIX: 'local',
+    },
+  })
+  await create(call)
+  const res = await call('/gw/api/dev/apps/beta/app.config.json')
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), {
+    app: 'beta', displayName: 'B', description: '', port: 5175, apis: [], gatewayUrl: origin,
+    deploy: {
+      resourceGroup: 'local-rg', environmentName: 'local-env', registryName: 'localregistry', pullIdentityId: 'local-acr-pull-mi',
+      pullIdentityResourceGroup: '', workloadProfileName: '', fqdn: '',
+    },
+  })
+})
+
+test('download requires access to the development app and does not change it', async t => {
+  const { call, cookieFor, etagFor } = await setup(t, { seed: { apps: [alpha] }, env: { AZURE_CLIENT_ID: 'gateway-only' } })
+  await create(call)
+  const path = '/gw/api/dev/apps/beta/app.config.json'
+  assert.equal((await call(path, { cookie: '' })).status, 401)
+  assert.equal((await call(path, { cookie: cookieFor([]) })).status, 403)
+  assert.equal((await call(path, { cookie: cookieFor(['Gateway.Developer'], bob) })).status, 404)
+  assert.equal((await call('/gw/api/dev/apps/alpha/app.config.json')).status, 404)
+  assert.equal((await call(path, { method: 'DELETE', headers: { 'if-match': await etagFor('/gw/api/dev/apps/beta') } })).status, 405)
+  const res = await call(path, { cookie: cookieFor(['Gateway.Admin']) })
+  assert.equal(res.status, 200)
+  assert.deepEqual((await res.json()).deploy, {
+    resourceGroup: '', environmentName: '', registryName: '', pullIdentityId: '',
+    pullIdentityResourceGroup: '', workloadProfileName: '', fqdn: '',
+  })
+})
+
+test('developer PUT requires current If-Match and keeps forced fields', async t => {
+  const { call, etagFor, logs } = await setup(t)
+  await create(call)
+  const old = await etagFor('/gw/api/dev/apps/beta')
+  const body = { displayName: 'B2', access: 'all', enabled: false, stage: 'live', members: ['ann@example.io'] }
+  assert.equal((await call('/gw/api/dev/apps/beta', { method: 'PUT', body })).status, 428)
+  const ok = await call('/gw/api/dev/apps/beta', { method: 'PUT', body, headers: { 'if-match': old } })
+  assert.equal(ok.status, 200)
+  const saved = await ok.json()
+  assert.equal(saved.displayName, 'B2')
+  assert.equal(saved.access, 'members')
+  assert.equal(saved.enabled, true)
+  assert.equal(saved.stage, 'dev')
+  assert.ok(logs.some(line => line.includes('put-dev-app')))
+  assert.equal((await call('/gw/api/dev/apps/beta', { method: 'PUT', body, headers: { 'if-match': old } })).status, 412)
+})
+
+test('developer cannot remove self; admin can', async t => {
+  const { call, cookieFor, etagFor } = await setup(t)
+  await create(call)
+  const admin = cookieFor(['Gateway.Admin'], { name: 'Root', username: 'root@example.io', oid: 'oid-9' })
+  const send = (cookie, etag) => call('/gw/api/dev/apps/beta', { cookie, method: 'PUT', body: { displayName: 'B', members: [] }, headers: { 'if-match': etag } })
+  const res = await send(undefined, await etagFor('/gw/api/dev/apps/beta'))
+  assert.equal(res.status, 400)
+  assert.equal((await res.json()).code, 'MEMBER_REQUIRED')
+  assert.equal((await send(admin, await etagFor('/gw/api/dev/apps/beta', admin))).status, 200)
+})
+
+test('promoted app leaves developer scope', async t => {
+  const { call, cookieFor, etagFor } = await setup(t)
+  await create(call)
+  const admin = cookieFor(['Gateway.Admin'], { name: 'Root', username: 'root@example.io', oid: 'oid-9' })
+  const promote = await call('/gw/api/apps/beta/promote', { cookie: admin, method: 'POST', body: { access: 'all' }, headers: { 'if-match': await etagFor('/gw/api/dev/apps/beta', admin) } })
+  assert.equal(promote.status, 200)
+  assert.equal((await call('/gw/api/dev/apps/beta')).status, 404)
+  assert.deepEqual(await (await call('/gw/api/dev/apps')).json(), [])
+})
+
+test('delete requires If-Match and revokes dev sessions', async t => {
+  const { call, etagFor, logs, revoked } = await setup(t)
+  await create(call)
+  assert.equal((await call('/gw/api/dev/apps/beta', { method: 'DELETE' })).status, 428)
+  const res = await call('/gw/api/dev/apps/beta', { method: 'DELETE', headers: { 'if-match': await etagFor('/gw/api/dev/apps/beta') } })
+  assert.equal(res.status, 204)
+  assert.deepEqual(revoked, ['beta'])
+  assert.ok(logs.some(line => line.includes('delete-dev-app')))
+})
+
+test('developer lists and revokes dev sessions of own app only', async t => {
+  const { call, cookieFor, logs, revoked } = await setup(t, { seed: { apps: [alpha] } })
+  await create(call)
+  const path = '/gw/api/dev/apps/beta/dev-sessions'
+  const list = await call(path)
+  assert.equal(list.status, 200)
+  assert.deepEqual(await list.json(), [])
+  assert.equal((await call(path, { method: 'DELETE' })).status, 204)
+  assert.deepEqual(revoked, ['beta'])
+  assert.ok(logs.some(line => line.includes('revoke-dev-sessions')))
+  const b = cookieFor(['Gateway.Developer'], bob)
+  for (const method of ['GET', 'DELETE']) assert.equal((await call(path, { cookie: b, method })).status, 404, method)
+  assert.equal((await call('/gw/api/dev/apps/alpha/dev-sessions')).status, 404)
+  assert.equal((await call('/gw/api/dev/apis/pgapi/dev-sessions')).status, 404)
+  assert.deepEqual(revoked, ['beta'])
+})
+
+test('apis list exposes names only', async t => {
+  const { call } = await setup(t, { seed: { apis: [pgapi] } })
+  const res = await call('/gw/api/dev/apis')
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), [{ name: 'pgapi' }])
+})
+
+test('cross origin write is rejected', async t => {
+  const { call } = await setup(t)
+  const res = await call('/gw/api/dev/apps', { method: 'POST', body: { app: 'beta', displayName: 'B' }, headers: { origin: 'http://evil.example' } })
+  assert.equal(res.status, 403)
+  assert.equal((await res.json()).code, 'ORIGIN_NOT_ALLOWED')
+})
+
+test('developer page renders developer mode without admin controls', async t => {
+  const { call, cookieFor } = await setup(t)
+  const res = await call('/gw/dev')
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-security-policy'), /script-src 'self'/)
+  assert.match(res.headers.get('content-security-policy'), /form-action 'self' https:\/\/login\.microsoftonline\.com;/)
+  const html = await res.text()
+  assert.match(html, /data-mode="developer"/)
+  assert.match(html, /id="apps"/)
+  assert.match(html, /src="\/gw\/dev\.js"/)
+  assert.match(html, /id="dev-sessions"/)
+  for (const absent of ['apis-tab', 'name="access"', 'name="enabled"']) assert.ok(!html.includes(absent), absent)
+  assert.equal((await call('/gw/dev', { cookie: cookieFor([]) })).status, 403)
+  const script = await call('/gw/dev.js')
+  assert.equal(script.status, 200)
+  assert.match(script.headers.get('content-type'), /^text\/javascript/)
+})
+
+test('admin page has dev apps tab and promote dialog', async t => {
+  const { call, cookieFor } = await setup(t)
+  const html = await (await call('/gw/admin', { cookie: cookieFor(['Gateway.Admin']) })).text()
+  for (const text of ['id="dev-apps-tab"', '앱(개발)', 'id="promote-dialog"', 'data-mode="admin"']) assert.ok(html.includes(text), text)
+})
+
+test('editor close and registration submit are accessible icon-only controls', async t => {
+  const { call, cookieFor } = await setup(t)
+  const admin = cookieFor(['Gateway.Admin'])
+  for (const [page, cookie] of [['dev', undefined], ['admin', admin]]) {
+    const html = await (await call(`/gw/${page}`, { cookie })).text()
+    assert.match(html, /<button [^>]*id="cancel-edit"[^>]*aria-label="닫기"[^>]*><svg [^>]*aria-hidden="true"[^>]*>.*<\/svg><\/button>/)
+    if (page === 'admin') {
+      assert.match(html, /<button [^>]*id="promote-submit"[^>]*aria-label="등록"[^>]*><svg [^>]*aria-hidden="true"[^>]*>.*<\/svg><\/button>/)
+    }
+  }
+})
+
+test('header links follow roles', async t => {
+  const { call, cookieFor } = await setup(t)
+  const dev = await (await call('/')).text()
+  assert.ok(dev.includes('href="/gw/dev"') && !dev.includes('href="/gw/admin"'))
+  const admin = await (await call('/', { cookie: cookieFor(['Gateway.Admin']) })).text()
+  assert.ok(admin.includes('href="/gw/dev"') && admin.includes('href="/gw/admin"'))
+  const user = await (await call('/', { cookie: cookieFor([]) })).text()
+  assert.ok(!user.includes('href="/gw/dev"') && !user.includes('href="/gw/admin"'))
+})
+
+test('wildcard If-Match is not a precondition', async t => {
+  const { call, etagFor } = await setup(t)
+  await create(call)
+  const body = { displayName: 'Changed', members: ['ann@example.io'] }
+  assert.equal((await call('/gw/api/dev/apps/beta', { method: 'PUT', body, headers: { 'if-match': '*' } })).status, 428)
+  assert.equal((await call('/gw/api/dev/apps/beta', { method: 'DELETE', headers: { 'if-match': '*' } })).status, 428)
+  assert.equal((await (await call('/gw/api/dev/apps/beta')).json()).displayName, 'B')
+  assert.ok(await etagFor('/gw/api/dev/apps/beta'))
+})
+
+test('non-string members are rejected with 400', async t => {
+  const { call, etagFor } = await setup(t)
+  const post = await call('/gw/api/dev/apps', { method: 'POST', body: { app: 'beta', displayName: 'B', members: [1] } })
+  assert.equal(post.status, 400)
+  assert.deepEqual(await post.json(), { code: 'INVALID_APP', field: 'members' })
+  await create(call)
+  const put = await call('/gw/api/dev/apps/beta', { method: 'PUT', body: { displayName: 'B', members: [1] }, headers: { 'if-match': await etagFor('/gw/api/dev/apps/beta') } })
+  assert.equal(put.status, 400)
+  assert.deepEqual(await put.json(), { code: 'INVALID_APP', field: 'members' })
+})
+
+test('developer PUT revokes dev sessions of removed members', async t => {
+  const { call, etagFor, revokedWhere } = await setup(t)
+  await call('/gw/api/dev/apps', { method: 'POST', body: { app: 'beta', displayName: 'B', members: ['bob@example.io'] } })
+  const res = await call('/gw/api/dev/apps/beta', { method: 'PUT', body: { displayName: 'B', members: ['ann@example.io'] }, headers: { 'if-match': await etagFor('/gw/api/dev/apps/beta') } })
+  assert.equal(res.status, 200)
+  assert.equal(revokedWhere.length, 1)
+  assert.equal(revokedWhere[0].app, 'beta')
+  assert.equal(revokedWhere[0].predicate(bob), true)
+  assert.equal(revokedWhere[0].predicate(ann), false)
+})

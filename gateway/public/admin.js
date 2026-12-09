@@ -1,0 +1,466 @@
+const $ = id => document.getElementById(id)
+const developer = document.body.dataset.mode === 'developer'
+const groups = developer ? ['apps'] : ['apps', 'dev-apps', 'apis']
+const editorPanel = $('editor-panel')
+const editorHome = editorPanel.parentElement
+const editorRow = document.createElement('tr')
+editorRow.className = 'editor-row'
+const editorCell = editorRow.insertCell()
+const form = $('editor')
+const appFields = $('app-fields')
+const apiFields = $('api-fields')
+const sessionPanel = $('dev-sessions')
+const promoteDialog = $('promote-dialog')
+const nameInput = $('record-name')
+const field = name => form.elements.namedItem(name)
+const conflictText = '다른 사용자가 먼저 변경했습니다. 최신 내용을 불러왔습니다.'
+let records
+let kind = 'apps'
+let editing
+let promoting
+let dirty = false
+let busy = false
+
+const isApp = group => group !== 'apis'
+const recordKey = (group, record) => isApp(group) ? record.app : record.name
+const recordTitle = (group, record) => isApp(group) ? record.displayName : record.name
+const apiPath = (group, key) => `${developer ? 'dev/apps' : group === 'apis' ? 'apis' : 'apps'}/${encodeURIComponent(key)}`
+const lines = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+
+async function call(method, path, body, etag) {
+  const headers = { Accept: 'application/json' }
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (etag) headers['If-Match'] = etag
+  const response = await fetch(`/gw/api/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}))
+    const error = new Error(`${response.status} ${detail.code ?? ''}${detail.field ? ` (${detail.field})` : ''}`.trim())
+    error.status = response.status
+    error.code = detail.code
+    throw error
+  }
+  return response.status === 204 ? undefined : response.json()
+}
+
+function message(id, text, error = false) {
+  const target = $(id)
+  target.textContent = text
+  target.hidden = !text
+  target.classList.toggle('error', error)
+}
+
+function failureText(error) {
+  if (error.status === 409 && error.code === 'APP_EXISTS') return '이미 사용 중인 앱 ID입니다.'
+  return error.message
+}
+
+function cell(row, text, className = '') {
+  const td = row.insertCell()
+  td.textContent = text
+  if (className) td.className = className
+  return td
+}
+
+function emptyRow(cols, text) {
+  const row = document.createElement('tr')
+  const td = cell(row, text)
+  td.colSpan = cols
+  return row
+}
+
+function emptyText(group) {
+  if (group === 'apis') return '등록된 API가 없습니다.'
+  return developer || group === 'dev-apps' ? '개발 중인 앱이 없습니다.' : '등록된 앱이 없습니다.'
+}
+
+function setActionIcon(control, name, action, title) {
+  control.classList.add('button', 'compact', 'icon-button')
+  control.replaceChildren($(`icon-${name}`).content.cloneNode(true))
+  control.title = action
+  control.setAttribute('aria-label', `${title} ${action}`)
+}
+
+function displayTable(group) {
+  const app = isApp(group)
+  const rows = records[group].map(record => {
+    const key = recordKey(group, record)
+    const title = recordTitle(group, record)
+    const row = document.createElement('tr')
+    const label = cell(row, title, 'record-name')
+    if (app) {
+      const code = document.createElement('small')
+      code.textContent = key
+      label.append(code)
+      cell(row, record.description || '—')
+      const badge = document.createElement('span')
+      badge.className = record.enabled ? 'badge positive' : 'badge'
+      badge.textContent = record.enabled ? '활성' : '비활성'
+      cell(row, '').append(badge)
+      cell(row, record.access === 'members' ? '지정 멤버' : '모든 사용자', 'wide-column')
+      cell(row, record.apis.join(', ') || '—', 'wide-column')
+      cell(row, record.staticUpstream ?? '—', 'wide-column')
+    } else {
+      cell(row, record.upstream)
+      cell(row, record.scopes.join(' '), 'wide-column')
+    }
+    const actions = cell(row, '', 'row-actions')
+    const edit = document.createElement('button')
+    edit.type = 'button'
+    edit.dataset.key = key
+    setActionIcon(edit, 'edit', '편집', title)
+    edit.setAttribute('aria-controls', 'editor-panel')
+    edit.setAttribute('aria-expanded', 'false')
+    edit.addEventListener('click', () => openEditor(record, edit))
+    actions.append(edit)
+    if (developer) {
+      const download = document.createElement('a')
+      download.href = `/gw/api/${apiPath(group, key)}/app.config.json`
+      download.download = 'app.config.json'
+      setActionIcon(download, 'download', '설정 다운로드', title)
+      actions.append(download)
+    }
+    if (group === 'dev-apps') {
+      const promote = document.createElement('button')
+      promote.type = 'button'
+      setActionIcon(promote, 'promote', '등록', title)
+      promote.addEventListener('click', () => openPromote(record, promote))
+      actions.append(promote)
+    }
+    return row
+  })
+  $(group).tBodies[0].replaceChildren(...(rows.length ? rows : [emptyRow(app ? 7 : 4, emptyText(group))]))
+}
+
+function showKind(group) {
+  kind = group
+  for (const tab of groups) {
+    $(`${tab}-tab`).setAttribute('aria-pressed', String(kind === tab))
+    $(`${tab}-list`).hidden = kind !== tab
+  }
+  $('add-record').hidden = kind === 'dev-apps'
+  $('add-record').textContent = isApp(kind) ? '앱 추가' : 'API 추가'
+}
+
+function setOptions(names) {
+  const known = records.apis.map(api => api.name)
+  const labels = [...new Set([...known, ...names])].map(name => {
+    const label = document.createElement('label')
+    const checkbox = document.createElement('input')
+    checkbox.type = 'checkbox'
+    checkbox.name = 'apis'
+    checkbox.value = name
+    checkbox.checked = names.includes(name)
+    label.append(checkbox, known.includes(name) ? ` ${name}` : ` ${name} (카탈로그에 없음)`)
+    return label
+  })
+  $('api-options').replaceChildren(...(labels.length ? labels : ['등록된 API가 없습니다.']))
+}
+
+function allowDiscard() {
+  return !dirty || confirm('저장하지 않은 변경이 있습니다. 변경을 버릴까요?')
+}
+
+function markEditorTrigger(selection, expanded) {
+  if (!selection) return
+  const { trigger, key, title } = selection
+  trigger.setAttribute('aria-expanded', String(expanded))
+  if (!key) return
+  setActionIcon(trigger, expanded ? 'collapse' : 'edit', expanded ? '접기' : '편집', title)
+  trigger.closest('tr').classList.toggle('editing-row', expanded)
+}
+
+function closeEditor(restoreFocus = false) {
+  const trigger = editing?.trigger
+  markEditorTrigger(editing, false)
+  editing = undefined
+  dirty = false
+  editorPanel.hidden = true
+  if (editorRow.isConnected) {
+    editorHome.append(editorPanel)
+    editorRow.remove()
+  }
+  if (sessionPanel) sessionPanel.open = false
+  if (restoreFocus) (trigger?.isConnected ? trigger : $('add-record')).focus()
+}
+
+function fillForm(group, key, record) {
+  dirty = false
+  form.reset()
+  const app = isApp(group)
+  $('record-name-label').textContent = app ? '앱 ID' : 'API 이름'
+  $('record-name-hint').textContent = key ? '저장된 ID는 변경할 수 없습니다.' : '소문자, 숫자, 하이픈으로 입력하세요.'
+  nameInput.value = key ?? ''
+  nameInput.readOnly = Boolean(key)
+  $('editor-title').textContent = record ? `${recordTitle(group, record)} 편집` : app ? '앱 추가' : 'API 추가'
+  appFields.hidden = appFields.disabled = !app
+  if (apiFields) apiFields.hidden = apiFields.disabled = app
+  if (app) {
+    field('displayName').value = record?.displayName ?? ''
+    field('description').value = record?.description ?? ''
+    if (!developer) {
+      field('enabled').checked = record?.enabled ?? true
+      field('access').value = record?.access ?? 'all'
+    }
+    field('members').value = (record?.members ?? []).join('\n')
+    field('staticUpstream').value = record?.staticUpstream ?? ''
+    setOptions(record?.apis ?? [])
+  } else {
+    field('upstream').value = record?.upstream ?? ''
+    field('devUpstream').value = record?.devUpstream ?? ''
+    field('scopes').value = (record?.scopes ?? []).join('\n')
+  }
+  if (sessionPanel) {
+    sessionPanel.open = false
+    sessionPanel.hidden = !key
+    $('sessions').tBodies[0].replaceChildren()
+    $('revoke').disabled = true
+  }
+  $('delete-record').hidden = !key
+  message('editor-error', '')
+  message('message', '')
+}
+
+function openEditor(record, trigger) {
+  if (busy || !records) return
+  const key = record && recordKey(kind, record)
+  if (!allowDiscard()) return
+  if (editing?.group === kind && editing.key === key) return closeEditor(true)
+  markEditorTrigger(editing, false)
+  editing = { group: kind, key, trigger, title: record && recordTitle(kind, record) }
+  markEditorTrigger(editing, true)
+  fillForm(kind, key, record)
+  const table = $(kind)
+  editorCell.colSpan = table.tHead.rows[0].cells.length
+  if (record) trigger.closest('tr').after(editorRow)
+  else table.tBodies[0].prepend(editorRow)
+  if (!editorCell.contains(editorPanel)) editorCell.append(editorPanel)
+  editorPanel.hidden = false
+  if (record) $('editor-title').focus()
+  else nameInput.focus()
+}
+
+function formRecord(group, key) {
+  if (group === 'apis') return {
+    name: key, upstream: field('upstream').value.trim(), devUpstream: field('devUpstream').value.trim() || null,
+    scopes: lines(field('scopes').value),
+  }
+  const record = {
+    app: key, displayName: field('displayName').value, description: field('description').value,
+    members: lines(field('members').value),
+    apis: [...$('api-options').querySelectorAll('input:checked')].map(input => input.value),
+    staticUpstream: field('staticUpstream').value.trim() || null,
+  }
+  if (!developer) {
+    record.enabled = field('enabled').checked
+    record.access = field('access').value
+  }
+  return record
+}
+
+function replaceRecord(group, saved) {
+  const key = recordKey(group, saved)
+  const index = records[group].findIndex(record => recordKey(group, record) === key)
+  if (index >= 0) records[group][index] = saved
+  else records[group].push(saved)
+}
+
+function removeRecord(group, key) {
+  records[group] = records[group].filter(record => recordKey(group, record) !== key)
+}
+
+// After a 412, load the latest record, then reopen the editor on it with a fresh etag.
+async function reload(group, key, reopen) {
+  closeEditor()
+  try {
+    replaceRecord(group, await call('GET', apiPath(group, key)))
+  } catch (error) {
+    if (error.status !== 404) {
+      message('message', error.message, true)
+      return
+    }
+    removeRecord(group, key)
+    displayTable(group)
+    message('message', `${conflictText} 해당 레코드는 더 이상 존재하지 않습니다.`, true)
+    return
+  }
+  displayTable(group)
+  const record = records[group].find(item => recordKey(group, item) === key)
+  const trigger = $(group).querySelector(`button[data-key="${CSS.escape(key)}"]`)
+  if (reopen && record && trigger) {
+    openEditor(record, trigger)
+    message('editor-error', conflictText, true)
+  } else {
+    message('message', conflictText, true)
+  }
+}
+
+async function mutate(action, errorTarget = 'editor-error', conflict) {
+  if (busy) return
+  busy = true
+  for (const id of ['record-fields', 'save-record', 'delete-record', 'cancel-edit']) $(id).disabled = true
+  message(errorTarget, '')
+  let stale = false
+  try {
+    await action()
+  } catch (error) {
+    if (conflict && error.status === 412) stale = true
+    else message(errorTarget, failureText(error), true)
+  } finally {
+    busy = false
+    for (const id of ['record-fields', 'save-record', 'delete-record', 'cancel-edit']) $(id).disabled = false
+  }
+  if (stale) await reload(conflict.group, conflict.key, true)
+}
+
+function finish(group, text) {
+  closeEditor()
+  displayTable(group)
+  message('message', text)
+  $('add-record').focus()
+}
+
+for (const tab of groups) $(`${tab}-tab`)?.addEventListener('click', () => {
+  if (tab === kind || busy || !allowDiscard()) return
+  closeEditor()
+  showKind(tab)
+  if (records) message('message', '')
+})
+$('add-record').addEventListener('click', event => openEditor(undefined, event.currentTarget))
+$('cancel-edit').addEventListener('click', () => { if (!busy && allowDiscard()) closeEditor(true) })
+form.addEventListener('input', () => { dirty = true })
+window.addEventListener('beforeunload', event => {
+  if (dirty) event.preventDefault()
+})
+
+form.addEventListener('submit', event => {
+  event.preventDefault()
+  if (!editing || busy) return
+  const { group, key: original } = editing
+  const key = original ?? nameInput.value
+  if (!original && groups.some(name => isApp(name) === isApp(group) && records[name]?.some(record => recordKey(name, record) === key))) {
+    message('editor-error', '이미 등록된 이름입니다. 기존 행에서 편집하세요.', true)
+    nameInput.focus()
+    return
+  }
+  const body = formRecord(group, key)
+  const current = original && records[group].find(record => recordKey(group, record) === original)
+  mutate(async () => {
+    const saved = original || !developer
+      ? await call('PUT', apiPath(group, key), body, current?.etag)
+      : await call('POST', 'dev/apps', body)
+    replaceRecord(group, saved)
+    finish(group, `${recordTitle(group, saved)} 저장을 완료했습니다.`)
+  }, 'editor-error', original && { group, key })
+})
+
+$('delete-record').addEventListener('click', () => {
+  if (!editing?.key || busy) return
+  const { group, key } = editing
+  const references = group === 'apis' ? records.apps.concat(records['dev-apps']).filter(app => app.apis.includes(key)) : []
+  const warning = references.length ? ` ${references.map(app => app.displayName).join(', ')} 앱에서 이 API를 사용합니다.` : ''
+  if (!confirm(`${key} 레코드를 삭제할까요?${warning}`)) return
+  const current = records[group].find(record => recordKey(group, record) === key)
+  mutate(async () => {
+    await call('DELETE', apiPath(group, key), undefined, current?.etag)
+    removeRecord(group, key)
+    finish(group, `${key} 레코드를 삭제했습니다.`)
+  }, 'editor-error', { group, key })
+})
+
+function openPromote(record, trigger) {
+  if (busy || !allowDiscard()) return
+  closeEditor()
+  promoting = { record, trigger }
+  $('promote-access').value = 'all'
+  message('promote-error', '')
+  promoteDialog.showModal()
+}
+
+if (promoteDialog) {
+  $('promote-cancel').addEventListener('click', () => {
+    if (!busy) promoteDialog.close()
+  })
+  promoteDialog.addEventListener('close', () => {
+    if (!busy) promoting?.trigger.focus()
+  })
+  $('promote-form').addEventListener('submit', async event => {
+    event.preventDefault()
+    if (busy || !promoting) return
+    const { record } = promoting
+    const key = record.app
+    busy = true
+    $('promote-submit').disabled = $('promote-cancel').disabled = true
+    message('promote-error', '')
+    let stale = false
+    try {
+      const saved = await call('POST', `${apiPath('dev-apps', key)}/promote`, { access: $('promote-access').value }, record.etag)
+      removeRecord('dev-apps', key)
+      replaceRecord('apps', saved)
+      displayTable('dev-apps')
+      displayTable('apps')
+      promoting = undefined
+      promoteDialog.close()
+      message('message', `${saved.displayName} 앱을 등록했습니다.`)
+    } catch (error) {
+      if (error.status === 412) stale = true
+      else message('promote-error', failureText(error), true)
+    } finally {
+      busy = false
+      $('promote-submit').disabled = $('promote-cancel').disabled = false
+    }
+    if (stale) {
+      promoteDialog.close()
+      promoting = undefined
+      await reload('dev-apps', key, false)
+    }
+  })
+}
+
+async function showSessions(selection) {
+  $('revoke').disabled = true
+  $('sessions').tBodies[0].replaceChildren()
+  message('session-message', '개발 세션을 불러오는 중입니다.')
+  try {
+    const sessions = await call('GET', `${apiPath('apps', selection.key)}/dev-sessions`)
+    if (editing !== selection) return
+    const rows = sessions.map(session => {
+      const row = document.createElement('tr')
+      cell(row, session.username)
+      cell(row, new Date(session.createdAt).toLocaleString('ko-KR'))
+      cell(row, new Date(session.expiresAt).toLocaleString('ko-KR'))
+      return row
+    })
+    $('sessions').tBodies[0].replaceChildren(...rows)
+    message('session-message', rows.length ? '' : '활성 개발 세션이 없습니다.')
+    $('revoke').disabled = !rows.length
+  } catch (error) {
+    if (editing === selection) message('session-message', error.message, true)
+  }
+}
+
+if (sessionPanel) {
+  sessionPanel.addEventListener('toggle', () => {
+    if (sessionPanel.open && editing?.key) showSessions(editing)
+  })
+  $('revoke').addEventListener('click', () => {
+    if (!editing?.key || busy || !confirm('이 앱의 개발 세션을 모두 취소할까요?')) return
+    const selection = editing
+    const button = $('revoke')
+    button.disabled = true
+    mutate(async () => {
+      await call('DELETE', `${apiPath('apps', selection.key)}/dev-sessions`)
+      await showSessions(selection)
+    }, 'session-message').then(() => { button.disabled = !$('sessions').tBodies[0].rows.length })
+  })
+}
+
+Promise.all([call('GET', developer ? 'dev/apps' : 'apps'), call('GET', developer ? 'dev/apis' : 'apis')]).then(([apps, apis]) => {
+  records = developer
+    ? { apps, apis }
+    : { apps: apps.filter(app => app.stage !== 'dev'), 'dev-apps': apps.filter(app => app.stage === 'dev'), apis }
+  for (const group of groups) displayTable(group)
+  $('add-record').disabled = false
+}).catch(error => {
+  message('message', error.message, true)
+  for (const group of groups) $(group).tBodies[0].replaceChildren(emptyRow(isApp(group) ? 7 : 4, '목록을 불러오지 못했습니다. 페이지를 새로고침하세요.'))
+})

@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, request } from 'node:http'
+import { test } from 'node:test'
+import { parseAppPath, proxyRequest } from './proxy.mjs'
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return `http://127.0.0.1:${server.address().port}`
+}
+
+const publicOrigin = new URL('https://gw.example.io')
+
+// The front server dispatches like the gateway: parseAppPath, then static or api proxying.
+async function withServers(upstreamHandler, run, { timeoutMs, maxBodyBytes, basePath = '' } = {}) {
+  const upstream = createServer(upstreamHandler)
+  const upstreamUrl = await listen(upstream)
+  const target = new URL(upstreamUrl + basePath)
+  const front = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://front')
+    const parsed = parseAppPath(url.pathname)
+    if (parsed.kind === 'api') {
+      await proxyRequest(req, res, { target, rest: parsed.rest, search: url.search, token: 'tok', maxBodyBytes, timeoutMs, rewriteBase: `/app/${parsed.app}/api/${parsed.api}` })
+    } else {
+      await proxyRequest(req, res, { target, rest: parsed.rest, search: url.search, forwarded: { prefix: `/app/${parsed.app}`, publicOrigin }, maxBodyBytes, timeoutMs })
+    }
+  })
+  const frontUrl = await listen(front)
+  try {
+    await run(frontUrl)
+  } finally {
+    front.closeAllConnections()
+    upstream.closeAllConnections()
+    front.close()
+    upstream.close()
+  }
+}
+
+test('parses app paths', () => {
+  assert.deepEqual(parseAppPath('/app/todos'), { app: 'todos', redirect: '/app/todos/' })
+  assert.deepEqual(parseAppPath('/app/todos/api/todo/api/todos'), { app: 'todos', kind: 'api', api: 'todo', rest: '/api/todos' })
+  assert.deepEqual(parseAppPath('/app/todos/api/todo'), { app: 'todos', kind: 'api', api: 'todo', rest: '/' })
+  assert.deepEqual(parseAppPath('/app/todos/api/todo/'), { app: 'todos', kind: 'api', api: 'todo', rest: '/' })
+  assert.equal(parseAppPath('/app/todos/api/'), undefined)
+  assert.equal(parseAppPath('/app/todos/api'), undefined)
+  assert.deepEqual(parseAppPath('/app/todos/x.js'), { app: 'todos', kind: 'static', rest: '/app/todos/x.js' })
+  assert.deepEqual(parseAppPath('/app/todos/'), { app: 'todos', kind: 'static', rest: '/app/todos/' })
+  assert.deepEqual(parseAppPath('/app/todos/apix/y'), { app: 'todos', kind: 'static', rest: '/app/todos/apix/y' })
+  for (const path of ['/app/', '/other', '/app//x']) assert.equal(parseAppPath(path), undefined, path)
+})
+
+test('rejects encoded traversal in api and static paths', () => {
+  for (const path of ['/app/todos/api/todo/..%2F..%2Fgw', '/app/todos/%2e%2e/', '/app/todos/api/todo/a%5Cb', '/app/todos/api/%2e%2e/x',
+    '/app/todos/../admin', '/app/todos/./x', '/app/todos/%zz', '/app/todos/a%2Fb', '/app/todos/api/todo/./x']) {
+    assert.equal(parseAppPath(path), undefined, path)
+  }
+})
+
+test('static proxy strips credentials', async () => {
+  let seen
+  await withServers((req, res) => {
+    seen = { url: req.url, headers: req.headers }
+    res.setHeader('set-cookie', 'upstream=1')
+    res.setHeader('connection', 'x-secret')
+    res.setHeader('x-secret', 'v')
+    res.end('ok')
+  }, async front => {
+    const response = await fetch(`${front}/app/todos/index.html?x=1`, {
+      headers: { authorization: 'Bearer forged', cookie: 'gw=abc', 'x-gateway-dev-session': 'sess', 'x-forwarded-host': 'evil.example' },
+    })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('set-cookie'), null)
+    assert.equal(response.headers.get('x-secret'), null)
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  })
+  assert.equal(seen.url, '/app/todos/index.html?x=1')
+  assert.equal(seen.headers.authorization, undefined)
+  assert.equal(seen.headers.cookie, undefined)
+  assert.equal(seen.headers['x-gateway-dev-session'], undefined)
+  assert.equal(seen.headers['x-forwarded-prefix'], '/app/todos')
+  assert.equal(seen.headers['x-forwarded-host'], 'gw.example.io')
+  assert.equal(seen.headers['x-forwarded-proto'], 'https')
+})
+
+test('api proxy injects bearer only', async () => {
+  let seen
+  await withServers(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    seen = { url: req.url, method: req.method, headers: req.headers, body }
+    res.end('{}')
+  }, async front => {
+    const response = await fetch(`${front}/app/todos/api/todo/api/todos?x=1`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer forged', cookie: 'gw=abc', 'x-gateway-dev-session': 'sess', 'x-forwarded-host': 'evil.example', 'content-type': 'application/json' },
+      body: '{"a":1}',
+    })
+    assert.equal(response.status, 200)
+  }, { basePath: '/base' })
+  assert.equal(seen.url, '/base/api/todos?x=1')
+  assert.equal(seen.method, 'POST')
+  assert.equal(seen.body, '{"a":1}')
+  assert.equal(seen.headers.authorization, 'Bearer tok')
+  assert.equal(seen.headers.cookie, undefined)
+  assert.equal(seen.headers['x-gateway-dev-session'], undefined)
+  for (const name of Object.keys(seen.headers)) assert.ok(!name.startsWith('x-forwarded-'), name)
+})
+
+test('enforces body limit by content-length and by chunked bytes', async () => {
+  let upstreamRequests = 0
+  await withServers((req, res) => {
+    upstreamRequests++
+    req.resume()
+    req.on('end', () => res.end('ok'))
+  }, async front => {
+    const declared = await fetch(`${front}/app/todos/api/todo/x`, { method: 'POST', body: '12345678901' })
+    assert.equal(declared.status, 413)
+    assert.deepEqual(await declared.json(), { code: 'REQUEST_TOO_LARGE' })
+    assert.equal(upstreamRequests, 0)
+
+    const chunked = await new Promise((resolve, reject) => {
+      const client = request(`${front}/app/todos/api/todo/x`, { method: 'POST' }, res => {
+        let body = ''
+        res.on('data', chunk => { body += chunk })
+        res.on('end', () => resolve({ status: res.statusCode, body }))
+      })
+      client.on('error', reject)
+      client.write('123456')
+      setTimeout(() => client.end('789012'), 30)
+    })
+    assert.equal(chunked.status, 413)
+    assert.deepEqual(JSON.parse(chunked.body), { code: 'REQUEST_TOO_LARGE' })
+
+    const ok = await fetch(`${front}/app/todos/api/todo/x`, { method: 'POST', body: '1234567890' })
+    assert.equal(ok.status, 200)
+  }, { maxBodyBytes: 10 })
+})
+
+test('rewrites static redirects only for same-origin absolute urls', async () => {
+  await withServers((req, res) => {
+    const locations = { '/app/todos/a': '/app/todos/next?q=1', '/app/todos/b': 'https://other.example/', '/app/todos/c': `http://${req.headers.host}/app/todos/abs?z=1#h` }
+    res.writeHead(302, { location: locations[req.url], 'cache-control': 'no-cache' })
+    res.end()
+  }, async front => {
+    const get = path => fetch(`${front}/app/todos${path}`, { redirect: 'manual' })
+    const a = await get('/a')
+    assert.equal(a.headers.get('location'), '/app/todos/next?q=1')
+    assert.equal(a.headers.get('cache-control'), 'no-cache')
+    assert.equal((await get('/b')).headers.get('location'), null)
+    assert.equal((await get('/c')).headers.get('location'), '/app/todos/abs?z=1#h')
+  })
+})
+
+test('maps api redirects from the upstream path into the api prefix', async () => {
+  await withServers((req, res) => {
+    const locations = { '/base/a': '/base/next?q=1', '/base/b': 'https://other.example/', '/base/c': `http://${req.headers.host}/base/abs`, '/base/d': '//evil.example/x' }
+    res.writeHead(302, { location: locations[req.url] })
+    res.end()
+  }, async front => {
+    const get = path => fetch(`${front}/app/todos/api/todo${path}`, { redirect: 'manual' })
+    assert.equal((await get('/a')).headers.get('location'), '/app/todos/api/todo/next?q=1')
+    assert.equal((await get('/b')).headers.get('location'), null)
+    assert.equal((await get('/c')).headers.get('location'), '/app/todos/api/todo/abs')
+    assert.equal((await get('/d')).headers.get('location'), null)
+  }, { basePath: '/base' })
+})
+
+test('returns 502 when the upstream refuses connections', async () => {
+  const dead = createServer()
+  const deadUrl = await listen(dead)
+  dead.close()
+  const front = createServer((req, res) => {
+    proxyRequest(req, res, { target: new URL(deadUrl), rest: '/', search: '', token: 't' })
+  })
+  const frontUrl = await listen(front)
+  try {
+    const response = await fetch(`${frontUrl}/app/todos/api/todo/`)
+    assert.equal(response.status, 502)
+    assert.deepEqual(await response.json(), { code: 'UPSTREAM_UNAVAILABLE' })
+  } finally {
+    front.close()
+  }
+})
+
+test('returns 502 when the upstream is slower than timeoutMs', async () => {
+  await withServers(() => {}, async front => {
+    const response = await fetch(`${front}/app/todos/slow`)
+    assert.equal(response.status, 502)
+    assert.deepEqual(await response.json(), { code: 'UPSTREAM_UNAVAILABLE' })
+  }, { timeoutMs: 50 })
+})
+
+test('aborts the upstream request when the client disconnects', async () => {
+  let upstreamClosed
+  const closed = new Promise(resolve => { upstreamClosed = resolve })
+  await withServers((req, res) => {
+    res.on('close', upstreamClosed)
+  }, async front => {
+    const client = request(`${front}/app/todos/hang`)
+    client.on('error', () => {})
+    client.end()
+    setTimeout(() => client.destroy(), 50)
+    await closed
+  })
+})
