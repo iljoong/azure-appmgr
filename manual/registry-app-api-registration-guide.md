@@ -162,7 +162,7 @@ az ad app permission admin-consent --id $gatewayClientId
 
 ### 8.1 관리 ID 인증 API
 
-Azure OpenAI(Foundry)처럼 사용자 위임 권한 대신 게이트웨이 신원으로 호출할 API는 `auth: managed-identity`로 등록합니다. 위임 권한·동의는 필요 없고, 대신 게이트웨이 사용자 할당 관리 ID(`AZURE_CLIENT_ID`)에 대상 리소스의 데이터 평면 역할을 부여합니다. 사용자 로그인, 앱 `access`·`members`, 앱 `apis` 검사는 그대로 적용됩니다. 업스트림에는 사용자 신원이 전달되지 않으므로 `operations`로 허용 작업을 좁힙니다.
+Azure OpenAI(Foundry)처럼 사용자 위임 권한 대신 게이트웨이 신원으로 호출할 API는 `auth: managed-identity`로 등록합니다. 위임 권한·동의는 필요 없고, 대신 게이트웨이 사용자 할당 관리 ID(`AZURE_CLIENT_ID`)에 대상 리소스의 데이터 평면 역할을 부여합니다. 사용자 로그인, 앱 `access`·`members`, 앱 `apis` 검사는 그대로 적용됩니다. 관리 ID API는 게이트웨이 신원의 권한을 공유하므로 **관리자만** 앱 `apis`에 새로 연결할 수 있습니다. 개발자 페이지에서 추가하면 403 `API_REQUIRES_ADMIN`이며, 관리자가 연결해 둔 항목은 개발자가 수정할 때도 유지됩니다. 업스트림에는 사용자 신원이 전달되지 않으므로 `operations`로 허용 작업을 좁힙니다.
 
 ```powershell
 $principalId = az identity show -g '<rg>' -n '<gateway-identity>' --query principalId -o tsv

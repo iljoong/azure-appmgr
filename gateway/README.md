@@ -64,7 +64,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 ## 레지스트리와 관리 화면
 
-앱 레코드(`app`, `displayName`, `description`, `icon`, `iconColor`, `enabled`, `access: all|members`, `members`, `apis`, `staticUpstream`)와 `stage`(`dev`\|`live`, 누락 시 `live`), API 카탈로그 레코드(`name`, `upstream`, `devUpstream`, `scopes`, `auth: user|managed-identity`(누락 시 `user`), `operations`(누락·`null`이면 전체 허용, 배열이면 `"POST /responses"` 형식으로 정확히 일치하는 요청만 허용하고 나머지는 403 `OPERATION_NOT_ALLOWED`))는 저장소에 있고, 재배포 없이 바뀝니다. `managed-identity` API는 사용자 위임 토큰 대신 게이트웨이 관리 ID(`DefaultAzureCredential`) 토큰을 쓰며 실패하면 502 `UPSTREAM_AUTH_UNAVAILABLE`입니다. 이름은 `^[a-z0-9][a-z0-9-]{1,30}$`이며 `auth`, `dev`, `gw`, `api`, `app`, `healthz`는 쓸 수 없습니다. API upstream은 HTTPS(또는 loopback HTTP)만 허용합니다.
+앱 레코드(`app`, `displayName`, `description`, `icon`, `iconColor`, `enabled`, `access: all|members`, `members`, `apis`, `staticUpstream`)와 `stage`(`dev`\|`live`, 누락 시 `live`), API 카탈로그 레코드(`name`, `upstream`, `devUpstream`, `scopes`, `auth: user|managed-identity`(누락 시 `user`), `operations`(누락·`null`이면 전체 허용, 배열이면 `"POST /responses"` 형식으로 정확히 일치하는 요청만 허용하고 나머지는 403 `OPERATION_NOT_ALLOWED`))는 저장소에 있고, 재배포 없이 바뀝니다. `managed-identity` API는 사용자 위임 토큰 대신 게이트웨이 관리 ID(`DefaultAzureCredential`) 토큰을 쓰며 실패하면 502 `UPSTREAM_AUTH_UNAVAILABLE`입니다. 이런 API를 앱 `apis`에 새로 연결하는 것은 관리자만 가능하며, 개발자 API에서 추가하면 403 `API_REQUIRES_ADMIN`입니다. 이름은 `^[a-z0-9][a-z0-9-]{1,30}$`이며 `auth`, `dev`, `gw`, `api`, `app`, `healthz`는 쓸 수 없습니다. API upstream은 HTTPS(또는 loopback HTTP)만 허용합니다.
 
 - **앱 설명**: 선택 필드 `description`에 문자열을 지정하면 홈 앱 목록, 관리 화면, 개발 페어링 승인 화면에 표시합니다. 생략하거나 빈 문자열을 지정하면 설명 없이 앱 이름만 표시합니다.
 - **앱 아이콘**: 관리자·개발자 편집 화면에서 홈 카드에 표시할 SVG 모양과 색상을 고르면 왼쪽 아이콘 미리보기에 바로 반영됩니다. **자동**은 앱 ID에 따른 기존 모양과 색상을 유지합니다. 개발 앱의 선택값은 운영으로 승격할 때도 유지됩니다.

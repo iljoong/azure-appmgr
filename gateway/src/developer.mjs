@@ -7,6 +7,15 @@ const apiPattern = /^\/gw\/api\/dev\/(apps|apis)(?:\/([^/]+)(?:\/(dev-sessions|a
 const forced = { stage: 'dev', enabled: true, access: 'members' }
 const adminScript = new URL('../public/admin.js', import.meta.url)
 
+// 관리 ID API는 게이트웨이 신원의 권한을 공유하므로 관리자만 앱에 새로 연결할 수 있다.
+async function addsAdminOnlyApi(registry, user, apis, current = []) {
+  if (isAdmin(user) || !Array.isArray(apis)) return false
+  const added = apis.filter(api => typeof api === 'string' && !current.includes(api))
+  if (added.length === 0) return false
+  const adminOnly = new Set((await registry.listApis()).filter(api => api.auth === 'managed-identity').map(api => api.name))
+  return added.some(api => adminOnly.has(api))
+}
+
 export async function handleDeveloper(req, res, pathname, { caller, registry, devSessions, config, formAction, log }) {
   const user = caller.session.user
   if (!isDeveloper(user)) return fail(res, 403, 'DEVELOPER_REQUIRED')
@@ -43,6 +52,7 @@ export async function handleDeveloper(req, res, pathname, { caller, registry, de
       if (req.method === 'GET') return json(res, 200, (await registry.listApps()).filter(app => canManageDevApp(app, user)).map(serializeApp))
       if (req.method !== 'POST') return methodNotAllowed(res, 'GET, POST')
       const body = await readJson(req)
+      if (await addsAdminOnlyApi(registry, user, body.apis, [])) return fail(res, 403, 'API_REQUIRES_ADMIN', { field: 'apis' })
       const self = user.username ?? user.oid
       const members = body.members === undefined ? [] : body.members
       if (Array.isArray(members) && members.some(m => typeof m !== 'string')) return fail(res, 400, 'INVALID_APP', { field: 'members' })
@@ -86,6 +96,7 @@ export async function handleDeveloper(req, res, pathname, { caller, registry, de
       const members = body.members ?? existing.members
       if (Array.isArray(members) && members.some(m => typeof m !== 'string')) return fail(res, 400, 'INVALID_APP', { field: 'members' })
       if (Array.isArray(members) && !isAdmin(user) && !isMember({ members }, user)) return fail(res, 400, 'MEMBER_REQUIRED')
+      if (await addsAdminOnlyApi(registry, user, body.apis, existing.apis)) return fail(res, 403, 'API_REQUIRES_ADMIN', { field: 'apis' })
       const { icon = existing.icon, iconColor = existing.iconColor } = body
       const record = await registry.updateApp({ ...body, ...forced, app: name, members, icon, iconColor }, actor, etag)
       audit('put-dev-app', name)

@@ -60,6 +60,7 @@ Foundry의 Azure OpenAI v1 endpoint(`https://caldova-ikaifoundry.services.ai.azu
 - credential은 `index.mjs`에서 `DefaultAzureCredential` 하나를 만들어 Table Storage와 auth 계층이 공유한다. ACA에서는 `AZURE_CLIENT_ID`로 `ikgw-gateway-mi`를 선택하고, 로컬 `--dev`에서는 개발자의 Azure CLI 로그인을 사용한다.
 - 프록시는 클라이언트의 `api-key` 헤더도 제거한다(모든 API 공통). 응답 `content-type`이 `text/event-stream`이면 `writeHead()` 직후 `flushHeaders()`를 호출한다.
 - 관리 화면 API 폼에 인증 방식(select)과 허용 작업(textarea, 한 줄에 하나, 비우면 전체 허용)을 추가하고, 목록에 인증 방식을 표시한다.
+- (최종 리뷰 반영) `managed-identity` API는 게이트웨이 신원 권한을 공유하므로 `Gateway.Admin`만 앱 `apis`에 새로 연결할 수 있다. 개발자 API(`POST`/`PUT /gw/api/dev/apps`)에서 기존 레코드에 없던 관리 ID API를 추가하면 403 `API_REQUIRES_ADMIN`이며, 이미 연결된 항목은 유지할 수 있다.
 
 ## 5. `apps/starter-openai`
 

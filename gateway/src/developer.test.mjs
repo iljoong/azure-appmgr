@@ -221,6 +221,30 @@ test('developer cannot remove self; admin can', async t => {
   assert.equal((await send(admin, await etagFor('/gw/api/dev/apps/beta', admin))).status, 200)
 })
 
+test('only admins attach managed-identity APIs; developers keep ones already attached', async t => {
+  const openai = { name: 'openai', upstream: 'https://ai.example.com/openai/v1', scopes: ['https://ai.azure.com/.default'], auth: 'managed-identity' }
+  const { call, cookieFor, etagFor } = await setup(t, { seed: { apis: [pgapi, openai] } })
+  const admin = cookieFor(['Gateway.Admin'], { name: 'Root', username: 'root@example.io', oid: 'oid-9' })
+  const post = (cookie, app, apis) => call('/gw/api/dev/apps', { cookie, method: 'POST', body: { app, displayName: 'B', apis } })
+  const put = async (cookie, apis, displayName = 'B') => call('/gw/api/dev/apps/beta', {
+    cookie, method: 'PUT', body: { displayName, apis, members: ['ann@example.io'] }, headers: { 'if-match': await etagFor('/gw/api/dev/apps/beta', cookie) },
+  })
+
+  const denied = await post(undefined, 'beta', ['pgapi', 'openai'])
+  assert.equal(denied.status, 403)
+  assert.deepEqual(await denied.json(), { code: 'API_REQUIRES_ADMIN', field: 'apis' })
+  assert.equal((await post(undefined, 'beta', ['pgapi'])).status, 201)
+  const added = await put(undefined, ['pgapi', 'openai'])
+  assert.equal(added.status, 403)
+  assert.equal((await added.json()).code, 'API_REQUIRES_ADMIN')
+
+  assert.equal((await put(admin, ['pgapi', 'openai'])).status, 200)
+  const kept = await put(undefined, ['pgapi', 'openai'], 'B2')
+  assert.equal(kept.status, 200)
+  assert.deepEqual((await kept.json()).apis, ['pgapi', 'openai'])
+  assert.equal((await post(admin, 'gamma', ['openai'])).status, 201)
+})
+
 test('promoted app leaves developer scope', async t => {
   const { call, cookieFor, etagFor } = await setup(t)
   await create(call)
