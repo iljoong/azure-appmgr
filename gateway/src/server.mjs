@@ -133,17 +133,27 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
       throw error
     }
     if (!api) return json(res, 404, { code: 'NOT_FOUND' })
+    if (api.operations && !api.operations.includes(`${req.method} ${match.rest}`)) return json(res, 403, { code: 'OPERATION_NOT_ALLOWED' })
     let token
-    try {
-      token = await auth.acquireToken(session, api.scopes)
-    } catch (error) {
-      if (error?.code === 'CONSENT_REQUIRED') return json(res, 403, { code: 'CONSENT_REQUIRED' })
-      if (error?.code === 'AUTH_REQUIRED') {
-        if (who.kind === 'dev') return json(res, 401, { code: 'DEV_SESSION_INVALID' })
-        if (now() - session.loginAt < interactionGraceMs) return json(res, 403, { code: 'AUTH_INTERACTION_REQUIRED' })
-        return loginResponse(req, res, pathname + search, `/app/${match.app}/`)
+    if (api.auth === 'managed-identity') {
+      try {
+        token = await auth.acquireAppToken(api.scopes)
+      } catch (error) {
+        log(`api ${api.name}: UPSTREAM_AUTH_UNAVAILABLE (${error?.reason ?? 'unknown'})`)
+        return json(res, 502, { code: 'UPSTREAM_AUTH_UNAVAILABLE' })
       }
-      return json(res, 502, { code: 'TOKEN_UNAVAILABLE' })
+    } else {
+      try {
+        token = await auth.acquireToken(session, api.scopes)
+      } catch (error) {
+        if (error?.code === 'CONSENT_REQUIRED') return json(res, 403, { code: 'CONSENT_REQUIRED' })
+        if (error?.code === 'AUTH_REQUIRED') {
+          if (who.kind === 'dev') return json(res, 401, { code: 'DEV_SESSION_INVALID' })
+          if (now() - session.loginAt < interactionGraceMs) return json(res, 403, { code: 'AUTH_INTERACTION_REQUIRED' })
+          return loginResponse(req, res, pathname + search, `/app/${match.app}/`)
+        }
+        return json(res, 502, { code: 'TOKEN_UNAVAILABLE' })
+      }
     }
     return proxyRequest(req, res, {
       target: who.kind === 'dev' ? api.devUpstream ?? api.upstream : api.upstream,

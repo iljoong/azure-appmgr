@@ -32,8 +32,10 @@ try {
 }
 
 const log = message => console.warn(message)
+// One credential (AZURE_CLIENT_ID selects the gateway identity in ACA) serves Table Storage and managed-identity APIs.
+const credential = new DefaultAzureCredential()
 const store = config.registry.store === 'table'
-  ? createTableStore({ endpoint: config.registry.tableEndpoint, credential: new DefaultAzureCredential(), log })
+  ? createTableStore({ endpoint: config.registry.tableEndpoint, credential, log })
   : createFileStore(resolve(config.registry.file))
 const registry = createRegistry({
   store,
@@ -57,7 +59,7 @@ const sweeper = setInterval(() => {
 }, 60_000)
 sweeper.unref()
 
-const server = createGatewayServer({ config, auth: createAuth(config), sessions, devSessions, registry, releaseId })
+const server = createGatewayServer({ config, auth: createAuth(config, { credential }), sessions, devSessions, registry, releaseId })
 const host = process.env.HOST || (dev ? '127.0.0.1' : '0.0.0.0')
 const port = Number(process.env.PORT || (dev ? 8080 : 3000))
 

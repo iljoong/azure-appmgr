@@ -34,7 +34,7 @@ function requestHeaders(req, { token, forwarded }) {
   const drop = connectionTokens(req.headers)
   const headers = {}
   for (const [name, value] of Object.entries(req.headers)) {
-    if (hopByHop.has(name) || drop.has(name) || name === 'cookie' || name === 'authorization' || name === 'host'
+    if (hopByHop.has(name) || drop.has(name) || name === 'cookie' || name === 'authorization' || name === 'api-key' || name === 'host'
       || name === 'x-gateway-dev-session' || name === 'forwarded' || name.startsWith('x-forwarded-')) continue
     headers[name] = value
   }
@@ -126,6 +126,8 @@ export function proxyRequest(req, res, { target, rest, search, token, forwarded,
       }
       settled = true
       res.writeHead(response.statusCode ?? 502, responseHeaders(response, target, rewriteBase))
+      // SSE upstreams may send headers long before the first event; pass them on immediately.
+      if (String(response.headers['content-type'] ?? '').toLowerCase().startsWith('text/event-stream')) res.flushHeaders()
       pipeline(response, res, () => {})
     })
     res.on('close', () => {

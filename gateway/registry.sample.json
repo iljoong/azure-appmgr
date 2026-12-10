@@ -33,6 +33,14 @@
       "upstream": "https://todoapi.example.com",
       "devUpstream": null,
       "scopes": ["api://00000000-0000-0000-0000-000000000000/.default"]
+    },
+    {
+      "name": "openai",
+      "upstream": "https://<foundry-resource>.services.ai.azure.com/openai/v1",
+      "devUpstream": null,
+      "scopes": ["https://ai.azure.com/.default"],
+      "auth": "managed-identity",
+      "operations": ["POST /responses"]
     }
   ]
 }

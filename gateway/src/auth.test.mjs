@@ -147,6 +147,28 @@ test('acquireToken maps MSAL errors to safe codes', async () => {
 // MSAL replaces the constructor message with a docs link, so the server detail is attached afterwards.
 const withDetail = (error, detail) => Object.assign(error, { errorMessage: detail })
 
+test('acquireAppToken uses the gateway credential and hides failure details', async () => {
+  const requested = []
+  const credential = {
+    getToken: async scopes => {
+      requested.push(scopes)
+      if (scopes.includes('bad')) throw new Error('CredentialUnavailableError tok-secret')
+      return { token: 'tok-mi', expiresOnTimestamp: Date.now() + 3_600_000 }
+    },
+  }
+  const auth = createAuth(config, { createClient: () => fakeClient(), credential })
+  assert.equal(await auth.acquireAppToken(['https://ai.azure.com/.default']), 'tok-mi')
+  assert.deepEqual(requested[0], ['https://ai.azure.com/.default'])
+  await assert.rejects(auth.acquireAppToken(['bad']), error => {
+    assert.equal(error.code, 'UPSTREAM_AUTH_UNAVAILABLE')
+    assert.ok(!error.message.includes('tok-secret'))
+    assert.ok(!String(error.reason).includes('tok-secret'))
+    return true
+  })
+  const missing = createAuth(config, { createClient: () => fakeClient() })
+  await assert.rejects(missing.acquireAppToken(['s']), { code: 'UPSTREAM_AUTH_UNAVAILABLE' })
+})
+
 test('classifies consent errors', async () => {
   const { auth } = setup()
   const classify = async error => {

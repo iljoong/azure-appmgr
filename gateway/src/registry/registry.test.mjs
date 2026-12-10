@@ -263,6 +263,20 @@ test('updateApi passes the caller etag to the store and caches the new one', asy
   assert.equal((await registry.getApi('todo')).etag, 'e-api')
 })
 
+test('api auth and operations survive a store round trip', async () => {
+  const { store, clock, registry } = setup()
+  await registry.updateApi({ name: 'openai', upstream: 'https://ai.example.com/openai/v1', scopes: ['https://ai.azure.com/.default'], auth: 'managed-identity', operations: ['POST /responses'] }, 'e1')
+  assert.equal(store.received[0].obj.auth, 'managed-identity')
+  assert.deepEqual(store.received[0].obj.operations, ['POST /responses'])
+  clock.time += 60_000
+  registry.invalidate()
+  await registry.listApis()
+  await settle()
+  const reloaded = await registry.getApi('openai')
+  assert.equal(reloaded.auth, 'managed-identity')
+  assert.deepEqual(reloaded.operations, ['POST /responses'])
+})
+
 test('conflict waits out a load that started before the write and reloads fresh data', async () => {
   const { store, registry } = setup([appOf('one', { etag: 'e1' })])
   await registry.getApp('todos')

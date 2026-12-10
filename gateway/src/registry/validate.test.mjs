@@ -100,6 +100,28 @@ test('validates api records', () => {
   }
 })
 
+test('api auth and operations default to legacy behavior and are validated', () => {
+  const base = { name: 'openai', upstream: 'https://ai.example.com/openai/v1', scopes: ['https://ai.azure.com/.default'] }
+  const legacy = validateApi(base)
+  assert.equal(legacy.auth, 'user')
+  assert.equal(legacy.operations, null)
+  assert.equal(validateApi({ ...base, operations: null }).operations, null)
+  const mi = validateApi({ ...base, auth: 'managed-identity', operations: ['POST /responses', 'POST /responses', 'GET /responses/x'] })
+  assert.equal(mi.auth, 'managed-identity')
+  assert.deepEqual(mi.operations, ['POST /responses', 'GET /responses/x'])
+  for (const bad of [
+    { ...base, auth: 'api-key' },
+    { ...base, operations: [] },
+    { ...base, operations: 'POST /responses' },
+    { ...base, operations: ['post /responses'] },
+    { ...base, operations: ['POST responses'] },
+    { ...base, operations: ['POST /responses?x=1'] },
+    { ...base, operations: ['POST /a b'] },
+  ]) {
+    assert.throws(() => validateApi(bad), { code: 'INVALID_API' }, JSON.stringify(bad))
+  }
+})
+
 test('rejects unknown access value and non-string members', () => {
   assert.throws(() => validateApp({ app: 'todos', displayName: 'x', access: 'public' }, options), { code: 'INVALID_APP', field: 'access' })
   assert.throws(() => validateApp({ app: 'todos', displayName: 'x', members: [1] }, options), { code: 'INVALID_APP', field: 'members' })

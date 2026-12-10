@@ -28,7 +28,7 @@ export function adminPage(user) {
   </div>
   <div class="table-panel" id="apis-list" hidden>
     <table id="apis">
-      <thead><tr><th scope="col">API 이름</th><th scope="col">API 주소</th><th scope="col" class="wide-column">인증 범위</th><th scope="col">편집</th></tr></thead>
+      <thead><tr><th scope="col">API 이름</th><th scope="col">API 주소</th><th scope="col" class="wide-column">인증 범위</th><th scope="col" class="wide-column">인증 방식</th><th scope="col">편집</th></tr></thead>
       <tbody><tr><td colspan="4">API 목록을 불러오는 중입니다.</td></tr></tbody>
     </table>
   </div>
@@ -65,6 +65,8 @@ export function adminPage(user) {
             <label class="field"><span>API 주소</span><input type="url" name="upstream" required placeholder="https://api.example.com"></label>
             <label class="field"><span>개발용 API 주소</span><input type="url" name="devUpstream"><small>비워두면 개발 세션도 API 주소를 사용합니다.</small></label>
             <label class="field"><span>인증 범위 (scope)</span><textarea name="scopes" rows="3" required></textarea><small>한 줄에 하나씩 입력하세요.</small></label>
+            <label class="field"><span>인증 방식</span><select name="auth"><option value="user">로그인 사용자 위임</option><option value="managed-identity">게이트웨이 관리 ID</option></select><small>관리 ID는 사용자 대신 게이트웨이 ID의 권한으로 API를 호출합니다.</small></label>
+            <label class="field"><span>허용 작업</span><textarea name="operations" rows="2" placeholder="POST /responses"></textarea><small>"메서드 /경로"를 한 줄에 하나씩 입력하세요. 비워두면 모든 작업을 허용합니다.</small></label>
           </section>
         </fieldset>
       </fieldset>

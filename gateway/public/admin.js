@@ -104,6 +104,7 @@ function displayTable(group) {
     } else {
       cell(row, record.upstream)
       cell(row, record.scopes.join(' '), 'wide-column')
+      cell(row, `${record.auth === 'managed-identity' ? '관리 ID' : '사용자 위임'} · ${record.operations ? record.operations.join(', ') : '전체 허용'}`, 'wide-column')
     }
     const actions = cell(row, '', 'row-actions')
     const edit = document.createElement('button')
@@ -130,7 +131,7 @@ function displayTable(group) {
     }
     return row
   })
-  $(group).tBodies[0].replaceChildren(...(rows.length ? rows : [emptyRow(app ? 7 : 4, emptyText(group))]))
+  $(group).tBodies[0].replaceChildren(...(rows.length ? rows : [emptyRow(app ? 7 : 5, emptyText(group))]))
 }
 
 function showKind(group) {
@@ -223,6 +224,8 @@ function fillForm(group, key, record) {
     field('upstream').value = record?.upstream ?? ''
     field('devUpstream').value = record?.devUpstream ?? ''
     field('scopes').value = (record?.scopes ?? []).join('\n')
+    field('auth').value = record?.auth ?? 'user'
+    field('operations').value = (record?.operations ?? []).join('\n')
   }
   if (sessionPanel) {
     sessionPanel.open = false
@@ -258,6 +261,8 @@ function formRecord(group, key) {
   if (group === 'apis') return {
     name: key, upstream: field('upstream').value.trim(), devUpstream: field('devUpstream').value.trim() || null,
     scopes: lines(field('scopes').value),
+    auth: field('auth').value,
+    operations: lines(field('operations').value).length ? lines(field('operations').value) : null,
   }
   const record = {
     app: key, displayName: field('displayName').value, description: field('description').value,
@@ -481,5 +486,5 @@ Promise.all([call('GET', developer ? 'dev/apps' : 'apps'), call('GET', developer
   $('add-record').disabled = false
 }).catch(error => {
   message('message', error.message, true)
-  for (const group of groups) $(group).tBodies[0].replaceChildren(emptyRow(isApp(group) ? 7 : 4, '목록을 불러오지 못했습니다. 페이지를 새로고침하세요.'))
+  for (const group of groups) $(group).tBodies[0].replaceChildren(emptyRow(isApp(group) ? 7 : 5, '목록을 불러오지 못했습니다. 페이지를 새로고침하세요.'))
 })

@@ -41,6 +41,7 @@ export function safeReturnTo(value) {
 export function createAuth(config, {
   createClient = options => new ConfidentialClientApplication(options),
   cryptoProvider = new CryptoProvider(),
+  credential,
 } = {}) {
   const clientOptions = () => ({ auth: { clientId: config.clientId, authority: config.authority, clientSecret: config.clientSecret } })
   const loginClient = createClient(clientOptions())
@@ -100,6 +101,18 @@ export function createAuth(config, {
         return result.accessToken
       } catch (error) {
         throw codedError(classifyTokenError(error))
+      }
+    },
+
+    // Gateway identity token for APIs registered with auth "managed-identity"; @azure/identity caches and refreshes it.
+    async acquireAppToken(scopes) {
+      if (!credential) throw codedError('UPSTREAM_AUTH_UNAVAILABLE', 'no gateway credential')
+      try {
+        const result = await credential.getToken(scopes)
+        if (!result?.token) throw new Error('missing token')
+        return result.token
+      } catch (error) {
+        throw codedError('UPSTREAM_AUTH_UNAVAILABLE', /^[A-Za-z]{1,64}$/.test(error?.name ?? '') ? error.name : 'Error')
       }
     },
 

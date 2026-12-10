@@ -92,5 +92,24 @@ export function validateApi(input) {
     || input.scopes.some(scope => typeof scope !== 'string' || scope === '' || /\s/.test(scope))) {
     throw fail('INVALID_API', 'scopes', 'must be a non-empty array of strings without whitespace')
   }
-  return { name, upstream, devUpstream, scopes: [...input.scopes] }
+  return { name, upstream, devUpstream, scopes: [...input.scopes], auth: validateApiAuth(input.auth), operations: validateOperations(input.operations) }
+}
+
+const apiAuthModes = new Set(['user', 'managed-identity'])
+const operationPattern = /^(GET|POST|PUT|PATCH|DELETE) \/[^\s?#]*$/
+
+function validateApiAuth(value) {
+  if (value === undefined || value === null) return 'user'
+  if (!apiAuthModes.has(value)) throw fail('INVALID_API', 'auth', 'must be user or managed-identity')
+  return value
+}
+
+// null means every method and path is allowed, matching records created before this field existed.
+function validateOperations(value) {
+  if (value === undefined || value === null) return null
+  if (!Array.isArray(value) || value.length === 0
+    || value.some(item => typeof item !== 'string' || !operationPattern.test(item))) {
+    throw fail('INVALID_API', 'operations', 'must be null or a non-empty array of "METHOD /path" strings')
+  }
+  return [...new Set(value)]
 }

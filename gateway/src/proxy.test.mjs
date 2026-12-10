@@ -93,7 +93,7 @@ test('api proxy injects bearer only', async () => {
   }, async front => {
     const response = await fetch(`${front}/app/todos/api/todo/api/todos?x=1`, {
       method: 'POST',
-      headers: { authorization: 'Bearer forged', cookie: 'gw=abc', 'x-gateway-dev-session': 'sess', 'x-forwarded-host': 'evil.example', 'content-type': 'application/json' },
+      headers: { authorization: 'Bearer forged', 'api-key': 'client-key', cookie: 'gw=abc', 'x-gateway-dev-session': 'sess', 'x-forwarded-host': 'evil.example', 'content-type': 'application/json' },
       body: '{"a":1}',
     })
     assert.equal(response.status, 200)
@@ -102,9 +102,27 @@ test('api proxy injects bearer only', async () => {
   assert.equal(seen.method, 'POST')
   assert.equal(seen.body, '{"a":1}')
   assert.equal(seen.headers.authorization, 'Bearer tok')
+  assert.equal(seen.headers['api-key'], undefined)
   assert.equal(seen.headers.cookie, undefined)
   assert.equal(seen.headers['x-gateway-dev-session'], undefined)
   for (const name of Object.keys(seen.headers)) assert.ok(!name.startsWith('x-forwarded-'), name)
+})
+
+test('flushes event-stream headers before the first event', async () => {
+  let finish
+  await withServers((req, res) => {
+    req.resume()
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.flushHeaders()
+    finish = () => res.end('event: response.completed\ndata: {}\n\n')
+  }, async front => {
+    // Headers must arrive while the upstream is still silent; without a flush this fetch times out.
+    const response = await fetch(`${front}/app/chat/api/openai/responses`, { method: 'POST', body: '{}', signal: AbortSignal.timeout(2_000) })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), 'text/event-stream')
+    finish()
+    assert.equal(await response.text(), 'event: response.completed\ndata: {}\n\n')
+  })
 })
 
 test('enforces body limit by content-length and by chunked bytes', async () => {

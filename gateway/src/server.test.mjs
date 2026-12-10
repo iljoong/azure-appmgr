@@ -38,6 +38,13 @@ function fakeAuth() {
       if (auth.tokenError) throw Object.assign(new Error(auth.tokenError), { code: auth.tokenError })
       return token
     },
+    appScopes: [],
+    appTokenError: undefined,
+    async acquireAppToken(scopes) {
+      auth.appScopes.push(scopes)
+      if (auth.appTokenError) throw Object.assign(new Error(auth.appTokenError), { code: auth.appTokenError, reason: 'CredentialUnavailableError' })
+      return 'tok-mi'
+    },
     logoutUrl: () => 'https://login.microsoftonline.com/t1/oauth2/v2.0/logout?post_logout_redirect_uri=x',
   }
   return auth
@@ -75,7 +82,7 @@ async function setup(t, { devSessions } = {}) {
   const apiUrl = await listen(apiServer)
   const store = memoryStore(
     [
-      { app: 'todos', displayName: 'Todos', apis: ['todo'],       staticUpstream: staticUrl },
+      { app: 'todos', displayName: 'Todos', apis: ['todo', 'openai'],       staticUpstream: staticUrl },
       { app: 'dashboard1', displayName: 'Dash <b>board</b>', description: 'Sales & <em>pipeline</em>', apis: ['pgapi'], staticUpstream: null },
       { app: 'off', displayName: 'Off', enabled: false, apis: [], staticUpstream: null },
       { app: 'secret', displayName: 'Secret', access: 'members', members: ['someone-else'], apis: [], staticUpstream: null },
@@ -83,6 +90,7 @@ async function setup(t, { devSessions } = {}) {
     [
       { name: 'todo', upstream: `${apiUrl}/base`, scopes: ['api://todo/Todos.ReadWrite'] },
       { name: 'pgapi', upstream: apiUrl, scopes: ['api://pg/.default'] },
+      { name: 'openai', upstream: `${apiUrl}/openai/v1`, scopes: ['https://ai.azure.com/.default'], auth: 'managed-identity', operations: ['POST /responses'] },
     ],
   )
   const clock = { time: 1_000_000 }
@@ -165,6 +173,34 @@ test('api request gets catalog token', async t => {
   assert.equal(response.status, 200)
   assert.deepEqual(apiCalls.at(-1), { url: '/base/api/todos?x=1', method: 'GET', authorization: `Bearer ${token}`, cookie: undefined })
   assert.deepEqual(auth.scopes.at(-1), ['api://todo/Todos.ReadWrite'])
+})
+
+test('managed identity api uses the gateway token and only allowed operations', async t => {
+  const { get, login, apiCalls, auth, logs } = await setup(t)
+  const { cookie } = await login()
+  const post = path => get(path, { method: 'POST', headers: { cookie, origin: 'http://localhost:8080', 'content-type': 'application/json' }, body: '{}' })
+  const ok = await post('/app/todos/api/openai/responses')
+  assert.equal(ok.status, 200)
+  assert.deepEqual(apiCalls.at(-1), { url: '/openai/v1/responses', method: 'POST', authorization: 'Bearer tok-mi', cookie: undefined })
+  assert.deepEqual(auth.appScopes.at(-1), ['https://ai.azure.com/.default'])
+  assert.equal(auth.scopes.length, 0)
+
+  const calls = apiCalls.length
+  for (const [method, path] of [['GET', '/app/todos/api/openai/responses'], ['POST', '/app/todos/api/openai/files'], ['POST', '/app/todos/api/openai/responses/x']]) {
+    const denied = await get(path, { method, headers: { cookie, origin: 'http://localhost:8080' }, body: method === 'POST' ? '{}' : undefined })
+    assert.equal(denied.status, 403, `${method} ${path}`)
+    assert.deepEqual(await denied.json(), { code: 'OPERATION_NOT_ALLOWED' })
+  }
+  assert.equal(apiCalls.length, calls)
+  assert.equal(auth.appScopes.length, 1)
+
+  auth.appTokenError = 'UPSTREAM_AUTH_UNAVAILABLE'
+  const failed = await post('/app/todos/api/openai/responses')
+  assert.equal(failed.status, 502)
+  assert.deepEqual(await failed.json(), { code: 'UPSTREAM_AUTH_UNAVAILABLE' })
+  assert.equal(apiCalls.length, calls)
+  assert.ok(logs.some(line => line.includes('openai') && line.includes('UPSTREAM_AUTH_UNAVAILABLE')))
+  assert.equal((await get('/app/todos/api/todo/x', { headers: { cookie } })).status, 200)
 })
 
 test('undeclared api and other app are rejected', async t => {

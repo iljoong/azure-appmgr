@@ -16,6 +16,7 @@
 | [2026-12-07 · 앱 레지스트리·개발 페어링](superpowers/plans/2026-12-07-gateway-app-registry.md) | 구현됨 | 앱·API 카탈로그, 관리 화면, Vite 개발 페어링. 홈 카드의 [아이콘 설정](../manual/registry-app-api-registration-guide.md#62-앱-레코드)은 후속 구현입니다. 당시 Dashboard/Todos 앱은 현재 저장소에 없습니다. |
 | [2026-12-08 · 개발자 페이지·개발 앱 등록](superpowers/plans/2026-12-08-gateway-developer-apps.md) | 구현됨 | 개발 앱 관리와 `dev` → `live` 승격, ETag 동시성 제어. 외부 Bearer 등록은 계획 범위에서 제외되었습니다. |
 | [2026-12-08 · 독립 앱 스타터와 AI 코딩 지침](superpowers/plans/2026-12-08-app-template-harness.md) | 구현됨 | React/TypeScript 스타터, 계약 검사, 등록 요청, 페어링·배포 도구. 당시 `pgapi` 예제는 현행 스타터에 포함되지 않습니다. |
+| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 챗봇](superpowers/plans/2026-12-10-starter-openai.md) | 미구현 | Gateway 관리 ID 인증 모드·허용 작업 목록, OpenAI SDK 기반 Responses 스트리밍 챗봇 샘플. 검토 대기 중입니다. |
 
 ## 설계 명세
 
