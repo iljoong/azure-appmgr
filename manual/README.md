@@ -11,4 +11,6 @@ ACA 앱 매니저는 로그인과 API 연결을 맡고, 각 클라이언트 앱�
 | 4. Azure 배포 | [Azure 배포 — 새 앱 배포](app-deployment-guide.md#7-새-앱-배포) | 내부 Container App으로 배포하고 `staticUpstream`을 갱신합니다. 개발 앱은 검토 후 [운영으로 승격](registry-app-api-registration-guide.md#14-개발-앱과-승격)합니다. |
 | 5. 인증 진단·확장 | [게이트웨이 인증과 API 토큰](gateway-authentication-guide.md) | 로그인·세션·Bearer 토큰 흐름과 오류를 확인하고, 사용자 위임·OBO·app-only를 언제 구분해 쓰는지 알아봅니다. 이 단계는 필요할 때 참고하세요. |
 
+**OpenAI(Responses API) 연결:** 스타터 앱에서 게이트웨이의 `openai` API를 openai SDK로 호출하려면 [스타터 앱에서 OpenAI API 사용하기](openai-api-client-guide.md)의 단계별 절차를 따르세요. AI 코딩 도구도 이 문서를 그대로 사용할 수 있습니다.
+
 **운영자:** 앱 매니저 자체를 새로 설치한다면 [인프라 사전 확인](../infra/README.md#신규-앱-매니저-배포)과 [최초 플랫폼 구성](app-deployment-guide.md#4-최초-플랫폼-구성)부터 읽으세요. 기존 배포를 운영 중이라면 [정적 앱 업데이트·롤백](app-deployment-guide.md#5-정적-앱-업데이트)과 [앱 매니저 업데이트](app-deployment-guide.md#6-게이트웨이-업데이트)를 참고하세요.
