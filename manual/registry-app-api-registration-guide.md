@@ -185,6 +185,8 @@ Foundry 예시 레코드:
 
 **확인:** 앱에서 `POST api/openai/responses`가 응답하고, 목록에 없는 경로(예: `GET api/openai/models`)는 403 `OPERATION_NOT_ALLOWED`입니다. 토큰 취득에 실패하면 502 `UPSTREAM_AUTH_UNAVAILABLE`이며 게이트웨이 로그에 원인 오류 이름이 남습니다. 역할 할당은 반영까지 몇 분 걸릴 수 있고, Foundry가 private endpoint만 허용하면 게이트웨이 VNet에서 DNS가 해석되는지 확인합니다.
 
+**Foundry를 사용자 위임(`auth: user`)으로 쓰는 경우:** 관리 ID 역할 대신 [8장](#8-새-api의-entra-위임-권한과-동의) 절차로 게이트웨이 앱 등록에 `https://ai.azure.com` 리소스(**Azure Machine Learning Services**, appId `18a66f5f-dbdf-4c17-9dd7-1634712a9cbe`)의 위임 권한 `user_impersonation`을 추가하고 동의합니다. 없으면 403 `CONSENT_REQUIRED`입니다. 호출하는 각 사용자에게 Foundry 리소스의 `Foundry User` 역할도 필요합니다. `admin-consent`가 반영되지 않으면 `az ad app permission grant --id <gateway-client-id> --api 18a66f5f-dbdf-4c17-9dd7-1634712a9cbe --scope user_impersonation`으로 부여합니다.
+
 ## 9. 활성화·비활성화·삭제와 접근 제어
 
 | 작업 | 방법 | 결과 |
