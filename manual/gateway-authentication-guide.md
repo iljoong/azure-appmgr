@@ -67,7 +67,7 @@ token 취득 실패 처리:
 | 브라우저 → 게이트웨이 | HttpOnly 세션 쿠키 | 현행. 브라우저용 별도 Entra 앱 등록이나 API 액세스 토큰이 필요하지 않습니다. |
 | 게이트웨이 → 등록 API | 사용자 위임 액세스 토큰 | 현행. Authorization Code + PKCE로 로그인한 사용자 세션에서 API별 audience와 `scopes`에 맞는 토큰을 얻습니다. 다른 API audience에 같은 토큰을 재사용하지 않습니다. |
 | 독립 API A → API B | OBO(On-Behalf-Of) | 사용자 신원을 유지하는 서비스 체인이 필요할 때 검토합니다. 중간 API가 받은 사용자 토큰을 Entra에서 다른 audience의 토큰으로 교환하는 방식으로, 현재 게이트웨이에는 구현되어 있지 않습니다. |
-| 사용자 없는 배치·동기화·이벤트 처리 | Managed Identity 또는 app-only | 사용자 위임 API 경로와 분리하고 필요한 앱 권한이나 리소스 역할만 부여합니다. 현행 배포의 관리 ID는 이미지 pull·Key Vault·Table 접근에 쓰이며, 등록 API를 대신 호출하지 않습니다. |
+| 사용자 없는 배치·동기화·이벤트 처리 | Managed Identity 또는 app-only | 사용자 위임 API 경로와 분리하고 필요한 앱 권한이나 리소스 역할만 부여합니다. 현행 배포의 관리 ID는 이미지 pull·Key Vault·Table 접근에 쓰이며, 카탈로그에서 `auth: managed-identity`로 지정한 API(예: Azure OpenAI)만 관리 ID 토큰으로 호출합니다([관리 ID 인증 API](registry-app-api-registration-guide.md#81-관리-id-인증-api)). |
 
 게이트웨이가 API 여러 개를 **직접** 호출한다는 이유로 OBO를 도입할 필요는 없습니다. 게이트웨이의 client secret도 confidential client 인증 용도이며, 사용자 위임 토큰을 app-only 토큰으로 바꾸지 않습니다. OBO를 도입할 때는 중간 API의 downstream 위임 권한·동의, 토큰 캐시, 재인증과 교환 실패 처리를 검토하세요.
 

@@ -16,7 +16,7 @@
 | [2026-12-07 · 앱 레지스트리·개발 페어링](superpowers/plans/2026-12-07-gateway-app-registry.md) | 구현됨 | 앱·API 카탈로그, 관리 화면, Vite 개발 페어링. 홈 카드의 [아이콘 설정](../manual/registry-app-api-registration-guide.md#62-앱-레코드)은 후속 구현입니다. 당시 Dashboard/Todos 앱은 현재 저장소에 없습니다. |
 | [2026-12-08 · 개발자 페이지·개발 앱 등록](superpowers/plans/2026-12-08-gateway-developer-apps.md) | 구현됨 | 개발 앱 관리와 `dev` → `live` 승격, ETag 동시성 제어. 외부 Bearer 등록은 계획 범위에서 제외되었습니다. |
 | [2026-12-08 · 독립 앱 스타터와 AI 코딩 지침](superpowers/plans/2026-12-08-app-template-harness.md) | 구현됨 | React/TypeScript 스타터, 계약 검사, 등록 요청, 페어링·배포 도구. 당시 `pgapi` 예제는 현행 스타터에 포함되지 않습니다. |
-| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 챗봇](superpowers/plans/2026-12-10-starter-openai.md) | 미구현 | Gateway 관리 ID 인증 모드·허용 작업 목록, OpenAI SDK 기반 Responses 스트리밍 챗봇 샘플. 검토 대기 중입니다. |
+| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 챗봇](superpowers/plans/2026-12-10-starter-openai.md) | 구현됨 | Gateway 관리 ID 인증 모드·허용 작업 목록, OpenAI SDK 기반 Responses 스트리밍 챗봇 샘플(`apps/starter-openai`). |
 
 ## 설계 명세
 
@@ -26,6 +26,7 @@
 | [2026-12-07 · 앱 레지스트리·로컬 개발 페어링 설계](superpowers/specs/2026-12-07-gateway-app-registry-design.md) | 구현됨 | 파일·Azure Table Storage 레지스트리, 정적 앱·API 라우팅 분리, 로컬 페어링. |
 | [2026-12-08 · 개발자 페이지·개발 앱 등록 설계](superpowers/specs/2026-12-08-gateway-developer-apps-design.md) | 구현됨 | `dev`/`live`, 역할·멤버 권한, ETag, 관리자 승격. 이후 개발 세션 관리와 설정 다운로드가 추가되었습니다. |
 | [2026-12-08 · 독립 앱 스타터 설계](superpowers/specs/2026-12-08-app-template-harness-design.md) | 구현됨 | 독립 실행·배포, 앱 설정과 게이트웨이 계약, 등록 요청. 후속 `app.config.json` 다운로드의 현행 계약도 기록합니다. |
+| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 설계](superpowers/specs/2026-12-10-starter-openai-design.md) | 구현됨 | API `auth: managed-identity`·`operations` 허용 목록, `api-key` 제거·SSE 헤더 즉시 전송, OpenAI SDK Responses 스트리밍 챗봇 샘플. 실제 Azure 토큰·ACA 검증은 남아 있습니다. |
 
 ## 리서치
 
@@ -33,6 +34,6 @@
 | --- | --- | --- |
 | [공통 셸과 로컬 클라이언트 연동](research/gateway-common-shell-local-client.md) | 미채택 | iframe·`postMessage` 브리지와 HTML 셸 주입 대신 개발 페어링·Vite 프록시를 선택했습니다. |
 | [단일 Gateway BFF와 독립 앱 개발·배포](research/single-gateway-bff-local-dev-design.md) | 부분 구현 | 독립 앱 호스팅·페어링·개발 앱 관리는 구현되었습니다. 네 단계 수명주기, 별도 승인 워크플로, Redis 세션은 미구현입니다. |
-| [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 미구현 | 전용 카탈로그 항목과 SDK 연동은 없습니다. 기존 프록시의 SSE 전달은 모의 공급자로 확인했으며 실제 Azure 인증·ACA 환경 검증은 남아 있습니다. |
+| [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 부분 구현 | 관리 ID 인증 카탈로그 항목(`auth`·`operations`)과 SDK 샘플(`apps/starter-openai`)이 구현되었습니다. 실제 Azure 인증·ACA 환경 검증은 남아 있습니다. |
 
 **배포 자동화:** [CI](../.github/workflows/ci.yml)는 앱 매니저와 스타터를 검사하고, [배포 워크플로](../.github/workflows/deploy.yml)는 Azure OIDC로 기존 앱 매니저를 업데이트합니다. 최초 설치와 개별 클라이언트 앱 배포는 [배포 가이드](../manual/app-deployment-guide.md)를 따릅니다.

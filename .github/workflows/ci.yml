@@ -23,6 +23,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             apps/starter-template/package-lock.json
+            apps/starter-openai/package-lock.json
             gateway/package-lock.json
       - name: Verify the starter app and its development plugin
         working-directory: apps/starter-template
@@ -30,6 +31,11 @@ jobs:
           npm ci
           npm run verify
           npm test --prefix packages/gateway-dev
+      - name: Verify the OpenAI chatbot sample
+        working-directory: apps/starter-openai
+        run: |
+          npm ci
+          npm run verify
       - run: node --test infra/release.test.mjs
       - name: Verify the gateway
         working-directory: gateway

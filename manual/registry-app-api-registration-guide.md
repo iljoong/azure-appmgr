@@ -57,7 +57,8 @@
    |---|---|---|
    | `inventory`(예시) | `https://<inventory-api-host>` | `api://<api-app-id>/.default` |
 
-3. API마다 **변경 저장**을 누릅니다. API 이름은 앱 경로의 `{api}` 부분(`/app/{app}/api/inventory/...`)이 됩니다.
+3. 사용자 위임 토큰을 쓰는 일반 API는 **인증 방식**을 `로그인 사용자 위임`으로 두고 **허용 작업**을 비웁니다(전체 허용). 관리 ID로 호출할 API는 [관리 ID 인증 API](#81-관리-id-인증-api)를 따릅니다.
+4. API마다 **변경 저장**을 누릅니다. API 이름은 앱 경로의 `{api}` 부분(`/app/{app}/api/inventory/...`)이 됩니다.
 
    **확인:** **API 카탈로그**에 새 항목이 나타납니다.
 
@@ -118,9 +119,11 @@
 | `name` | 문자열 | 이름 칸 값 | 6.1 규칙(예약어 제한 없음). 앱 경로 `/app/{app}/api/{name}/...` |
 | `upstream` | URL 문자열 | 필수 | `https` 또는 loopback `http`. query·fragment·사용자 정보 금지. 경로를 넣으면 요청 경로 앞에 붙습니다(`https://h/base` + `/v1/items` → `https://h/base/v1/items`) |
 | `devUpstream` | URL 문자열 또는 `null` | `null` | 개발 세션(로컬 페어링) 요청만 이 주소로 보냅니다. `null`이면 개발 세션도 `upstream`(운영 API)을 사용 |
-| `scopes` | 문자열 배열 | 필수 | 비어 있지 않고 공백 없는 scope. 한 API 리소스의 위임 scope. 예: `api://<api-app-id>/.default` 또는 `api://<api-app-id>/Todos.ReadWrite`. `/.default`와 개별 scope를 섞지 않습니다 |
+| `scopes` | 문자열 배열 | 필수 | 비어 있지 않고 공백 없는 scope. 한 API 리소스의 위임 scope. 예: `api://<api-app-id>/.default` 또는 `api://<api-app-id>/Todos.ReadWrite`. `/.default`와 개별 scope를 섞지 않습니다. `auth`가 `managed-identity`이면 관리 ID 토큰의 리소스 scope(예: Foundry `https://ai.azure.com/.default`) |
+| `auth` | `user` 또는 `managed-identity` | `user` | `user`(또는 생략)는 로그인한 사용자의 위임 토큰을 씁니다(기존 동작). `managed-identity`는 게이트웨이 관리 ID 토큰을 씁니다. 사용자 세션·앱 권한·`apis` 검사는 두 모드 모두 동일합니다([8.1](#81-관리-id-인증-api)) |
+| `operations` | 문자열 배열 또는 `null` | `null` | `null`(또는 생략)이면 모든 메서드·경로를 허용합니다(기존 동작). 배열이면 `"<METHOD> <경로>"`(예: `"POST /responses"`)와 정확히 일치하는 요청만 허용하고 나머지는 403 `OPERATION_NOT_ALLOWED`입니다. 메서드는 `GET`·`POST`·`PUT`·`PATCH`·`DELETE`, 경로는 `/app/{app}/api/{api}` 뒤의 경로(쿼리 제외)입니다. 빈 배열은 거부됩니다. 관리 화면에서는 한 줄에 하나씩 입력하고, 비우면 전체 허용입니다 |
 
-게이트웨이는 요청 경로에서 `/app/{app}/api/{api}`를 떼고 나머지(`/v1/items` 등)를 `upstream` 뒤에 붙여 `Authorization: Bearer <scopes로 받은 토큰>`과 함께 보냅니다. 본문은 1 MiB까지입니다.
+게이트웨이는 요청 경로에서 `/app/{app}/api/{api}`를 떼고 나머지(`/v1/items` 등)를 `upstream` 뒤에 붙여 `Authorization: Bearer <scopes로 받은 토큰>`과 함께 보냅니다. 브라우저가 보낸 `Authorization`·`api-key`·쿠키는 전달하지 않습니다. 요청 본문은 1 MiB까지이며, `text/event-stream` 응답은 헤더를 즉시 보내고 스트리밍합니다.
 
 ## 7. 새 앱을 처음부터 추가하기
 
@@ -156,6 +159,31 @@ az ad app permission admin-consent --id $gatewayClientId
 ```
 
 **확인:** `az ad app permission list-grants --id $gatewayClientId --query "[].scope" -o tsv`에 추가한 scope가 보입니다. 카탈로그 `scopes`에는 같은 API 리소스의 `api://<new-api-app-id>/.default` 또는 동의한 개별 scope를 지정합니다. `/.default`와 개별 scope는 섞지 않습니다.
+
+### 8.1 관리 ID 인증 API
+
+Azure OpenAI(Foundry)처럼 사용자 위임 권한 대신 게이트웨이 신원으로 호출할 API는 `auth: managed-identity`로 등록합니다. 위임 권한·동의는 필요 없고, 대신 게이트웨이 사용자 할당 관리 ID(`AZURE_CLIENT_ID`)에 대상 리소스의 데이터 평면 역할을 부여합니다. 사용자 로그인, 앱 `access`·`members`, 앱 `apis` 검사는 그대로 적용됩니다. 업스트림에는 사용자 신원이 전달되지 않으므로 `operations`로 허용 작업을 좁힙니다.
+
+```powershell
+$principalId = az identity show -g '<rg>' -n '<gateway-identity>' --query principalId -o tsv
+$foundryId = az cognitiveservices account show -g '<foundry-rg>' -n '<foundry-resource>' --query id -o tsv
+az role assignment create --assignee-object-id $principalId --assignee-principal-type ServicePrincipal --role 'Foundry User' --scope $foundryId
+```
+
+Foundry 예시 레코드:
+
+```json
+{
+  "name": "openai",
+  "upstream": "https://<foundry-resource>.services.ai.azure.com/openai/v1",
+  "devUpstream": null,
+  "scopes": ["https://ai.azure.com/.default"],
+  "auth": "managed-identity",
+  "operations": ["POST /responses"]
+}
+```
+
+**확인:** 앱에서 `POST api/openai/responses`가 응답하고, 목록에 없는 경로(예: `GET api/openai/models`)는 403 `OPERATION_NOT_ALLOWED`입니다. 토큰 취득에 실패하면 502 `UPSTREAM_AUTH_UNAVAILABLE`이며 게이트웨이 로그에 원인 오류 이름이 남습니다. 역할 할당은 반영까지 몇 분 걸릴 수 있고, Foundry가 private endpoint만 허용하면 게이트웨이 VNet에서 DNS가 해석되는지 확인합니다.
 
 ## 9. 활성화·비활성화·삭제와 접근 제어
 
@@ -227,6 +255,8 @@ az ad app permission admin-consent --id $gatewayClientId
 | 앱 API 403 `API_NOT_ALLOWED` | 앱의 `apis`에 해당 API 이름이 없습니다 |
 | 앱 API 404 `NOT_FOUND` | 세션이 유효한 상태라면 앱 활성 여부와 API 카탈로그 이름을 확인 |
 | 앱 API 403 `CONSENT_REQUIRED` | 게이트웨이 앱 등록에 위임 권한·관리자 동의가 없거나 `scopes`가 다릅니다([8장](#8-새-api의-entra-위임-권한과-동의)) |
+| 앱 API 403 `OPERATION_NOT_ALLOWED` | API 레코드 `operations`에 요청 메서드·경로가 없습니다([6.3](#63-api-레코드)) |
+| 앱 API 502 `UPSTREAM_AUTH_UNAVAILABLE` | `managed-identity` API의 관리 ID 토큰 취득 실패. 게이트웨이 `AZURE_CLIENT_ID`와 관리 ID 연결, 로그의 원인 오류를 확인합니다([8.1](#81-관리-id-인증-api)) |
 | 앱 403 `APP_FORBIDDEN` | `access: members`인데 사용자가 `members`에 없습니다 |
 | 앱 502 `UPSTREAM_UNAVAILABLE` | upstream에 연결할 수 없습니다. internal 앱이 실행 중인지, API 호스트가 맞는지 확인 |
 | 저장했는데 다른 화면에 안 보임 | 직접 Table을 고친 경우 TTL(30초) 후, 한 번 더 요청하면 보입니다 |

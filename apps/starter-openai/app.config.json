@@ -1,0 +1,19 @@
+{
+  "app": "starter-openai",
+  "displayName": "OpenAI 챗봇",
+  "description": "Azure OpenAI Responses API를 사용하는 챗봇 샘플",
+  "port": 5176,
+  "apis": [
+    "openai"
+  ],
+  "gatewayUrl": "",
+  "deploy": {
+    "resourceGroup": "",
+    "environmentName": "",
+    "registryName": "",
+    "pullIdentityId": "",
+    "pullIdentityResourceGroup": "",
+    "workloadProfileName": "",
+    "fqdn": ""
+  }
+}
