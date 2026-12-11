@@ -227,7 +227,7 @@ test('member removal invalidates dev session immediately', async t => {
   const put = await get('/gw/api/apps/todos', {
     method: 'PUT',
     headers: { cookie: adminCookie, origin, 'content-type': 'application/json', 'if-match': etag },
-    body: JSON.stringify({ displayName: 'Todos', apis: ['todo'], members: ['someone@example.io'], access: 'members' }),
+    body: JSON.stringify({ displayName: 'Todos', apis: ['todo'], members: [], access: 'members' }),
   })
   assert.equal(put.status, 200)
   const after = await get('/app/todos/api/todo/x', { headers })

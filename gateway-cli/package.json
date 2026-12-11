@@ -1,0 +1,13 @@
+{
+  "name": "gwctl",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "gwctl": "cli.mjs" },
+  "engines": { "node": ">=22.18.0" },
+  "scripts": { "test": "node --test" },
+  "dependencies": {
+    "@azure/msal-node": "^7.2.4",
+    "@azure/msal-node-extensions": "^5.6.4"
+  }
+}

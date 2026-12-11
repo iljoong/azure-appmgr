@@ -13,13 +13,14 @@
 | `Port <port> is already in use` | 다른 프로세스가 포트 사용 중. `Get-NetTCPConnection -LocalPort <port> -ErrorAction SilentlyContinue`로 PID 확인 후 `Stop-Process -Id <PID>` (결과가 비어 있으면 포트는 비어 있음. 포트를 임의로 바꾸지 않음) |
 | 페어링 화면 대신 400 `{"code":"INVALID_PORT"}` | 앱 포트가 게이트웨이 `GATEWAY_DEV_PORTS` 밖. `5173`~`5179` 포트 사용, 또는 운영자에게 범위 확대 요청 |
 | 400 `INVALID_PAIRING_REQUEST` | 페어링 URL 매개변수 손상. 앱 주소를 처음부터 다시 엶 |
-| 페어링 화면이 404 `NOT_FOUND` | 게이트웨이에 앱이 없거나 `enabled: false`. [게이트웨이 등록 요청](../../README.md#게이트웨이-등록-요청) 또는 관리자에게 확인 |
+| 페어링 화면이 404 `NOT_FOUND` | 게이트웨이에 앱이 없거나 `enabled: false`. [게이트웨이 앱 등록](../../README.md#게이트웨이-앱-등록) 또는 관리자에게 확인 |
 | 페어링 화면 "권한 없음 / 이 앱의 개발 권한이 없습니다."(403) | 앱 `members`에 내 UPN·object id가 없고 `Gateway.Admin`도 없음. 관리자에게 `members` 추가 요청 후 재시도(역할은 재로그인 필요) |
 | **연결**을 누르면 403 `{"code":"ORIGIN_NOT_ALLOWED"}` | 게이트웨이가 오래된 버전(페이지가 `no-referrer`여서 브라우저가 `Origin: null` 전송). 게이트웨이 운영자에게 최신 이미지로 업데이트 요청 |
 | callback에서 "페어링 실패"(400) | code 만료(60초)·재사용, plugin 대기(10분) 초과, 또는 개발 서버 재시작. 앱 주소를 다시 열어 페어링 |
 | API 401 `DEV_SESSION_INVALID` 후 다시 페어링 화면 | 세션 만료·취소(유휴 2시간, 절대 12시간 등). 다시 **연결** |
 | API 403 `DEV_SESSION_NOT_ALLOWED` | 개발 자격증명으로 허용되지 않는 경로 호출. 앱 경로의 `api/<api>/...`와 `/auth/me`만 사용 |
-| API 403 `API_NOT_ALLOWED` | 앱 레코드 `apis`에 해당 API가 없음. `app.config.json`의 `apis`에 추가하고 `node scripts/register-app.mjs --update`로 요청서를 만들어 관리자에게 전달 |
+| API 403 `API_NOT_ALLOWED` | 앱 레코드 `apis`에 해당 API가 없음. `app.config.json`의 `apis`에 추가하고 `/gw/dev` 또는 `gwctl apps set`으로 유지할 전체 API 목록 반영 |
+| 앱 설정 저장 시 403 `API_REQUIRES_ADMIN` | 관리 ID API의 개발 앱 연결이 허용되지 않음. 관리자에게 API 카탈로그의 허용 작업과 **개발 앱 연결 허용** 설정 확인 요청 |
 | API 403 `CONSENT_REQUIRED` | 게이트웨이 앱 등록에 API 위임 권한·관리자 동의가 필요. 관리자에게 요청 |
 | API 502 `UPSTREAM_UNAVAILABLE` | plugin이 게이트웨이에 연결하지 못함(주소·네트워크·게이트웨이 상태) 또는 게이트웨이가 API에 연결하지 못함 |
 | 503 `REGISTRY_UNAVAILABLE` | 게이트웨이가 레지스트리를 읽지 못함. 운영자에게 알림 |
@@ -35,7 +36,7 @@
 | 문서 이동이 로그인으로 302, fetch가 401 `AUTH_REQUIRED` | 세션이 없거나 만료. `loginUrl`로 이동(앱이 자동 처리) |
 | 403 `CONSENT_REQUIRED` | 게이트웨이 앱의 API 위임 권한·동의와 API 카탈로그 `scopes` 확인. `AADSTS65001`이면 동의 누락 |
 | 앱은 열리지만 API가 401/403 | 게이트웨이를 통과한 뒤 API가 거부한 것. 401은 토큰 검증(`aud`, 발급자), 403은 API 권한(`scp`)을 API 운영자와 확인 |
-| `/app/<app>/`이 503 `APP_NOT_DEPLOYED` | 앱 레코드의 `staticUpstream`이 비어 있음. 배포 후 `node scripts/register-app.mjs --update` 요청서를 관리자에게 전달 |
+| `/app/<app>/`이 503 `APP_NOT_DEPLOYED` | 앱 레코드의 `staticUpstream`이 비어 있음. 배포 스크립트가 출력한 `gwctl apps set` 명령을 검토·승인하거나 `/gw/dev`에서 갱신 |
 | `/app/<app>/`이 404 | 앱이 미등록·비활성, 또는 `members`/`access`로 접근 불가 |
 | 배포 후에도 502/연결 오류 | `staticUpstream`이 실제 FQDN과 일치하는지(내부 도메인 `.internal.`) 관리자에게 확인 |
 

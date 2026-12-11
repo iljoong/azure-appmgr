@@ -9,7 +9,7 @@ description: 로컬 개발 서버를 게이트웨이와 페어링해 실행·검
 
 ## 사전 조건
 
-- `node scripts/app-config.mjs validate` 통과, 게이트웨이에 앱 등록 완료([게이트웨이 등록 요청](../../../README.md#게이트웨이-등록-요청)).
+- `node scripts/app-config.mjs validate` 통과, 게이트웨이에 앱 등록 완료([게이트웨이 앱 등록](../../../README.md#게이트웨이-앱-등록)).
 - 게이트웨이 주소: `app.config.json`의 `gatewayUrl` 또는 `.env`의 `GATEWAY_URL`(우선). 둘 다 없으면 "게이트웨이 주소를 알려주세요(`https://<gateway-fqdn>`)."라고 묻고 [README의 앱 정보 설정](../../../README.md#앱-정보-설정)에 따라 입력합니다.
 - 내 계정이 앱 `members`에 있거나 `Gateway.Admin` 역할이 있음.
 

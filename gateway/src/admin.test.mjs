@@ -17,14 +17,14 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`
 }
 
-async function setup(t, { devSessions, seed = {} } = {}) {
+async function setup(t, { devSessions, seed = {}, knownMembers = [] } = {}) {
   const upstream = createServer((req, res) => {
     req.resume()
     res.end('upstream ok')
   })
   const upstreamUrl = await listen(upstream)
   const store = createMemoryStore({ apps: seed.apps ?? [], apis: seed.apis ?? [] })
-  const registry = createRegistry({ store })
+  const registry = createRegistry({ store, knownMembers })
   const config = loadConfig({
     GATEWAY_PUBLIC_ORIGIN: origin,
     ENTRA_TENANT_ID: 't1',
@@ -182,12 +182,13 @@ test('cross origin delete is rejected', async t => {
 })
 
 test('app update revokes dev sessions that lost access', async t => {
+  const oid = '11111111-1111-1111-1111-111111111111'
   const calls = []
   const devSessions = {
-    revokeWhere: (app, predicate) => calls.push({ app, lost: predicate({ username: 'x', oid: 'o', roles: [] }), kept: predicate({ username: 'm@example.io', oid: 'o2', roles: [] }) }),
+    revokeWhere: (app, predicate) => calls.push({ app, lost: predicate({ username: 'm@example.io', oid: 'o', roles: [] }), kept: predicate({ username: 'renamed@example.io', oid, roles: [] }) }),
     revokeApp: app => calls.push({ revoked: app }),
   }
-  const { call, etagFor } = await setup(t, { devSessions })
+  const { call, etagFor } = await setup(t, { devSessions, knownMembers: [{ oid, upn: 'm@example.io' }] })
   await call('/gw/api/apps/todos', { method: 'PUT', body: { app: 'todos', displayName: 'T', members: ['m@example.io'] } })
   await call('/gw/api/apps/todos', { method: 'DELETE', headers: { 'if-match': await etagFor('/gw/api/apps/todos') } })
   assert.deepEqual(calls, [{ app: 'todos', lost: true, kept: false }, { revoked: 'todos' }])
@@ -224,6 +225,28 @@ test('admin starts with the apps table and a closed field editor instead of JSON
 
 const devApp = { app: 'beta', displayName: 'B', stage: 'dev', members: ['dev@example.io'], access: 'members', enabled: true }
 const apiBody = { name: 'todo', upstream: 'http://127.0.0.1:9/base', scopes: ['api://todo/x'] }
+
+test('admin edits and promotion preserve opaque members and reject untrusted additions', async t => {
+  const hidden = '11111111-1111-1111-1111-111111111111'
+  const pair = { oid: '22222222-2222-2222-2222-222222222222', upn: 'new@example.io' }
+  const { call, store, etagFor } = await setup(t, { seed: { apps: [{ ...devApp, members: [hidden] }] }, knownMembers: [pair] })
+  const path = '/gw/api/apps/beta'
+  const headers = () => etagFor(path).then(tag => ({ 'if-match': tag }))
+  for (const members of [[pair], ['unknown@example.io'], [pair.oid]]) {
+    for (const [target, method] of [[path, 'PUT'], [`${path}/promote`, 'POST']]) {
+      const res = await call(target, { method, headers: await headers(), body: { members, access: 'members' } })
+      assert.equal(res.status, 400)
+      assert.equal((await res.json()).field, 'members')
+    }
+  }
+  const updated = await call(path, { method: 'PUT', headers: await headers(), body: { members: [pair.upn] } })
+  assert.equal(updated.status, 200)
+  assert.deepEqual((await updated.json()).members, [pair.upn])
+  const promoted = await call(`${path}/promote`, { method: 'POST', headers: await headers(), body: { access: 'members' } })
+  assert.equal(promoted.status, 200)
+  assert.deepEqual((await promoted.json()).members, [pair.upn])
+  assert.deepEqual(new Set(store.data.apps[0].members), new Set([hidden, pair]))
+})
 
 test('single and list responses carry etag', async t => {
   const { call } = await setup(t, { seed: { apps: [devApp] } })

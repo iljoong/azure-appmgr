@@ -28,6 +28,7 @@ jobs:
             apps/starter-template/package-lock.json
             apps/starter-openai/package-lock.json
             gateway/package-lock.json
+            gateway-cli/package-lock.json
       - name: Verify the starter app and its development plugin
         working-directory: apps/starter-template
         run: |
@@ -43,6 +44,9 @@ jobs:
       - name: Verify the gateway
         working-directory: gateway
         run: npm ci && npm test && npm run lint
+      - name: Verify gwctl
+        working-directory: gateway-cli
+        run: npm ci && npm test
       - name: Compile Bicep without Azure login
         run: |
           az bicep install --only-show-errors

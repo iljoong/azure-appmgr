@@ -10,9 +10,10 @@
 
 | 경로 | 내용 |
 |---|---|
-| `apps/starter-template/` | 로그인 프로필과 카운터를 제공하는 React + TypeScript + Vite 앱 스타터. 앱 설정·등록 요청·배포 스크립트와 [개발 플러그인](apps/starter-template/packages/gateway-dev/README.md)을 포함합니다. [README](apps/starter-template/README.md) |
+| `apps/starter-template/` | 로그인 프로필과 카운터를 제공하는 React + TypeScript + Vite 앱 스타터. 앱 설정·배포 스크립트와 [개발 플러그인](apps/starter-template/packages/gateway-dev/README.md)을 포함합니다. [README](apps/starter-template/README.md) |
 | `apps/starter-openai/` | 스타터 기반 샘플. `openai` SDK로 게이트웨이 경유 Azure OpenAI Responses API를 스트리밍 호출하는 챗봇입니다. [README](apps/starter-openai/README.md) |
 | `gateway/` | ACA 앱 매니저의 BFF/Gateway 서버. 앱 레지스트리와 관리 화면, Entra 로그인·세션, 앱 및 API 프록시를 담당합니다. [README](gateway/README.md) |
+| `gateway-cli/` | 개발 앱 조회·생성·부분 수정, 설정 다운로드를 위한 로컬 [gwctl 사용법](manual/gateway-management-cli.md) |
 | [`infra/`](infra/README.md) | 앱 매니저·레지스트리·정적 앱의 Bicep와 배포 참고 사항. 배포 현황은 로컬 `infra/deployments.md`에서만 관리합니다. |
 | [`manual/`](manual/README.md) | 앱 준비부터 등록·로컬 개발·배포까지 읽는 순서와 문서별 요약 |
 | [`docs/`](docs/README.md) | 구현 계획·설계 명세·리서치 목록과 구현 상태 |

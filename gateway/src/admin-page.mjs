@@ -51,7 +51,7 @@ export function adminPage(user) {
             <h3>접근 권한</h3>
             <label class="toggle"><input type="checkbox" name="enabled"><span>앱 활성화 <small>비활성 앱은 홈에서 숨겨집니다.</small></span></label>
             <label class="field"><span>볼 수 있는 사용자</span><select name="access"><option value="all">모든 로그인 사용자</option><option value="members">지정 멤버만</option></select></label>
-            <label class="field"><span>앱 멤버</span><textarea name="members" rows="2"></textarea><small>UPN 또는 Entra 개체 ID를 한 줄에 하나씩 입력하세요. 개발 연결에도 사용됩니다.</small></label>
+            <label class="field"><span>앱 멤버</span><textarea name="members" rows="2"></textarea><small>UPN을 한 줄에 하나씩 입력하세요. 다른 사용자를 추가하려면 운영자가 해당 UPN을 멤버 디렉터리에 등록해야 합니다. UPN 없는 멤버는 표시되지 않으며 저장해도 유지됩니다. 해당 멤버를 변경하려면 운영자에게 요청하세요.</small></label>
           </section>
           <section class="form-group">
             <h3>연결 설정</h3>
@@ -67,6 +67,7 @@ export function adminPage(user) {
             <label class="field"><span>인증 범위 (scope)</span><textarea name="scopes" rows="3" required></textarea><small>한 줄에 하나씩 입력하세요.</small></label>
             <label class="field"><span>인증 방식</span><select name="auth"><option value="user">로그인 사용자 위임</option><option value="managed-identity">게이트웨이 관리 ID</option></select><small>관리 ID는 사용자 대신 게이트웨이 ID의 권한으로 API를 호출합니다.</small></label>
             <label class="field"><span>허용 작업</span><textarea name="operations" rows="2" placeholder="POST /responses"></textarea><small>"메서드 /경로"를 한 줄에 하나씩 입력하세요. 비워두면 모든 작업을 허용합니다.</small></label>
+            <label class="toggle"><input type="checkbox" name="allowDevAttach"><span>개발 앱 연결 허용 <small>허용 작업을 명시한 관리 ID API에만 적용됩니다. 개발자가 자신이 멤버인 개발 앱에 이 API를 연결할 수 있습니다.</small></span></label>
           </section>
         </fieldset>
       </fieldset>

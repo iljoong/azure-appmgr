@@ -8,8 +8,8 @@ import { cookieName, createSessionStore } from './sessions.mjs'
 import { createMemoryStore } from './test-store.mjs'
 
 const origin = 'http://localhost:8080'
-const ann = { name: 'Ann', username: 'ann@example.io', oid: 'oid-1' }
-const bob = { name: 'Bob', username: 'bob@example.io', oid: 'oid-2' }
+const ann = { name: 'Ann', username: 'ann@example.io', oid: '11111111-1111-1111-1111-111111111111' }
+const bob = { name: 'Bob', username: 'bob@example.io', oid: '22222222-2222-2222-2222-222222222222' }
 const alpha = { app: 'alpha', displayName: 'A', access: 'all', enabled: true }
 const pgapi = { name: 'pgapi', upstream: 'https://pg.example.com', scopes: ['api://pg/.default'] }
 
@@ -24,7 +24,7 @@ async function setup(t, { seed = {}, env = {}, deploymentEnv } = {}) {
     REGISTRY_FILE: 'registry.json',
     ...env,
   }, deploymentEnv)
-  const registry = createRegistry({ store, staticUpstreamSuffix: config.staticUpstreamSuffix })
+  const registry = createRegistry({ store, knownMembers: [{ oid: bob.oid, upn: bob.username }], staticUpstreamSuffix: config.staticUpstreamSuffix })
   const sessions = createSessionStore({})
   const logs = []
   const revoked = []
@@ -63,7 +63,7 @@ test('non developer gets 403', async t => {
 })
 
 test('developer creates dev app with forced fields', async t => {
-  const { call, logs } = await setup(t)
+  const { call, logs, registry } = await setup(t)
   const res = await create(call)
   assert.equal(res.status, 201)
   const body = await res.json()
@@ -71,9 +71,25 @@ test('developer creates dev app with forced fields', async t => {
   assert.equal(body.access, 'members')
   assert.equal(body.enabled, true)
   assert.ok(body.members.includes('ann@example.io'))
+  assert.deepEqual((await registry.authoritative.getApp('beta')).members, [{ oid: ann.oid, upn: ann.username }])
   assert.ok(body.etag)
   assert.equal(res.headers.get('etag'), body.etag)
   assert.ok(logs.some(line => line.includes('create-dev-app')))
+})
+
+test('developer cannot introduce an unverified UPN or inject an identity pair', async t => {
+  const { call, etagFor } = await setup(t)
+  const path = '/gw/api/dev/apps'
+  await create(call)
+  const tag = await etagFor(`${path}/beta`)
+  for (const members of [['unknown@example.io'], [{ oid: ann.oid, upn: bob.username }], [bob.oid]]) {
+    const post = await call(path, { method: 'POST', body: { app: 'new-app', members } })
+    const put = await call(`${path}/beta`, { method: 'PUT', headers: { 'if-match': tag }, body: { members: [ann.username, ...members] } })
+    for (const res of [post, put]) {
+      assert.equal(res.status, 400)
+      assert.equal((await res.json()).field, 'members')
+    }
+  }
 })
 
 test('name collision and reserved names are rejected', async t => {
@@ -221,10 +237,10 @@ test('developer cannot remove self; admin can', async t => {
   assert.equal((await send(admin, await etagFor('/gw/api/dev/apps/beta', admin))).status, 200)
 })
 
-test('only admins attach managed-identity APIs; developers keep ones already attached', async t => {
+test('only admins attach unapproved managed-identity APIs; developers keep ones already attached', async t => {
   const openai = { name: 'openai', upstream: 'https://ai.example.com/openai/v1', scopes: ['https://ai.azure.com/.default'], auth: 'managed-identity' }
   const { call, cookieFor, etagFor } = await setup(t, { seed: { apis: [pgapi, openai] } })
-  const admin = cookieFor(['Gateway.Admin'], { name: 'Root', username: 'root@example.io', oid: 'oid-9' })
+  const admin = cookieFor(['Gateway.Admin'], { name: 'Root', username: 'root@example.io', oid: '99999999-9999-9999-9999-999999999999' })
   const post = (cookie, app, apis) => call('/gw/api/dev/apps', { cookie, method: 'POST', body: { app, displayName: 'B', apis } })
   const put = async (cookie, apis, displayName = 'B') => call('/gw/api/dev/apps/beta', {
     cookie, method: 'PUT', body: { displayName, apis, members: ['ann@example.io'] }, headers: { 'if-match': await etagFor('/gw/api/dev/apps/beta', cookie) },
@@ -243,6 +259,33 @@ test('only admins attach managed-identity APIs; developers keep ones already att
   assert.equal(kept.status, 200)
   assert.deepEqual((await kept.json()).apis, ['pgapi', 'openai'])
   assert.equal((await post(admin, 'gamma', ['openai'])).status, 201)
+})
+
+test('developer creates and edits apps with a catalog-approved managed-identity API', async t => {
+  const { call, cookieFor } = await setup(t)
+  const admin = cookieFor(['Gateway.Admin'])
+  const apiPath = '/gw/api/apis/openai'
+  const api = { upstream: 'https://ai.example.com/openai/v1', scopes: ['https://ai.azure.com/.default'], auth: 'managed-identity', allowDevAttach: true }
+  const bounded = { ...api, operations: ['POST /responses'] }
+  assert.equal((await call(apiPath, { method: 'PUT', body: bounded })).status, 403)
+  const unbounded = await call(apiPath, { cookie: admin, method: 'PUT', body: api })
+  assert.equal(unbounded.status, 400)
+  assert.equal((await unbounded.json()).field, 'allowDevAttach')
+  const saved = await call(apiPath, { cookie: admin, method: 'PUT', body: bounded })
+  assert.equal(saved.status, 200)
+  assert.equal((await (await call(apiPath, { cookie: admin })).json()).allowDevAttach, true)
+
+  const created = await call('/gw/api/dev/apps', { method: 'POST', body: { app: 'beta', apis: ['openai'] } })
+  assert.equal(created.status, 201)
+  assert.deepEqual((await created.json()).apis, ['openai'])
+  const other = await create(call, undefined, 'gamma')
+  const headers = { 'if-match': other.headers.get('etag') }
+  const body = { apis: ['openai'] }
+  const stranger = cookieFor(['Gateway.Developer'], bob)
+  assert.equal((await call('/gw/api/dev/apps/gamma', { cookie: stranger, method: 'PUT', headers, body })).status, 404)
+  const updated = await call('/gw/api/dev/apps/gamma', { method: 'PUT', headers, body })
+  assert.equal(updated.status, 200)
+  assert.deepEqual((await updated.json()).apis, ['openai'])
 })
 
 test('promoted app leaves developer scope', async t => {
@@ -398,12 +441,16 @@ test('non-string members are rejected with 400', async t => {
 })
 
 test('developer PUT revokes dev sessions of removed members', async t => {
-  const { call, etagFor, revokedWhere } = await setup(t)
-  await call('/gw/api/dev/apps', { method: 'POST', body: { app: 'beta', displayName: 'B', members: ['bob@example.io'] } })
+  const { call, etagFor, cookieFor, revokedWhere } = await setup(t)
+  const created = await call('/gw/api/dev/apps', { method: 'POST', body: { app: 'beta', displayName: 'B', members: ['bob@example.io'] } })
+  assert.equal(created.status, 201)
+  const cookie = cookieFor(['Gateway.Developer'], { ...bob, username: 'renamed@example.io' })
+  assert.equal((await call('/gw/api/dev/apps/beta', { cookie })).status, 200)
   const res = await call('/gw/api/dev/apps/beta', { method: 'PUT', body: { displayName: 'B', members: ['ann@example.io'] }, headers: { 'if-match': await etagFor('/gw/api/dev/apps/beta') } })
   assert.equal(res.status, 200)
   assert.equal(revokedWhere.length, 1)
   assert.equal(revokedWhere[0].app, 'beta')
   assert.equal(revokedWhere[0].predicate(bob), true)
   assert.equal(revokedWhere[0].predicate(ann), false)
+  assert.equal((await call('/gw/api/dev/apps/beta', { cookie })).status, 404)
 })

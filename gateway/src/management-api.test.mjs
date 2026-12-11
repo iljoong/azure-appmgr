@@ -1,0 +1,331 @@
+import assert from 'node:assert/strict'
+import { createHash, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { rm } from 'node:fs/promises'
+import { test } from 'node:test'
+import { createDevSessionStore } from './dev-sessions.mjs'
+import { createFileStore } from './registry/file-store.mjs'
+import { createRegistry } from './registry/registry.mjs'
+import { createTableStore } from './registry/table-store.mjs'
+import { createGatewayServer } from './server.mjs'
+import { createSessionStore } from './sessions.mjs'
+import { createMemoryStore } from './test-store.mjs'
+
+const oid = '44444444-4444-4444-4444-444444444444'
+const teammate = { oid: '55555555-5555-5555-5555-555555555555', upn: 'teammate@example.org' }
+const app = { app: 'own', stage: 'dev', members: [oid], description: 'keep', staticUpstream: 'http://localhost:3001/',
+  apis: ['managed'], icon: 'spark', iconColor: 'amber', access: 'members', enabled: false }
+const apps = '/gw/api/dev/apps'
+const headers = { authorization: 'Bearer good' }
+const origin = 'http://localhost:8080'
+
+async function setup(t, enabled = true, suppliedStore) {
+  const store = suppliedStore ?? createMemoryStore({ apps: [app, { ...app, app: 'live', stage: 'live' },
+    { ...app, app: 'other', members: ['other-oid'] }, { ...app, app: 'legacy', members: ['user@example.org'] }],
+    apis: [{ name: 'managed', auth: 'managed-identity', upstream: 'https://example.org', scopes: ['scope'] }] })
+  const registry = createRegistry({ store, knownMembers: [teammate] })
+  const sessions = createSessionStore()
+  const devSessions = createDevSessionStore()
+  const cookie = `gw=${sessions.create({ user: { username: 'user@example.org', oid, roles: ['Gateway.Admin'] } }).id}`
+  const logs = []
+  const server = createGatewayServer({ registry, sessions, devSessions, config: { management: { enabled }, publicOrigin: new URL(origin) },
+    auth: { logoutUrl: () => 'https://example.org' }, log: entry => logs.push(JSON.parse(entry)),
+    verifyManagementToken: async token => {
+      if (!['good', 'reader', 'writer', 'visitor', 'named', 'admin'].includes(token)) throw new Error('invalid')
+      return { tenantId: 'tenant', oid, ...(token === 'named' && { username: 'user@example.org' }), clientId: 'cli',
+        roles: [token === 'visitor' ? 'Gateway.User' : token === 'admin' ? 'Gateway.Admin' : 'Gateway.Developer'],
+        scopes: [token === 'reader' ? 'DevApps.Read' : token === 'writer' ? 'DevApps.Write' : 'Gateway.Management.ReadWrite'] }
+    } })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const call = (path, method = 'GET', auth = headers, body) => fetch(`http://127.0.0.1:${server.address().port}${path}`, {
+    method, redirect: 'manual', headers: { ...(body && { 'content-type': 'application/json' }), ...auth }, body: JSON.stringify(body),
+  })
+  return { call, cookie, store, logs, registry, devSessions }
+}
+
+for (const enabled of [false, true]) {
+  test(`auth selection never falls back to cookies; cookie CRUD works with Bearer ${enabled ? 'on' : 'off'}`, async t => {
+    const { call, cookie } = await setup(t, enabled)
+    assert.equal((await call(apps)).status, enabled ? 200 : 401)
+    for (const authorization of ['Bearer bad', 'Basic invalid', 'Bearer good']) {
+      const mixed = await call(apps, 'GET', { authorization, cookie, accept: 'text/html' })
+      assert.equal(mixed.status, 401)
+      assert.equal(mixed.headers.get('www-authenticate'), 'Bearer')
+    }
+    for (const authorization of ['Bearer bad', 'Bearer good, Bearer good', '']) {
+      assert.equal((await call(apps, 'GET', { authorization, accept: 'text/html' })).status, 401)
+    }
+    assert.equal((await call(apps, 'GET', { ...headers, 'x-gateway-dev-session': 'pair' })).status, 403)
+    const create = await call(apps, 'POST', { cookie, origin }, { app: 'new-app' })
+    assert.equal(create.status, 201)
+    assert.deepEqual((await create.json()).members, ['user@example.org'])
+    const path = `${apps}/new-app`
+    assert.equal((await call(path, 'GET', { authorization: 'Bearer admin' })).status, enabled ? 200 : 401)
+    const match = { cookie, origin, 'if-match': create.headers.get('etag') }
+    assert.equal((await call(path, 'PATCH', { ...match, origin: 'https://other.invalid' }, { displayName: 'new' })).status, 403)
+    const patched = await call(path, 'PATCH', match, { apis: ['managed'] })
+    assert.equal(patched.status, 200)
+    const put = await call(path, 'PUT', { ...match, 'if-match': patched.headers.get('etag') }, { description: 'updated' })
+    assert.equal(put.status, 200)
+    assert.equal((await call(path, 'DELETE', { ...match, 'if-match': put.headers.get('etag') })).status, 204)
+  })
+}
+
+test('one delegated ReadWrite scope still requires a Web role and an allowed operation', async t => {
+  const { call, cookie } = await setup(t)
+  const list = await call(apps)
+  assert.equal(list.status, 200)
+  assert.deepEqual((await list.json()).map(row => row.app), ['own'])
+  for (const name of ['other', 'legacy', 'live']) {
+    assert.equal((await call(`${apps}/${name}`)).status, 404)
+    assert.equal((await call(`${apps}/${name}/app.config.json`)).status, 404)
+    assert.equal((await call(`${apps}/${name}`, 'PATCH', { ...headers, 'if-match': '"current"' }, { description: 'blocked' })).status, 404)
+  }
+  const config = `${apps}/own/app.config.json`
+  assert.deepEqual(await (await call(config)).json(), await (await call(config, 'GET', { cookie })).json())
+  for (const [path, method] of [['/gw/api/apis', 'GET'], ['/gw/dev', 'GET'], [`${apps}/own`, 'PUT'], [`${apps}/own`, 'DELETE'],
+    [`${apps}/own/dev-sessions`, 'GET'], [`${apps}/own/dev-sessions`, 'DELETE'], ['/gw/api/dev/apis', 'GET']]) {
+    assert.equal((await call(path, method)).status, 403, `${method} ${path}`)
+  }
+  assert.equal((await call(apps, 'GET', { authorization: 'Bearer visitor' })).status, 403)
+  assert.equal((await call(apps, 'POST', { authorization: 'Bearer visitor' }, { app: 'new-app' })).status, 403)
+  for (const token of ['reader', 'writer']) {
+    const auth = { authorization: `Bearer ${token}` }
+    assert.equal((await call(apps, 'GET', auth)).status, 403)
+    assert.equal((await call(apps, 'POST', auth, { app: 'new-app' })).status, 403)
+  }
+})
+
+test('Gateway admins can manage nonmember dev apps and attach restricted APIs through either channel', async t => {
+  const { call, cookie } = await setup(t)
+  const admin = { authorization: 'Bearer admin' }
+  const web = { cookie, origin }
+  const list = async auth => {
+    const result = await call(apps, 'GET', auth)
+    assert.equal(result.status, 200)
+    return (await result.json()).map(row => row.app).sort()
+  }
+  assert.deepEqual(await list(admin), await list(web))
+  assert.deepEqual(await list(admin), ['legacy', 'other', 'own'])
+  for (const [name, auth] of [['other', admin], ['legacy', web]]) {
+    const path = `${apps}/${name}`
+    const etag = (await call(path, 'GET', auth)).headers.get('etag')
+    const clear = await call(path, 'PATCH', { ...auth, 'if-match': etag }, { apis: [] })
+    assert.equal(clear.status, 200)
+    const attach = await call(path, 'PATCH', { ...auth, 'if-match': clear.headers.get('etag') }, { apis: ['managed'] })
+    assert.equal(attach.status, 200)
+    assert.deepEqual((await attach.json()).apis, ['managed'])
+  }
+  assert.equal((await call(`${apps}/live`, 'GET', admin)).status, 404)
+  assert.equal((await call('/gw/api/apis', 'GET', admin)).status, 403)
+})
+
+test('POST forces OID membership, rejects forbidden fields and new managed or missing APIs', async t => {
+  const { call, logs, store } = await setup(t)
+  for (const [fields, status] of [[{ members: [teammate] }, 400], [{ enabled: false }, 400], [{ apis: ['managed'] }, 403], [{ apis: ['missing'] }, 400]]) {
+    assert.equal((await call(apps, 'POST', headers, { app: 'new-app', ...fields })).status, status)
+  }
+  const create = await call(apps, 'POST', headers, { app: 'new-app', description: 'private draft' })
+  assert.equal(create.status, 201)
+  const row = await create.json()
+  assert.equal(create.headers.get('etag'), row.etag)
+  assert.deepEqual([row.stage, row.enabled, row.access, row.members], ['dev', true, 'members', []])
+  assert.deepEqual(store.data.apps.find(item => item.app === 'new-app').members, [{ oid, upn: null }])
+  assert.equal((await call(`${apps}/new-app`)).status, 200)
+  assert.equal((await call(apps, 'POST', headers, { app: 'new-app' })).status, 409)
+  assert.ok(logs.some(log => log.actor === oid && log.clientId === 'cli' && log.result === 201 && log.target === 'new-app'))
+  assert.doesNotMatch(JSON.stringify(logs), /Bearer|private draft|user@example/i)
+})
+
+test('Bearer preferred username labels new membership but does not authorize by a legacy email', async t => {
+  const { call, store } = await setup(t)
+  const auth = { authorization: 'Bearer named' }
+  assert.equal((await call(`${apps}/legacy`, 'GET', auth)).status, 404)
+  const res = await call(apps, 'POST', auth, { app: 'named-app' })
+  assert.equal(res.status, 201)
+  assert.deepEqual((await res.json()).members, ['user@example.org'])
+  assert.deepEqual(store.data.apps.find(item => item.app === 'named-app').members, [{ oid, upn: 'user@example.org' }])
+})
+
+test('conditional PATCH preserves stored fields, distinguishes clearing, rejects overposting and stale ETags', async t => {
+  const { call, store } = await setup(t)
+  const path = `${apps}/own`
+  const etag = (await call(path)).headers.get('etag')
+  const patch = (body, tag = etag) => call(path, 'PATCH', { ...headers, ...(tag && { 'if-match': tag }) }, body)
+  assert.equal((await call(path, 'PATCH', { ...headers, 'if-match': etag, 'content-type': 'application/jsonp' }, { displayName: 'no' })).status, 415)
+  for (const tag of ['', '*']) assert.equal((await patch({ displayName: 'Changed' }, tag)).status, 428)
+  for (const body of [{}, { app: 'own' }, { stage: 'live' }, { allowDevAttach: true }, { members: [teammate] }, { description: null }]) {
+    assert.equal((await patch(body)).status, 400)
+  }
+  const change = await patch({ displayName: 'Changed' })
+  assert.equal(change.status, 200)
+  const next = change.headers.get('etag')
+  assert.notEqual(next, etag)
+  const saved = store.data.apps.find(row => row.app === 'own')
+  for (const key of Object.keys(app)) assert.deepEqual(saved[key], app[key], key)
+  assert.equal((await patch({ displayName: 'stale' })).status, 412)
+  const cleared = await patch({ staticUpstream: null, apis: [], description: '' }, next)
+  assert.equal(cleared.status, 200)
+  const row = await cleared.json()
+  assert.deepEqual([row.staticUpstream, row.apis, row.description], [null, [], ''])
+  assert.equal((await patch({ apis: ['managed'] }, row.etag)).status, 403)
+})
+
+for (const concurrent of [{ members: [] }, { stage: 'live' }]) {
+  test(`conditional store write rejects concurrent ${Object.keys(concurrent)[0]} change`, async t => {
+    const { call, store, cookie } = await setup(t)
+    const path = `${apps}/own`
+    const etag = (await call(path, 'GET', { cookie })).headers.get('etag')
+    const update = store.updateApp
+    store.updateApp = async (...args) => {
+      await store.putApp({ ...app, ...concurrent })
+      return update(...args)
+    }
+    assert.equal((await call(path, 'PATCH', { ...headers, 'if-match': etag }, { displayName: 'stale' })).status, 412)
+    assert.deepEqual(store.data.apps.find(row => row.app === 'own'), { ...app, ...concurrent })
+    assert.equal((await call(path)).status, 404)
+  })
+}
+
+for (const revoked of [{ members: [] }, { stage: 'live' }]) {
+  test(`Bearer sees authoritative ${Object.keys(revoked)[0]} before serving apps or authorizing writes`, async t => {
+    const { call, store, cookie } = await setup(t)
+    const path = `${apps}/own`
+    assert.equal((await call(path, 'GET', { cookie })).status, 200)
+    const etag = await store.putApp({ ...app, ...revoked })
+    assert.deepEqual(await (await call(apps)).json(), [])
+    for (const resource of [path, `${path}/app.config.json`]) assert.equal((await call(resource)).status, 404)
+    assert.equal((await call(path, 'PATCH', { ...headers, 'if-match': etag }, { description: 'no' })).status, 404)
+    assert.equal((await call(path, 'GET', { cookie })).status, 200)
+  })
+}
+
+test('Bearer catalog checks detect reclassification and deletion despite a warm user-mode cache', async t => {
+  const { call, store, cookie } = await setup(t)
+  const api = { name: 'new-api', auth: 'user', scopes: ['scope'], upstream: 'https://example.org' }
+  await store.putApi(api)
+  const etag = (await call(`${apps}/own`, 'GET', { cookie })).headers.get('etag')
+  const patch = () => call(`${apps}/own`, 'PATCH', { ...headers, 'if-match': etag }, { apis: ['new-api'] })
+  const post = () => call(apps, 'POST', headers, { app: 'new-app', apis: ['new-api'] })
+  await store.putApi({ ...api, auth: 'managed-identity' })
+  assert.equal((await post()).status, 403)
+  assert.equal((await patch()).status, 403)
+  store.data.apis = []
+  assert.equal((await post()).status, 400)
+  assert.equal((await patch()).status, 400)
+  assert.ok(!store.data.apps.some(row => row.app === 'new-app'))
+  assert.deepEqual(store.data.apps.find(row => row.app === 'own'), app)
+})
+
+test('Bearer developer can attach catalog-approved managed identity APIs only to member dev apps', async t => {
+  const { call, store } = await setup(t)
+  const openai = { name: 'openai', auth: 'managed-identity', upstream: 'https://ai.example.org/openai/v1',
+    scopes: ['https://ai.azure.com/.default'], operations: ['POST /responses'], allowDevAttach: true }
+  await store.putApi(openai)
+  const auth = { authorization: 'Bearer named' }
+  const body = { apis: ['openai'] }
+  const created = await call(apps, 'POST', auth, { app: 'with-openai', ...body })
+  assert.equal(created.status, 201)
+  assert.deepEqual((await created.json()).apis, ['openai'])
+
+  for (const name of ['other', 'live']) {
+    assert.equal((await call(`${apps}/${name}`, 'PATCH', { ...auth, 'if-match': '"any"' }, body)).status, 404)
+  }
+  const path = `${apps}/own`
+  const tag = (await call(path, 'GET', auth)).headers.get('etag')
+  const updated = await call(path, 'PATCH', { ...auth, 'if-match': tag }, body)
+  assert.equal(updated.status, 200)
+  assert.deepEqual((await updated.json()).apis, ['openai'])
+
+  await store.putApi({ ...openai, allowDevAttach: false })
+  assert.equal((await call(apps, 'POST', auth, { app: 'denied', ...body })).status, 403)
+})
+
+test('Bearer developer edits app appearance and verified members and revokes removed sessions', async t => {
+  const { call, devSessions } = await setup(t)
+  const auth = { authorization: 'Bearer named' }
+  const created = await call(apps, 'POST', auth, { app: 'team-app', icon: 'spark', members: [teammate.upn] })
+  assert.equal(created.status, 201)
+  assert.deepEqual((await created.json()).members, [teammate.upn, 'user@example.org'])
+  const path = `${apps}/team-app`
+  const match = { ...auth, 'if-match': created.headers.get('etag') }
+  const send = body => call(path, 'PATCH', match, body)
+  for (const [members, code] of [[[teammate.upn], 'MEMBER_REQUIRED'], [['unknown@example.org'], 'INVALID_APP']]) {
+    const denied = await send({ members })
+    assert.equal(denied.status, 400)
+    assert.equal((await denied.json()).code, code)
+  }
+  const verifier = 'test-verifier'
+  const challenge = createHash('sha256').update(verifier).digest('base64url')
+  const code = devSessions.issueCode({ sessionId: 'session', app: 'team-app', user: teammate, challenge })
+  const { credential } = devSessions.redeem(code, verifier)
+  const updated = await send({ members: ['user@example.org'], iconColor: 'blue' })
+  assert.equal(updated.status, 200)
+  const row = await updated.json()
+  assert.deepEqual([row.members, row.icon, row.iconColor], [['user@example.org'], 'spark', 'blue'])
+  assert.equal(devSessions.get(credential), undefined)
+})
+
+test('Bearer never falls back to cached authorization when the relevant store fails', async t => {
+  const { call, store, cookie, registry } = await setup(t)
+  const path = `${apps}/own`
+  const etag = (await call(path, 'GET', { cookie })).headers.get('etag')
+  const outage = async () => { throw new Error('offline') }
+  store.listApis = outage
+  assert.equal((await call(path)).status, 200)
+  assert.equal((await call(apps, 'POST', headers, { app: 'new-app', apis: ['new-api'] })).status, 503)
+  assert.equal((await call(path, 'PATCH', { ...headers, 'if-match': etag }, { apis: ['new-api'] })).status, 503)
+  store.listApps = store.getApp = outage
+  registry.invalidate()
+  await registry.listApps()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(registry.lastError(), 'REGISTRY_UNAVAILABLE')
+  assert.equal((await call(`${apps}/bad%2Fname`)).status, 404)
+  for (const resource of [apps, path, `${path}/app.config.json`]) assert.equal((await call(resource)).status, 503)
+  assert.equal((await call(path, 'PATCH', { ...headers, 'if-match': etag }, { description: 'no' })).status, 503)
+  assert.equal((await call(path, 'GET', { cookie })).status, 200)
+  assert.deepEqual(store.data.apps.find(row => row.app === 'own'), app)
+})
+
+for (const backend of ['file', 'table']) {
+  test(`display-only PATCH round-trips the complete authorized record through the ${backend} store`, async t => {
+    let store
+    if (backend === 'file') {
+      const path = `.registry-${randomUUID()}.json`
+      t.after(() => rm(path, { force: true }))
+      store = createFileStore(path)
+    } else {
+      const createClient = () => {
+        let row
+        return {
+          async *listEntities() { if (row) yield row },
+          async getEntity(partition, key) {
+            if (row?.rowKey === key && row.partitionKey === partition) return row
+            throw Object.assign(new Error('missing'), { statusCode: 404 })
+          },
+          async createEntity(entity) { return row = { ...entity, etag: 'W/"one"' } },
+          async updateEntity(entity, mode, { etag }) {
+            assert.equal(mode, 'Replace')
+            assert.equal(etag, row.etag)
+            return row = { ...entity, etag: 'W/"two"' }
+          },
+        }
+      }
+      store = createTableStore({ createClient })
+    }
+    const storedApp = { ...app, members: [{ oid, upn: 'dev@example.org' }, '55555555-5555-5555-5555-555555555555'] }
+    await store.createApp(storedApp)
+    const { call } = await setup(t, true, store)
+    const path = `${apps}/own`
+    const etag = (await call(path)).headers.get('etag')
+    const res = await call(path, 'PATCH', { ...headers, 'if-match': etag }, { displayName: 'Renamed' })
+    assert.equal(res.status, 200)
+    assert.deepEqual((await res.json()).members, ['dev@example.org'])
+    const [saved] = await store.listApps()
+    assert.equal(saved.displayName, 'Renamed')
+    assert.equal(saved.etag, res.headers.get('etag'))
+    for (const key of Object.keys(storedApp)) assert.deepEqual(saved[key], storedApp[key], key)
+  })
+}

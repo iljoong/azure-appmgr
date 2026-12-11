@@ -85,4 +85,5 @@ node $ConfigTool set deploy.fqdn $Fqdn
 if ($LASTEXITCODE -ne 0) { throw 'Failed to write deploy.fqdn to app.config.json.' }
 
 Write-Host "Deployed: https://$Fqdn"
-Write-Host 'Next: node scripts/register-app.mjs --update'
+Write-Host "Next: gwctl apps set --app-id $AppName --static-upstream https://$Fqdn --dry-run"
+Write-Host 'Without gwctl, update staticUpstream on /gw/dev.'

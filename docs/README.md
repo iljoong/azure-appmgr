@@ -15,8 +15,9 @@
 | [2026-12-04 · BFF 게이트웨이](superpowers/plans/2026-12-04-bff-gateway.md) | 대체됨 | BFF는 유지되지만 정적 라우트 설정, Dashboard 중계, 초기 로컬 실행 방식은 레지스트리·페어링으로 대체되었습니다. |
 | [2026-12-07 · 앱 레지스트리·개발 페어링](superpowers/plans/2026-12-07-gateway-app-registry.md) | 구현됨 | 앱·API 카탈로그, 관리 화면, Vite 개발 페어링. 홈 카드의 [아이콘 설정](../manual/registry-app-api-registration-guide.md#62-앱-레코드)은 후속 구현입니다. 당시 Dashboard/Todos 앱은 현재 저장소에 없습니다. |
 | [2026-12-08 · 개발자 페이지·개발 앱 등록](superpowers/plans/2026-12-08-gateway-developer-apps.md) | 구현됨 | 개발 앱 관리와 `dev` → `live` 승격, ETag 동시성 제어. 외부 Bearer 등록은 계획 범위에서 제외되었습니다. |
-| [2026-12-08 · 독립 앱 스타터와 AI 코딩 지침](superpowers/plans/2026-12-08-app-template-harness.md) | 구현됨 | React/TypeScript 스타터, 계약 검사, 등록 요청, 페어링·배포 도구. 당시 `pgapi` 예제는 현행 스타터에 포함되지 않습니다. |
+| [2026-12-08 · 독립 앱 스타터와 AI 코딩 지침](superpowers/plans/2026-12-08-app-template-harness.md) | 구현됨 | React/TypeScript 스타터, 계약 검사, 페어링·배포 도구. 등록 요청 스크립트는 후속 `gwctl create/set`으로 대체했습니다. 당시 `pgapi` 예제는 현행 스타터에 포함되지 않습니다. |
 | [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 챗봇](superpowers/plans/2026-12-10-starter-openai.md) | 구현됨 | Gateway 관리 ID 인증 모드·허용 작업 목록, OpenAI SDK 기반 Responses 스트리밍 챗봇 샘플(`apps/starter-openai`). |
+| [2026-12-11 · Gateway 사용자 위임 REST CLI](superpowers/plans/2026-12-11-gateway-delegated-rest-cli.md) | 구현됨 | [gwctl](../manual/gateway-management-cli.md)로 개발 앱 조회·설정 다운로드·승인 후 생성/부분 수정. 기존 스타터 요청서와 `diff/apply`는 `create/set` 및 `--dry-run`으로 대체했습니다. |
 
 ## 설계 명세
 
@@ -25,8 +26,9 @@
 | [2026-12-04 · BFF 게이트웨이 설계](superpowers/specs/2026-12-04-bff-gateway-design.md) | 대체됨 | 중앙 로그인과 토큰 처리는 유지합니다. 앱·API 프록시와 로컬 개발은 후속 설계를 따릅니다. |
 | [2026-12-07 · 앱 레지스트리·로컬 개발 페어링 설계](superpowers/specs/2026-12-07-gateway-app-registry-design.md) | 구현됨 | 파일·Azure Table Storage 레지스트리, 정적 앱·API 라우팅 분리, 로컬 페어링. |
 | [2026-12-08 · 개발자 페이지·개발 앱 등록 설계](superpowers/specs/2026-12-08-gateway-developer-apps-design.md) | 구현됨 | `dev`/`live`, 역할·멤버 권한, ETag, 관리자 승격. 이후 개발 세션 관리와 설정 다운로드가 추가되었습니다. |
-| [2026-12-08 · 독립 앱 스타터 설계](superpowers/specs/2026-12-08-app-template-harness-design.md) | 구현됨 | 독립 실행·배포, 앱 설정과 게이트웨이 계약, 등록 요청. 후속 `app.config.json` 다운로드의 현행 계약도 기록합니다. |
-| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 설계](superpowers/specs/2026-12-10-starter-openai-design.md) | 구현됨 | API `auth: managed-identity`·`operations` 허용 목록, `api-key` 제거·SSE 헤더 즉시 전송, OpenAI SDK Responses 스트리밍 챗봇 샘플. ACA 배포 후 Azure 환경에서 검증을 완료했습니다. |
+| [2026-12-08 · 독립 앱 스타터 설계](superpowers/specs/2026-12-08-app-template-harness-design.md) | 구현됨 | 독립 실행·배포, 앱 설정과 게이트웨이 계약, Web·`gwctl` 등록과 `app.config.json` 다운로드의 현행 계약. |
+| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 설계](superpowers/specs/2026-12-10-starter-openai-design.md) | 구현됨 | API `auth: managed-identity`·`operations` 허용 목록, OpenAI SDK Responses 스트리밍 챗봇 샘플. 후속 기능: [관리자가 허용한 API는 개발자가 직접 연결](../manual/registry-app-api-registration-guide.md#81-관리-id-인증-api). |
+| [2026-12-11 · Gateway 사용자 위임 REST CLI 설계](superpowers/specs/2026-12-11-gateway-delegated-rest-cli-design.md) | 구현됨 | `/gw/api/dev/*` 공유, OID 기반 멤버십, 공통 `PATCH`와 CLI 승인·충돌 처리. 별도 API 등록과 읽기·쓰기 scope는 [기존 Web 역할과 단일 `Gateway.Management.ReadWrite`](../manual/gateway-management-cli.md#운영자-web과-cli의-관리-권한-공유하기)로 대체했습니다. [기존 멤버 이관 절차](../manual/registry-member-migration.md) |
 
 ## 리서치
 
@@ -36,5 +38,7 @@
 | [단일 Gateway BFF와 독립 앱 개발·배포](research/single-gateway-bff-local-dev-design.md) | 부분 구현 | 독립 앱 호스팅·페어링·개발 앱 관리는 구현되었습니다. 네 단계 수명주기, 별도 승인 워크플로, Redis 세션은 미구현입니다. |
 | [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 구현됨 | 관리 ID 인증 카탈로그 항목(`auth`·`operations`)과 SDK 샘플(`apps/starter-openai`)을 ACA에 배포하고 Azure 환경에서 Responses API·SDK·SSE 호환성 검증을 완료했습니다. |
 | [Gateway 로그인: client secret을 관리 ID 페더레이션으로 대체](research/gateway-managed-identity-federation.md) | 미구현 | 사용자 위임 흐름을 유지하면서 MSAL의 클라이언트 인증만 교체하는 방안입니다. 현재 코드와 배포 템플릿은 secret이 필수입니다. |
+| [로컬 AI 코딩 도구의 Gateway 관리 API·MCP 인증](research/gateway-management-automation-mcp.md) | 부분 구현 | 1단계 로컬 CLI와 Entra 사용자 위임 인증을 구현했습니다. 최초 제안의 별도 관리 API·분리 scope·요청서는 후속 설계로 대체했습니다. stdio·원격 MCP는 제공하지 않습니다. |
+| [gwctl 로그인과 토큰 캐시](research/gwctl-token-cache.md) | 구현됨 | `auth login/logout`, OS 사용자별 보호된 캐시와 프로필별 계정 선택. 조회·변경 모두 단일 `Gateway.Management.ReadWrite` scope를 사용합니다. |
 
 **배포 자동화:** [CI](../.github/workflows/ci.yml)는 앱 매니저와 스타터를 검사하고, [배포 워크플로](../.github/workflows/deploy.yml)는 Azure OIDC로 기존 앱 매니저를 업데이트합니다. 최초 설치와 개별 클라이언트 앱 배포는 [배포 가이드](../manual/app-deployment-guide.md)를 따릅니다.

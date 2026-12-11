@@ -32,18 +32,18 @@
 
 ## 3. 레지스트리 앱 레코드
 
-게이트웨이는 앱마다 레코드를 가집니다. 이 템플릿의 `node scripts/register-app.mjs`가 같은 구조의 요청서를 만듭니다.
+게이트웨이는 앱마다 레코드를 가집니다. 아래는 레지스트리 레코드의 예시이지 CLI 입력 형식이 아닙니다.
 
 | 필드 | 뜻 |
 |---|---|
 | `app`, `displayName`, `description` | 앱 식별·표시 정보 |
 | `enabled` | `false`면 404 |
 | `access` | `members`(`members`만 접근) 또는 `all` |
-| `members` | 개발 페어링·접근 허용 사용자(UPN 또는 Entra object id) |
+| `members` | HTTP 입력·화면에는 UPN 목록 사용. 서버는 확인된 `{oid, upn}`을 저장하며 기존 문자열과 OID 전용 멤버는 보존 |
 | `apis` | 이 앱이 호출할 수 있는 API 이름 목록(카탈로그에 등록된 것만) |
 | `staticUpstream` | 배포된 앱 주소 `https://<app-fqdn>`. 배포 전에는 비어 있음 |
 
-레지스트리는 관리 화면(`<gateway-url>/gw/admin`, `Gateway.Admin` 역할 필요)에서 관리자가 변경하며 게이트웨이 재배포는 필요 없습니다(캐시 TTL 기본 30초). `scripts/register-app.mjs`는 로컬 요청서만 만들며 관리 REST API를 호출하지 않습니다. 관리 변경은 전체 레코드 교체이므로 요청서에는 항상 전체 레코드가 들어갑니다.
+레지스트리는 관리 화면(`<gateway-url>/gw/admin`, `Gateway.Admin` 역할 필요)에서 관리자가 변경하며 게이트웨이 재배포는 필요 없습니다(캐시 TTL 기본 30초). 개발 앱은 `/gw/dev`나 `gwctl apps create/set`으로도 관리합니다. CLI 수정은 지정한 필드만 변경합니다.
 
 ## 4. 로컬 개발(개발 페어링)
 
@@ -63,7 +63,7 @@
 조건:
 - 게이트웨이 주소는 `app.config.json`의 `gatewayUrl`이며 `.env`의 `GATEWAY_URL`이 있으면 그 값이 우선합니다. HTTPS여야 하고 HTTP는 `localhost`·`127.0.0.1`만 허용됩니다.
 - 앱 포트는 게이트웨이 `GATEWAY_DEV_PORTS`(기본 `5173`~`5179`) 안에 있어야 하고, 포트가 사용 중이면 다른 포트로 바꾸지 않고 실패합니다(`strictPort`).
-- 페어링하려면 앱 `members`에 내 UPN·object id가 있거나 `Gateway.Admin` 역할이 있어야 합니다. `members`나 역할이 바뀌면 개발 세션이 취소되어 다시 페어링해야 합니다(역할은 게이트웨이 재로그인 필요).
+- 페어링하려면 앱 멤버이거나 `Gateway.Admin` 역할이 있어야 합니다. 확인된 멤버는 OID로, 이관 전 UPN 문자열은 기존 사용자 이름으로 판정합니다. CLI는 개발자 멤버십에 OID를 요구합니다. 멤버 제거 등으로 권한을 잃으면 개발 세션이 취소됩니다(역할 변경은 게이트웨이 재로그인 필요).
 
 ## 5. 개발 세션 수명
 
@@ -79,8 +79,8 @@
 
 ## 6. 로그인 scope와 동의
 
-게이트웨이 로그인 scope는 `openid profile offline_access`뿐입니다. API 토큰은 로그인 후 API 카탈로그의 `scopes`로 조용히 취득하므로, 해당 API에 대한 **게이트웨이 앱 등록의 위임 권한과 관리자(또는 사용자) 동의**가 필요합니다. 없으면 API 요청이 403 `CONSENT_REQUIRED`(`AADSTS65001`)를 받습니다. 동의는 앱 개발자가 아니라 게이트웨이 관리자가 부여합니다. 새 API를 쓰려면 그 API가 카탈로그에 있고 동의가 끝나 있어야 하므로, 요청서에 이 확인 사항이 포함됩니다.
+게이트웨이 로그인 scope는 `openid profile offline_access`뿐입니다. API 토큰은 로그인 후 API 카탈로그의 `scopes`로 조용히 취득하므로, 해당 API에 대한 **게이트웨이 앱 등록의 위임 권한과 관리자(또는 사용자) 동의**가 필요합니다. 없으면 API 요청이 403 `CONSENT_REQUIRED`(`AADSTS65001`)를 받습니다. 동의는 앱 개발자가 아니라 게이트웨이 관리자가 부여합니다. 새 API를 쓰려면 그 API가 카탈로그에 있고 동의가 끝나 있어야 하므로, 관리자에게 먼저 확인하세요.
 
 ## 7. 앱 이름과 배포 연결
 
-ACR 저장소 이름 = 앱 이름 = Container App 이름입니다. 배포 후 앱의 `staticUpstream`을 `https://<app-fqdn>`으로 바꾸는 요청(`node scripts/register-app.mjs --update`)이 필요합니다. 이 전까지 `/app/<app>/`는 503 `APP_NOT_DEPLOYED`입니다.
+ACR 저장소 이름 = 앱 이름 = Container App 이름입니다. 배포 후 앱의 `staticUpstream`을 `https://<app-fqdn>`으로 갱신해야 합니다(`gwctl apps set` 또는 관리 화면). 이 전까지 `/app/<app>/`는 503 `APP_NOT_DEPLOYED`입니다.

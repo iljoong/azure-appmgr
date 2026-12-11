@@ -15,6 +15,11 @@ param imageDigest string
 param publicOrigin string
 param entraTenantId string
 param entraClientId string
+@description('Enable delegated Bearer auth using the existing Entra Web app audience.')
+param managementApiEnabled bool = false
+param managementCliClientId string = ''
+@description('Optional operator-verified user identities for adding app members by UPN. Does not grant membership.')
+param registryMemberDirectory { oid: string, upn: string }[] = []
 @description('Key Vault secret URI of gateway-entra-client-secret (versionless).')
 param clientSecretUri string
 @description('Table endpoint output of registry.bicep, e.g. https://<account>.table.core.windows.net/.')
@@ -91,7 +96,14 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
             { name: 'ENTRA_TENANT_ID', value: entraTenantId }
             { name: 'ENTRA_CLIENT_ID', value: entraClientId }
             { name: 'ENTRA_CLIENT_SECRET', secretRef: 'entra-client-secret' }
+            ...(managementApiEnabled ? [
+              { name: 'MANAGEMENT_API_ENABLED', value: 'true' }
+              { name: 'MANAGEMENT_CLI_CLIENT_ID', value: managementCliClientId }
+            ] : [])
             { name: 'REGISTRY_STORE', value: 'table' }
+            ...(!empty(registryMemberDirectory) ? [
+              { name: 'REGISTRY_MEMBER_DIRECTORY', value: string(registryMemberDirectory) }
+            ] : [])
             { name: 'REGISTRY_TABLE_ENDPOINT', value: registryTableEndpoint }
             { name: 'AZURE_CLIENT_ID', value: gatewayIdentityClientId }
             { name: 'GATEWAY_STATIC_UPSTREAM_SUFFIX', value: empty(staticUpstreamSuffix) ? '.internal.${environment.properties.defaultDomain}' : staticUpstreamSuffix }

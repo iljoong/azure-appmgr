@@ -44,6 +44,7 @@
 
 - Entra 앱 등록의 **인증 → 플랫폼 추가 → 웹**에 운영 `https://<gateway-fqdn>/auth/callback`과 로그아웃 후 돌아오는 `https://<gateway-fqdn>/`를 등록합니다. 로컬 앱 매니저도 사용하면 `http://localhost:8080/auth/callback`과 `http://localhost:8080/`을 추가합니다. 기존 URI는 보존합니다.
 - **앱 역할**에서 `Gateway.Admin`을 정의하고, 개발 앱 셀프서비스가 필요하면 `Gateway.Developer`도 정의합니다. 허용 멤버는 `User`(`allowedMemberTypes: ["User"]`)입니다. **엔터프라이즈 애플리케이션 → 사용자 및 그룹**에서 역할을 할당하고 다시 로그인해 `/auth/me`의 `roles`를 확인합니다. `Gateway.Admin`은 개발자 페이지도 사용할 수 있습니다. CLI로 역할을 추가할 때 `--app-roles`는 목록 전체를 교체하므로 기존 역할과 병합합니다.
+- `gwctl`을 활성화할 때는 기존 Web 앱에 위임 scope `Gateway.Management.ReadWrite`를 노출하고 별도 공개 CLI 앱에 동의합니다. [Entra 설정, 배포 전환 및 로그인 오류 대응](../manual/gateway-management-cli.md#운영자-web과-cli의-관리-권한-공유하기)을 참고하세요.
 - 백엔드 연결이 필요할 때만 대상 API의 위임 권한 및 필요한 동의를 추가하고 레지스트리의 `scopes`와 일치시킵니다. CLI 단계는 [배포 가이드의 Entra 앱 등록](../manual/app-deployment-guide.md#41-entra-게이트웨이-앱-등록)을 참고하세요.
 - `auth: managed-identity` API(예: Azure OpenAI/Foundry)는 위임 권한 대신 게이트웨이 사용자 할당 관리 ID에 대상 리소스 역할(Foundry는 `Foundry User`)을 부여하고, 게이트웨이 서브넷에서 대상 엔드포인트에 도달할 수 있는지(private endpoint DNS 포함) 확인합니다. 절차는 [관리 ID 인증 API](../manual/registry-app-api-registration-guide.md#81-관리-id-인증-api)를 참고하세요.
 

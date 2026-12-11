@@ -4,7 +4,7 @@
 
 에이전트 지침은 [AGENTS.md](AGENTS.md), 계약 설명은 [게이트웨이 계약](.github/references/gateway-contract.md), 오류 조치는 [문제 해결](.github/references/troubleshooting.md)에 있습니다. `app.config.json`의 `apis`는 기본적으로 비어 있습니다. 백엔드가 필요하면 [백엔드 API 추가](#백엔드-api-추가)를 참고하세요.
 
-필요한 것: Node.js 22.18 이상, PowerShell 7(`pwsh`). Azure CLI는 배포하거나 등록 요청서의 사용자 UPN을 `az account show`에서 가져올 때 필요합니다. 게이트웨이 주소와 배포 대상 Azure 리소스 이름은 관리자에게 받으세요.
+필요한 것: Node.js 22.18 이상, PowerShell 7(`pwsh`). Azure CLI는 Azure 배포에 필요합니다. 게이트웨이 주소와 배포 대상 Azure 리소스 이름은 관리자에게 받으세요.
 
 ## 흐름 (5단계)
 
@@ -12,9 +12,9 @@
 |---|---|---|
 | 1. 다운로드 | 템플릿 압축을 풀고 `npm install` | `npm install` |
 | 2. 앱 정보 수정 | [앱 정보 설정](#앱-정보-설정)에 따라 직접 수정 | `node scripts/app-config.mjs validate` |
-| 3. 등록 요청 | [게이트웨이 등록 요청](#게이트웨이-등록-요청)에 따라 관리자에게 요청 | `node scripts/register-app.mjs` |
+| 3. 앱 등록 | [게이트웨이 앱 등록](#게이트웨이-앱-등록) | `gwctl apps create` 또는 `/gw/dev` |
 | 4. 로컬 개발 | 게이트웨이와 페어링해 실제 로그인·API로 개발 | `local-dev` 스킬, `npm run dev` |
-| 5. 배포 | Azure Container Apps에 배포하고 `staticUpstream` 갱신 요청 | `azure-deploy` 스킬, `pwsh scripts/deploy.ps1` |
+| 5. 배포 | Azure Container Apps에 배포하고 `staticUpstream` 갱신 | `azure-deploy` 스킬, `pwsh scripts/deploy.ps1` |
 
 로컬 개발과 배포는 각 스킬(`.github/skills/<name>/SKILL.md`)에서 안내합니다.
 
@@ -26,17 +26,30 @@
 2. 앱 ID를 바꿨다면 이전 앱의 배포 주소가 남지 않도록 `deploy.fqdn`을 `""`로 비웁니다. 표시명을 바꿨다면 `index.html`의 `<title>`도 맞춥니다. 템플릿을 내 앱으로 꾸밀 때는 README의 제목·설명과 `package.json`의 `name`도 정리합니다.
 3. `node scripts/app-config.mjs validate`로 앱 ID, 포트, 게이트웨이 URL 형식을 검증합니다.
 
-## 게이트웨이 등록 요청
+## 게이트웨이 앱 등록
 
-최초 등록은 `node scripts/register-app.mjs --member name@example.com`으로 요청서를 만듭니다. 기존 등록을 바꿀 때는 `--update`를 붙입니다. `--member`는 여러 번 지정할 수 있으며, 생략하면 Azure CLI에 로그인한 계정의 UPN을 사용합니다.
+설정된 `gwctl`에서 `gwctl auth login` 후 `app.config.json`의 앱 ID와 표시명을 사용합니다.
 
-`registration/<app>.request.md`를 게이트웨이 관리자에게 전달합니다. 요청서는 전체 레코드를 담으므로 기존 설정 중 유지할 개발 사용자와 접근 범위도 확인하세요. 스크립트는 파일만 만들며, 실제 변경은 `Gateway.Admin` 역할이 있는 관리자가 `/gw/admin`에서 처리합니다.
+```powershell
+$config = Get-Content -Raw app.config.json | ConvertFrom-Json
+gwctl apps create --app-id $config.app --display-name $config.displayName --dry-run
+```
+
+대상 Gateway와 값을 확인한 후 사람이 `--dry-run` 없이 다시 실행해 승인합니다. 이미 있는 개발 앱은 `gwctl apps set`으로 필요한 필드만 변경합니다.
+
+CLI가 없으면 `/gw/dev`를 사용하고, 개발자 권한이 없거나 운영 앱이면 관리자에게 `/gw/admin`에서 변경을 요청하세요.
 
 ## 백엔드 API 추가
 
 1. OpenAPI 문서를 기준으로 요청·응답 타입과 `src/api/<api>.ts` 클라이언트를 추가합니다. [게이트웨이 계약](.github/references/gateway-contract.md#2-앱-계약)에 따라 `apiFetch`에 `api/<api>/...` 상대 경로를 전달합니다.
-2. `app.config.json`의 `apis`에 게이트웨이 카탈로그의 API 이름을 추가하고 `node scripts/register-app.mjs --update`로 변경을 요청합니다. API가 카탈로그에 없으면 관리자에게 카탈로그 등록과 필요한 위임 권한·동의도 요청합니다.
-3. 관리자 반영 후 로컬 페어링을 통해 API 호출을 확인합니다.
+2. `app.config.json`의 `apis`에 유지할 **전체 API 목록**을 지정하고 `/gw/dev`에서 반영하거나 아래처럼 미리 봅니다. 확인 후 `--dry-run` 없이 실행해 승인하세요. 카탈로그에 없는 API는 먼저 관리자에게 등록을 요청합니다.
+
+   ```powershell
+   $config = Get-Content -Raw app.config.json | ConvertFrom-Json
+   $changes = ConvertTo-Json -Compress @{ apis = $config.apis }
+   gwctl apps set --app-id $config.app --json $changes --dry-run
+   ```
+3. 앱의 API 목록을 반영한 뒤 로컬 페어링을 통해 API 호출을 확인합니다.
 
 ## 자주 쓰는 명령
 

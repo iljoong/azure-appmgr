@@ -13,4 +13,8 @@ ACA 앱 매니저는 로그인과 API 연결을 맡고, 각 클라이언트 앱�
 
 **OpenAI(Responses API) 연결:** 스타터 앱에서 게이트웨이의 `openai` API를 openai SDK로 호출하려면 [스타터 앱에서 OpenAI API 사용하기](openai-api-client-guide.md)의 단계별 절차를 따르세요. AI 코딩 도구도 이 문서를 그대로 사용할 수 있습니다.
 
+**로컬 CLI:** [gwctl로 개발 앱 조회·변경하기](gateway-management-cli.md)는 브라우저 로그인, 앱 설정 다운로드, 생성·부분 수정의 미리 보기와 승인 절차를 설명합니다.
+
+**기존 멤버 이관:** [앱 멤버를 Entra Object ID에 연결하기](registry-member-migration.md)는 운영자용 앱별 매핑 검증, 미리 보기, ETag 조건부 적용과 롤백 절차를 설명합니다.
+
 **운영자:** 앱 매니저 자체를 새로 설치한다면 [인프라 사전 확인](../infra/README.md#신규-앱-매니저-배포)과 [최초 플랫폼 구성](app-deployment-guide.md#4-최초-플랫폼-구성)부터 읽으세요. 기존 배포를 운영 중이라면 [정적 앱 업데이트·롤백](app-deployment-guide.md#5-정적-앱-업데이트)과 [앱 매니저 업데이트](app-deployment-guide.md#6-게이트웨이-업데이트)를 참고하세요.

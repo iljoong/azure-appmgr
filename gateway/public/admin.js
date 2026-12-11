@@ -39,6 +39,7 @@ async function call(method, path, body, etag) {
     const error = new Error(`${response.status} ${detail.code ?? ''}${detail.field ? ` (${detail.field})` : ''}`.trim())
     error.status = response.status
     error.code = detail.code
+    error.field = detail.field
     throw error
   }
   return response.status === 204 ? undefined : response.json()
@@ -53,6 +54,11 @@ function message(id, text, error = false) {
 
 function failureText(error) {
   if (error.status === 409 && error.code === 'APP_EXISTS') return '이미 사용 중인 앱 ID입니다.'
+  if (error.code === 'MEMBER_REQUIRED') return '본인 계정을 앱 멤버에 포함하세요.'
+  if (error.code === 'MEMBER_MIGRATION_REQUIRED') return '숨겨진 멤버가 있어 기존 UPN만 삭제하면 권한이 남을 수 있습니다. 운영자가 멤버를 이관한 뒤 다시 삭제하세요.'
+  if (error.code === 'INVALID_APP' && error.field === 'members') return '멤버 UPN을 확인하세요. 새 멤버의 UPN을 확인할 수 없다면 운영자에게 디렉터리 등록을 요청하세요.'
+  if (error.code === 'API_REQUIRES_ADMIN') return '관리자에게 API 카탈로그에서 이 관리 ID API의 개발 앱 연결을 허용해 달라고 요청하세요.'
+  if (error.code === 'INVALID_API' && error.field === 'allowDevAttach') return '개발 앱 연결을 허용하려면 관리 ID API의 허용 작업을 하나 이상 입력하세요.'
   return error.message
 }
 
@@ -226,6 +232,8 @@ function fillForm(group, key, record) {
     field('scopes').value = (record?.scopes ?? []).join('\n')
     field('auth').value = record?.auth ?? 'user'
     field('operations').value = (record?.operations ?? []).join('\n')
+    field('allowDevAttach').checked = record?.allowDevAttach === true
+    field('allowDevAttach').disabled = field('auth').value !== 'managed-identity'
   }
   if (sessionPanel) {
     sessionPanel.open = false
@@ -263,6 +271,7 @@ function formRecord(group, key) {
     scopes: lines(field('scopes').value),
     auth: field('auth').value,
     operations: lines(field('operations').value).length ? lines(field('operations').value) : null,
+    allowDevAttach: field('auth').value === 'managed-identity' && field('allowDevAttach').checked,
   }
   const record = {
     app: key, displayName: field('displayName').value, description: field('description').value,
@@ -351,6 +360,7 @@ $('cancel-edit').addEventListener('click', () => { if (!busy && allowDiscard()) 
 form.addEventListener('input', event => {
   dirty = true
   if (!appIconFields.hidden && (event.target === nameInput || appIconFields.contains(event.target))) showAppIconPreview()
+  if (apiFields && event.target === field('auth')) field('allowDevAttach').disabled = event.target.value !== 'managed-identity'
 })
 window.addEventListener('beforeunload', event => {
   if (dirty) event.preventDefault()

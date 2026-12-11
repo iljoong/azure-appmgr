@@ -159,7 +159,7 @@ describe.skipIf(!shell)('scripts/deploy.ps1', { timeout: 60_000 }, () => {
     ]) expect(deployment).toContain(parameter)
     expect(valueOf(deployment, '--mode')).toBe('Incremental')
     expect(output).toContain(`Deployed: https://${appFqdn}`)
-    expect(output).toContain('Next: node scripts/register-app.mjs --update')
+    expect(output).toContain(`gwctl apps set --app-id ${app} --static-upstream https://${appFqdn} --dry-run`)
   })
 
   test('refuses to overwrite an existing app without fqdn record unless -Force', () => {

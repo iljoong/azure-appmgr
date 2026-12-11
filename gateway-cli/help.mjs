@@ -1,0 +1,168 @@
+export const usage = `gwctl — Gateway 개발 앱 관리 CLI
+
+사용법: gwctl <그룹> <명령> [인수 및 옵션]
+
+명령:
+  gwctl auth login                         브라우저에서 Entra 계정 선택
+  gwctl auth logout                        현재 프로필의 로컬 인증 정보 삭제
+  gwctl apps list                          접근 가능한 개발 앱 조회
+  gwctl apps show <앱 ID>                   개발 앱 등록 정보 조회
+  gwctl apps config <앱 ID>                 앱 프로젝트용 설정 JSON 출력
+  gwctl apps create --app-id <앱 ID> [옵션]  새 개발 앱 등록
+  gwctl apps set --app-id <앱 ID> [옵션]     기존 개발 앱 부분 수정
+
+  -h, --help  전체, 그룹 또는 개별 명령의 도움말을 출력합니다.
+
+설정: ~/.gwctl/config.json에 Gateway HTTPS 주소와 Entra 앱 정보를 지정합니다.
+Gateway의 위임 관리 API가 활성화되어 있어야 하며, 앱 명령 전에는 로그인하세요.
+
+예제:
+  gwctl auth --help
+  gwctl apps --help
+  gwctl apps set --help`
+
+const groupUsage = {
+  auth: `Entra 계정과 gwctl의 로컬 인증 캐시를 관리합니다.
+
+사용법: gwctl auth <login|logout> [--help]
+
+명령:
+  gwctl auth login   브라우저에서 로그인하거나 계정을 바꿉니다.
+  gwctl auth logout  현재 Gateway 프로필의 로컬 계정과 토큰을 지웁니다.
+
+예제:
+  gwctl auth login
+  gwctl auth logout`,
+  apps: `Gateway.Admin은 모든 개발 앱, Gateway.Developer는 자신이 멤버인 개발 앱을 관리합니다.
+운영(live) 앱은 대상이 아닙니다.
+먼저 gwctl auth login을 실행하세요.
+
+사용법: gwctl apps <명령> [인수 및 옵션]
+
+명령:
+  gwctl apps list                         개발 앱 목록을 출력합니다.
+  gwctl apps show <앱 ID>                   개발 앱의 등록 정보를 출력합니다.
+  gwctl apps config <앱 ID>                 프로젝트용 app.config.json을 출력합니다.
+  gwctl apps create --app-id <앱 ID> [옵션]  새 개발 앱을 등록합니다.
+  gwctl apps set --app-id <앱 ID> [옵션]     기존 개발 앱에서 지정한 필드만 수정합니다.
+
+create와 set은 --dry-run으로 먼저 미리 볼 수 있습니다.
+앱 삭제와 승격은 Gateway의 Web 화면에서 진행하세요.
+
+예제:
+  gwctl apps list
+  gwctl apps show todo-x
+  gwctl apps create --help`,
+}
+
+const changeOptions = `옵션:
+  --app-id <앱 ID>          필수. 소문자·숫자로 시작하고 소문자·숫자·하이픈만 사용합니다(2~31자).
+  --display-name <이름>     비어 있지 않은 앱 표시명.
+  --description <설명>      앱 설명. 빈 문자열로 설명을 지울 수 있습니다.
+  --api <API 이름>          등록된 API 이름. 반복 지정할 수 있으며, API 목록 전체를 교체합니다.
+                            개발자는 관리자가 개발 앱 연결을 허용한 관리 ID API만 새로 연결할 수 있습니다.
+  --static-upstream <URL>   정적 앱의 origin. 경로·쿼리·프래그먼트·인증 정보는 넣지 않습니다.
+                            Gateway 환경에서 허용된 호스트와 프로토콜만 사용할 수 있습니다.
+  --json <JSON|@파일>       JSON 객체 또는 UTF-8 파일(예: @changes.json).
+                            displayName, description, icon, iconColor, members, apis, staticUpstream을 지원합니다.
+                            members는 서버가 확인할 수 있는 UPN 목록이며, 보이는 멤버 목록을 교체합니다.
+                            같은 필드를 플래그와 JSON에 함께 지정할 수 없습니다.
+  --dry-run                 변경 미리 보기를 JSON으로 출력합니다. 쓰기 요청을 보내지 않으며
+                            서버의 쓰기 검증도 수행하지 않습니다.
+
+실제 변경: ~/.gwctl/config.json의 allowApply: true와 대화형 터미널이 필요합니다.
+미리 보기를 확인하고 앱 ID를 입력해 승인하면 조회에 사용한 계정으로 반영합니다.`
+
+const commandUsage = {
+  'auth login': `기본 브라우저에서 Entra 계정을 선택하고 Gateway.Management.ReadWrite를 요청합니다.
+
+사용법: gwctl auth login [--help]
+
+~/.gwctl/config.json에 지정된 테넌트에 로그인합니다. 성공하면 계정 OID를 출력하고
+이후 조회·변경에 쓸 인증 정보를 OS의 보호된 캐시에 저장합니다. 실제 권한은 Gateway 역할이 결정합니다.
+계정을 바꾸거나 다시 인증하려면 이 명령을 다시 실행하세요.
+
+예제:
+  gwctl auth login`,
+  'auth logout': `현재 Gateway 프로필의 계정과 토큰을 로컬 인증 캐시에서 제거합니다.
+
+사용법: gwctl auth logout [--help]
+
+다른 프로필이나 브라우저의 Entra 로그인 세션에는 영향을 주지 않으며 권한 동의도 철회하지 않습니다.
+이 프로필에서 앱 명령을 다시 사용하려면 gwctl auth login을 실행하세요.
+
+예제:
+  gwctl auth logout`,
+  'apps list': `접근 가능한 개발 앱을 JSON 배열로 stdout에 출력합니다.
+
+사용법: gwctl apps list [--help]
+
+관리자는 모든 개발 앱, 개발자는 자신이 멤버인 개발 앱을 볼 수 있습니다. 없으면 빈 배열([])을 출력합니다.
+각 항목의 app 값을 show 또는 config의 앱 ID로 사용하세요.
+
+예제:
+  gwctl apps list`,
+  'apps show': `개발 앱 한 개의 등록 정보를 JSON으로 stdout에 출력합니다.
+
+사용법: gwctl apps show <앱 ID> [--help]
+
+인수: <앱 ID>는 apps list에서 확인한 app 값입니다.
+출력에는 표시명, API 연결, 정적 업스트림, 버전(ETag) 등의 등록 정보가 포함됩니다.
+앱이 없거나 접근할 수 없으면 Gateway의 404 오류를 표시합니다. 프로젝트용 파일은 apps config를 사용하세요.
+
+예제:
+  gwctl apps show todo-x`,
+  'apps config': `개발 앱의 프로젝트용 app.config.json을 Gateway에서 가져옵니다.
+
+사용법: gwctl apps config <앱 ID> [--help]
+
+인수: <앱 ID>는 apps list에서 확인한 app 값입니다.
+Gateway 주소, 개발 포트, API 목록, 배포 설정 등이 담긴 JSON을 stdout에 출력합니다.
+명령 자체는 파일에 쓰지 않습니다. 저장하려면 임시 파일에 출력하고 성공할 때만 기존 파일을 교체하세요.
+
+예제:
+  gwctl apps config todo-x
+  gwctl apps config todo-x > app.config.tmp.json`,
+  'apps create': `새 개발 앱을 등록합니다. 생성한 계정은 앱 멤버로 추가됩니다.
+
+사용법: gwctl apps create --app-id <앱 ID> [옵션]
+
+앱 ID만으로 등록할 수 있습니다. 기본값은 표시명 = 앱 ID, 설명 = 빈 문자열,
+API 목록 = [], 정적 업스트림 = null(미배포)입니다.
+같은 ID가 이미 있으면 409이며 기존 앱을 수정하지 않습니다.
+
+${changeOptions}
+
+예제:
+  gwctl apps create --app-id todo-x --display-name "할 일" --dry-run
+  gwctl apps create --app-id todo-x`,
+  'apps set': `기존 개발 앱에서 지정한 필드만 변경합니다. 생략한 필드는 유지됩니다.
+
+사용법: gwctl apps set --app-id <앱 ID> [옵션]
+
+변경할 필드가 하나 이상 필요합니다. 실제로 달라진 값이 없으면 쓰기 요청을 하지 않습니다.
+대상 앱이 없거나 접근할 수 없으면 404이며 새 앱을 만들지 않습니다.
+조회 이후 앱 버전이 바뀌어 412가 나오면 최신 상태를 다시 확인하세요. 자동 재시도하지 않습니다.
+
+${changeOptions}
+
+예제:
+  gwctl apps set --app-id todo-x --description "팀 할 일" --dry-run
+  gwctl apps set --app-id todo-x --json "@changes.json" --dry-run
+
+모든 API 연결과 정적 배포 연결을 해제하는 changes.json 예:
+  {"apis":[],"staticUpstream":null}`,
+}
+
+const isHelp = arg => arg === '--help' || arg === '-h'
+
+export function getHelp(args) {
+  const [group, action, ...rest] = args
+  if (!args.length || (args.length === 1 && isHelp(group))) return usage
+  if (!Object.hasOwn(groupUsage, group)) return
+  if (args.length === 2 && isHelp(action)) return groupUsage[group]
+  const command = `${group} ${action}`
+  if (Object.hasOwn(commandUsage, command) && isHelp(rest.find(arg => arg === '--' || isHelp(arg)))) {
+    return commandUsage[command]
+  }
+}

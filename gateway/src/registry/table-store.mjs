@@ -66,6 +66,16 @@ export function createTableStore({
   }
 
   return {
+    async getApp(name) {
+      let entity
+      try {
+        entity = await apps.getEntity(partitionKey, name)
+      } catch (error) {
+        if (error.statusCode === 404 && error.code !== 'TableNotFound') return undefined
+        throw error
+      }
+      return { ...JSON.parse(entity.data), etag: entity.etag }
+    },
     listApps: () => list(apps),
     listApis: () => list(apis),
     putApp: obj => put(apps, obj.app, obj),

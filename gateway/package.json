@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env index.mjs --dev",
     "start": "node --env-file-if-exists=.env index.mjs",
-    "test": "node --test src/*.test.mjs src/registry/*.test.mjs smoke.test.mjs",
+    "test": "node --test src/*.test.mjs src/registry/*.test.mjs scripts/*.test.mjs smoke.test.mjs",
     "lint": "eslint ."
   },
   "engines": {
@@ -15,7 +15,8 @@
   "dependencies": {
     "@azure/data-tables": "^13.3.2",
     "@azure/identity": "^4.14.1",
-    "@azure/msal-node": "^7.2.4"
+    "@azure/msal-node": "^7.2.4",
+    "jose": "^6.3.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -32,7 +32,7 @@ export function developerPage(user) {
           </section>
           <section class="form-group">
             <h3>개발 멤버</h3>
-            <label class="field"><span>앱 멤버</span><textarea name="members" rows="2"></textarea><small>UPN 또는 Entra 개체 ID를 한 줄에 하나씩 입력하세요. 본인은 항상 포함되어야 합니다.</small></label>
+            <label class="field"><span>앱 멤버</span><textarea name="members" rows="2"></textarea><small>UPN을 한 줄에 하나씩 입력하세요. 본인은 항상 포함되며, 다른 사용자를 추가하려면 운영자가 해당 UPN을 멤버 디렉터리에 등록해야 합니다. UPN 없는 멤버는 표시되지 않으며 저장해도 유지됩니다. 해당 멤버를 변경하려면 운영자에게 요청하세요.</small></label>
           </section>
           <section class="form-group">
             <h3>연결 설정</h3>

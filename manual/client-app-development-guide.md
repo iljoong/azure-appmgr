@@ -14,7 +14,7 @@ ACA 앱 매니저에서 실행할 정적 앱의 계약과 로컬 개발 절차�
 ## 앱 준비와 등록
 
 1. 스타터를 복사하고 `app.config.json`에 앱 ID, 표시 이름, 포트, 게이트웨이 주소를 설정합니다. 앱 ID는 [레지스트리 이름 규칙](registry-app-api-registration-guide.md#61-이름-규칙앱api-공통)을 따릅니다.
-2. 페어링하기 전에 앱을 등록합니다. `Gateway.Developer`는 [`/gw/dev`에서 개발 앱 등록](registry-app-api-registration-guide.md#14-개발-앱과-승격)을 하고, 그 외에는 `node scripts/register-app.mjs --member '<UPN>'`으로 요청서를 만들어 [`/gw/admin`에서 등록](registry-app-api-registration-guide.md#5-앱-등록)할 관리자에게 전달합니다. 로컬 개발만 할 때는 `staticUpstream`을 비워도 됩니다. `/gw/dev`의 **설정 다운로드**로 스타터 설정 파일을 받을 수도 있습니다.
+2. 페어링하기 전에 `gwctl apps create --app-id <app>` 또는 [`/gw/dev`](registry-app-api-registration-guide.md#14-개발-앱과-승격)로 개발 앱을 등록합니다. 개발자 권한이 없으면 관리자에게 요청합니다. 로컬 개발만 할 때는 `staticUpstream`을 비워도 됩니다. `/gw/dev`의 **설정 다운로드**로 스타터 설정 파일을 받을 수도 있습니다.
 3. 백엔드를 연결하는 경우에만 [API 위임 권한·동의](registry-app-api-registration-guide.md#8-새-api의-entra-위임-권한과-동의)와 [카탈로그 등록](registry-app-api-registration-guide.md#4-api-등록)을 준비하고, 앱의 `apis`에 사용할 이름을 추가합니다.
 
 ## 페어링 사전 확인
@@ -24,7 +24,7 @@ ACA 앱 매니저에서 실행할 정적 앱의 계약과 로컬 개발 절차�
 | Node.js 22.18 이상 | `node --version` |
 | 게이트웨이 주소 | `Invoke-RestMethod https://<gateway-fqdn>/healthz`가 `status: ok`, `registry: ok` |
 | 등록된 앱 | `app.config.json`의 앱 ID와 레지스트리 앱 ID가 같고 앱이 활성화되어 있음 |
-| 개발 권한 | 내 UPN 또는 Entra 개체 ID가 `members`에 있거나 `Gateway.Admin` 역할이 있음. `Gateway.Developer` 역할만으로 다른 앱에 페어링할 수 있는 것은 아님 |
+| 개발 권한 | 로그인 계정이 해당 앱의 멤버이거나 `Gateway.Admin` 역할이 있어야 합니다. `Gateway.Developer` 역할만으로 다른 앱에 페어링할 수 있는 것은 아닙니다. Web·CLI의 멤버 입력에는 확인 가능한 UPN을 쓰고 OID는 직접 입력하지 않습니다. |
 | 포트 | `app.config.json`의 `port`가 `5173-5179`와 게이트웨이 `GATEWAY_DEV_PORTS` 허용 범위에 모두 속하고 비어 있음 |
 
 `/gw/dev`에서 앱을 만들면 만든 사람이 `members`에 추가됩니다. 개발 앱은 홈 목록에 나타나지 않으며, 배포 후에는 권한이 있는 사용자만 `/app/<app>/` 주소로 직접 열 수 있습니다. 운영 승격 뒤에도 멤버의 페어링 권한은 유지됩니다.
@@ -130,7 +130,7 @@ ACA 앱 매니저에서 실행할 정적 앱의 계약과 로컬 개발 절차�
 | "허용되지 않은 포트입니다" 화면(400, 오류 코드 `INVALID_PORT`) | 앱 포트가 게이트웨이 `GATEWAY_DEV_PORTS` 밖. 허용 범위 포트를 쓰거나 운영자가 범위를 넓힘 |
 | "연결 요청이 올바르지 않습니다" 화면(400, `INVALID_PAIRING_REQUEST`) | 페어링 URL 매개변수 손상. 앱 주소를 처음부터 다시 엶 |
 | "앱을 찾을 수 없습니다" 화면(404, `NOT_FOUND`) | 레지스트리에 앱이 없거나 `enabled: false`. 관리 화면 확인 |
-| "이 앱의 개발 권한이 없습니다" 화면(403, `DEV_ACCESS_DENIED`) | 앱 `members`에 내 UPN·object id가 없고 `Gateway.Admin`도 없음. 추가 후 다시 시도(역할은 재로그인 필요) |
+| "이 앱의 개발 권한이 없습니다" 화면(403, `DEV_ACCESS_DENIED`) | 로그인 계정이 앱의 멤버인지 확인하세요. 새 멤버의 UPN을 확인할 수 없다면 운영자에게 문의하세요. [기존 UPN을 OID에 연결](registry-member-migration.md)하는 작업은 운영자가 앱별로 검토합니다. 역할 변경 후에는 재로그인하세요. |
 | "잠시 후 다시 시도하세요" 화면(503, `REGISTRY_UNAVAILABLE`) | 게이트웨이가 레지스트리 저장소를 읽지 못함. 잠시 후 앱 주소를 새로고침, 계속되면 운영자가 `/healthz`의 `registry` 확인 |
 | **연결 승인**을 누르면 403 `ORIGIN_NOT_ALLOWED` | 게이트웨이 공개 주소에서 페어링을 다시 시작합니다. 계속되면 운영자에게 공개 출처 설정과 브라우저의 `Origin`·`Sec-Fetch-Site` 확인 요청 |
 | callback에서 "페어링 실패" (400) | code 만료(60초)·재사용, 또는 plugin 대기(10분) 초과·개발 서버 재시작. 앱 주소를 다시 열어 페어링 |

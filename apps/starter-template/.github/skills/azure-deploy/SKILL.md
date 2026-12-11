@@ -23,12 +23,12 @@ description: 앱을 Azure Container Apps에 배포하고 게이트웨이에 연�
    pwsh scripts/deploy.ps1
    ```
    선택 인자: `-Tag <tag>`(이미지 태그), `-Force`. 끝에 `Deployed: https://<fqdn>`이 출력되고 `deploy.fqdn`이 저장됩니다.
-5. staticUpstream 갱신 요청서를 만듭니다: `node scripts/register-app.mjs --update`. "생성된 `registration/<app>.request.md`를 게이트웨이 관리자에게 전달해 주세요(`staticUpstream=https://<fqdn>`)."
-6. 관리자 반영 후 브라우저에서 `<gatewayUrl>/app/<app>/`를 열고, 필요한 경우 로그인한 뒤 기본 Vite + React 화면과 카운터가 동작하는지 확인합니다. 사용자 표시·API 기능을 추가한 앱에서만 해당 응답을 추가 확인합니다.
+5. 출력된 `gwctl apps set --app-id <app> --static-upstream https://<fqdn> --dry-run`으로 변경을 확인합니다. 사용자가 같은 명령에서 `--dry-run`을 빼고 직접 승인하도록 안내합니다. CLI가 없으면 `/gw/dev`에서, 운영 앱이면 관리자가 `/gw/admin`에서 주소를 갱신합니다.
+6. 반영 후 브라우저에서 `<gatewayUrl>/app/<app>/`를 열고, 필요한 경우 로그인한 뒤 기본 Vite + React 화면과 카운터가 동작하는지 확인합니다. 사용자 표시·API 기능을 추가한 앱에서만 해당 응답을 추가 확인합니다.
 
 ## 확인 항목
 
-- `deploy.fqdn`이 채워짐, 요청서의 `staticUpstream`이 `https://<fqdn>`.
+- `deploy.fqdn`이 채워짐, 앱 레코드의 `staticUpstream`이 `https://<fqdn>`.
 - 반영 전 `/app/<app>/`의 503 `APP_NOT_DEPLOYED`는 정상, 반영 후 기본 화면 표시와 카운터 동작.
 
 ## 실패 시

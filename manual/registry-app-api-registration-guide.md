@@ -65,7 +65,7 @@
 ## 5. 앱 등록
 
 1. **앱** → **앱 추가**를 누릅니다.
-2. 편집 패널에 `app.config.json`과 일치하는 앱 ID를 입력하고 **앱 활성화**를 선택합니다. 새 앱은 **지정 멤버만**으로 시작하고, 모든 로그인 사용자에게 공개하려는 경우에만 범위를 넓힙니다. 개발 페어링을 허용할 사용자 UPN 또는 Entra 개체 ID는 **앱 멤버**에 한 줄에 하나씩 입력합니다.
+2. 편집 패널에 `app.config.json`과 일치하는 앱 ID를 입력하고 **앱 활성화**를 선택합니다. 새 앱은 **지정 멤버만**으로 시작하고, 모든 로그인 사용자에게 공개하려는 경우에만 범위를 넓힙니다. **앱 멤버**에는 사용자 UPN을 한 줄에 하나씩 입력합니다. 새 멤버의 UPN은 서버가 신뢰하는 계정 정보로 OID를 확인할 수 있어야 합니다. OID 또는 `{oid, upn}` 객체를 직접 입력하지 마세요.
 
    | 앱 ID | 표시 이름 | 앱 설명 | 연결할 API | 앱 주소 |
    |---|---|---|---|---|
@@ -95,7 +95,7 @@
 | `iconColor` | 색상 키 | `"auto"` | 홈 카드 아이콘 색상. `purple`, `blue`, `green`, `amber`, `rose`, `slate` 또는 `auto` |
 | `enabled` | `true`/`false` | `true` | `false`이면 정적·API 요청 모두 404 `NOT_FOUND`, 홈 목록에서 숨김, 해당 앱 개발 세션 무효 |
 | `access` | `"all"` 또는 `"members"` | `"all"` | `all`: 로그인한 모든 사용자. `members`: `members`의 사용자와 `Gateway.Admin`만(그 외 403 `APP_FORBIDDEN`) |
-| `members` | 문자열 배열 | `[]` | 각 항목은 사용자 UPN(대소문자 무시, 로그인 계정의 username과 비교) 또는 Entra object ID(`oid`). 이 사용자들은 `access: members` 앱에 접근할 수 있고 **개발 페어링**을 할 수 있음 |
+| `members` | HTTP 입력: UPN 문자열 배열 | `[]` | 저장소는 검증한 `{oid, upn}` 쌍, OID 전용 항목, 기존 문자열을 함께 지원합니다. 화면에는 UPN만 표시합니다. 기존 UPN 문자열의 OID 연결은 [별도 운영 절차](registry-member-migration.md)를 따릅니다. |
 | `apis` | 문자열 배열 | `[]` | 이 앱이 호출할 수 있는 API 이름. 목록에 없는 API 경로는 403 `API_NOT_ALLOWED` |
 | `staticUpstream` | URL 문자열 또는 `null` | `null` | 정적 파일 주소. `null`이면 정적 요청은 503 `APP_NOT_DEPLOYED`(로컬 페어링의 API 호출은 동작). 아래 규칙 참고 |
 | `stage` | `"dev"` 또는 `"live"` | `"live"` | `dev`는 개발자가 만든 앱입니다. 홈에 나오지 않고 `access`와 관계없이 멤버와 `Gateway.Admin`만 열 수 있습니다. 관리자가 승격하면 `live`가 됩니다([14장](#14-개발-앱과-승격)) |
@@ -122,6 +122,7 @@
 | `scopes` | 문자열 배열 | 필수 | 비어 있지 않고 공백 없는 scope. 한 API 리소스의 위임 scope. 예: `api://<api-app-id>/.default` 또는 `api://<api-app-id>/Todos.ReadWrite`. `/.default`와 개별 scope를 섞지 않습니다. `auth`가 `managed-identity`이면 관리 ID 토큰의 리소스 scope(예: Foundry `https://ai.azure.com/.default`) |
 | `auth` | `user` 또는 `managed-identity` | `user` | `user`(또는 생략)는 로그인한 사용자의 위임 토큰을 씁니다(기존 동작). `managed-identity`는 게이트웨이 관리 ID 토큰을 씁니다. 사용자 세션·앱 권한·`apis` 검사는 두 모드 모두 동일합니다([8.1](#81-관리-id-인증-api)) |
 | `operations` | 문자열 배열 또는 `null` | `null` | `null`(또는 생략)이면 모든 메서드·경로를 허용합니다(기존 동작). 배열이면 `"<METHOD> <경로>"`(예: `"POST /responses"`)와 정확히 일치하는 요청만 허용하고 나머지는 403 `OPERATION_NOT_ALLOWED`입니다. 메서드는 `GET`·`POST`·`PUT`·`PATCH`·`DELETE`, 경로는 `/app/{app}/api/{api}` 뒤의 경로(쿼리 제외)입니다. 빈 배열은 거부됩니다. 관리 화면에서는 한 줄에 하나씩 입력하고, 비우면 전체 허용입니다 |
+| `allowDevAttach` | 불리언 | `false` | 허용 작업을 명시한 관리 ID API에만 켤 수 있습니다. `true`이면 개발자가 본인이 멤버인 개발 앱에 이 API를 연결할 수 있습니다. |
 
 게이트웨이는 요청 경로에서 `/app/{app}/api/{api}`를 떼고 나머지(`/v1/items` 등)를 `upstream` 뒤에 붙여 `Authorization: Bearer <scopes로 받은 토큰>`과 함께 보냅니다. 브라우저가 보낸 `Authorization`·`api-key`·쿠키는 전달하지 않습니다. 요청 본문은 1 MiB까지이며, `text/event-stream` 응답은 헤더를 즉시 보내고 스트리밍합니다.
 
@@ -162,7 +163,9 @@ az ad app permission admin-consent --id $gatewayClientId
 
 ### 8.1 관리 ID 인증 API
 
-Azure OpenAI(Foundry)처럼 사용자 위임 권한 대신 게이트웨이 신원으로 호출할 API는 `auth: managed-identity`로 등록합니다. 위임 권한·동의는 필요 없고, 대신 게이트웨이 사용자 할당 관리 ID(`AZURE_CLIENT_ID`)에 대상 리소스의 데이터 평면 역할을 부여합니다. 사용자 로그인, 앱 `access`·`members`, 앱 `apis` 검사는 그대로 적용됩니다. 관리 ID API는 게이트웨이 신원의 권한을 공유하므로 **관리자만** 앱 `apis`에 새로 연결할 수 있습니다. 개발자 페이지에서 추가하면 403 `API_REQUIRES_ADMIN`이며, 관리자가 연결해 둔 항목은 개발자가 수정할 때도 유지됩니다. 업스트림에는 사용자 신원이 전달되지 않으므로 `operations`로 허용 작업을 좁힙니다. 앱에서 호출하는 방법은 [스타터 앱에서 OpenAI API 사용하기](openai-api-client-guide.md)를 참고하세요.
+Azure OpenAI(Foundry)처럼 사용자 위임 권한 대신 게이트웨이 신원으로 호출할 API는 `auth: managed-identity`로 등록합니다. 위임 권한·동의는 필요 없고, 대신 게이트웨이 사용자 할당 관리 ID(`AZURE_CLIENT_ID`)에 대상 리소스의 데이터 평면 역할을 부여합니다. 사용자 로그인, 앱 `access`·`members`, 앱 `apis` 검사는 그대로 적용됩니다. 업스트림에는 사용자 신원이 전달되지 않으므로 `operations`로 허용 작업을 좁힙니다.
+
+관리 ID를 개발 앱이 공유해도 되는 경우, 관리자가 `/gw/admin`의 **API 카탈로그** 탭에서 허용 작업을 입력하고 **개발 앱 연결 허용**을 켭니다. 그러면 개발자가 `/gw/dev` 또는 `gwctl`로 본인의 개발 앱에 연결할 수 있습니다. 허용하지 않은 API를 새로 연결하면 403 `API_REQUIRES_ADMIN`입니다. 설정을 꺼도 기존 연결은 유지되며, 사용까지 중단하려면 해당 앱의 `apis`에서 제거합니다. 앱에서 호출하는 방법은 [스타터 앱에서 OpenAI API 사용하기](openai-api-client-guide.md)를 참고하세요.
 
 ```powershell
 $principalId = az identity show -g '<rg>' -n '<gateway-identity>' --query principalId -o tsv
@@ -179,7 +182,8 @@ Foundry 예시 레코드:
   "devUpstream": null,
   "scopes": ["https://ai.azure.com/.default"],
   "auth": "managed-identity",
-  "operations": ["POST /responses"]
+  "operations": ["POST /responses"],
+  "allowDevAttach": true
 }
 ```
 
@@ -195,7 +199,7 @@ Foundry 예시 레코드:
 | 다시 활성화 | **앱 활성화** 선택 후 저장 | 즉시 다시 열림(개발 세션은 다시 페어링) |
 | 앱 삭제 | 앱 행 **편집** → **삭제** → 확인 | 레코드 삭제, 해당 앱 개발 세션 모두 취소. Container App과 이미지는 삭제되지 않으므로 필요하면 `az containerapp delete`로 따로 정리 |
 | API 삭제 | API 행 **편집** → **삭제** → 확인 | 이 API를 `apis`에 둔 앱의 호출은 404 `NOT_FOUND`. 참조하는 앱이 없는지 먼저 확인 |
-| 멤버로 접근 제한 | **볼 수 있는 사용자**에서 **지정 멤버만** 선택, **앱 멤버**에 사용자 UPN 또는 개체 ID 추가 후 저장 | 멤버와 `Gateway.Admin`만 접근, 나머지 403 `APP_FORBIDDEN` |
+| 멤버로 접근 제한 | **볼 수 있는 사용자**에서 **지정 멤버만** 선택, **앱 멤버**에 확인 가능한 사용자 UPN 추가 후 저장 | 멤버와 `Gateway.Admin`만 접근, 나머지 403 `APP_FORBIDDEN` |
 | 멤버 제거 | **앱 멤버**에서 사용자를 빼고 저장 | 별도 관리자 권한이 없다면 개발 세션이 취소되며, 개발 앱 또는 `access: members` 앱에는 접근할 수 없음 |
 
 ## 10. 개발 세션 관리
@@ -285,4 +289,4 @@ Foundry 예시 레코드:
 
 **등록(승격):** 관리자가 `/gw/admin`의 **앱(개발)** 탭에서 앱을 검토하고 **등록**(운영 전환) 버튼을 누르면 **앱 등록** 대화상자에서 `access`(`all`/`members`)만 정하고, 저장하면 `stage: live`로 바뀝니다(`POST /gw/api/apps/{app}/promote`). 대화상자는 `members`와 `enabled`를 바꾸지 않아 기존 멤버가 유지되고 `enabled`는 `true`가 됩니다. API 본문은 `{ access, members?, enabled? }`이고 `access`는 필수입니다. 처리 순서는 알 수 없는 앱 404 `NOT_FOUND` → 이미 `live`면 409 `ALREADY_LIVE` → `If-Match` 없음(또는 `*`)이면 428 `PRECONDITION_REQUIRED` → `access` 누락 400 `INVALID_APP`(field `access`) → 나머지 검증 400 순이므로, `live` 앱은 `If-Match`가 없어도 428이 아니라 409입니다. 승격된 앱은 개발자 페이지에서 사라지고 홈 목록에 나타나며, 이후 수정은 관리자가 합니다. 앱의 `members`는 그대로라 멤버는 로컬 개발 페어링을 계속 할 수 있습니다.
 
-> **주의:** 개발 앱의 JavaScript도 게이트웨이와 같은 출처에서 실행됩니다. 관리자가 개발 앱을 열면 그 코드가 관리자의 쿠키 세션으로 관리 API를 호출할 수 있으므로, 신뢰할 수 없는 개발 앱은 열지 말고 검토 후에만 승격하세요. 또한 개발자는 `members`에 임의의 UPN을 추가할 수 있어(그 사람이 앱을 열면 미검토 코드가 그 사람의 세션으로 실행되고 다른 앱의 `/app/<other>/api/*`를 호출할 수 있음) `staticUpstream`도 upstream 접미사 규칙이 허용하는 어떤 내부 호스트로든 지정할 수 있으므로, `Gateway.Developer`는 신뢰할 수 있는 개발자에게만 부여하세요. `If-Match: *`는 조건으로 인정되지 않아 428입니다. 파일 저장소의 원자적 생성·etag는 단일 프로세스에서만 유효하고, 시드 스크립트(`putApp`)는 `stage`가 없는 시드 레코드를 `stage: live`로 쓰므로 현재 개발 앱인 ID를 시드하면 승격됩니다([gateway/README.md 신뢰 경계](../gateway/README.md#신뢰-경계)).
+> **주의:** 개발 앱의 JavaScript도 게이트웨이와 같은 출처에서 실행됩니다. 관리자가 개발 앱을 열면 그 코드가 관리자의 쿠키 세션으로 관리 API를 호출할 수 있으므로, 신뢰할 수 없는 개발 앱은 열지 말고 검토 후에만 승격하세요. 새 멤버는 확인된 UPN만 추가할 수 있지만, 그 사용자가 앱을 열면 미검토 코드가 그 세션으로 실행됩니다. `staticUpstream`도 upstream 접미사 규칙이 허용하는 내부 호스트로 지정할 수 있으므로, `Gateway.Developer`는 신뢰할 수 있는 개발자에게만 부여하세요. `If-Match: *`는 조건으로 인정되지 않아 428입니다. 파일 저장소의 원자적 생성·etag는 단일 프로세스에서만 유효하고, 시드 스크립트(`putApp`)는 `stage`가 없는 시드 레코드를 `stage: live`로 쓰므로 현재 개발 앱인 ID를 시드하면 승격됩니다([gateway/README.md 신뢰 경계](../gateway/README.md#신뢰-경계)).

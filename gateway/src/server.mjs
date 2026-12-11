@@ -2,11 +2,13 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { handleAdmin } from './admin.mjs'
-import { handleDeveloper } from './developer.mjs'
+import { developerRoute, handleDeveloper } from './developer.mjs'
+import { permitsDelegated } from './management-policy.mjs'
 import { safeReturnTo } from './auth.mjs'
 import { handlePairing } from './pairing.mjs'
 import { parseAppPath, proxyRequest } from './proxy.mjs'
 import { canAccess, canDevelop } from './registry/registry.mjs'
+import { isRegistryName } from './registry/validate.mjs'
 import { clearCookie, cookieName, loginBindingCookie, readCookie, sessionCookie } from './sessions.mjs'
 import { homePage } from './ui.mjs'
 
@@ -62,7 +64,7 @@ export function resolveCaller(req, { sessions, devSessions, cookieName }) {
   return session ? { kind: 'cookie', session } : undefined
 }
 
-export function createGatewayServer({ config, auth, sessions, devSessions, registry, releaseId, now = Date.now, log = message => console.warn(message) }) {
+export function createGatewayServer({ config, auth, sessions, devSessions, registry, releaseId, verifyManagementToken, now = Date.now, log = message => console.warn(message) }) {
   const cookie = cookieName(config.secureCookies)
   // Browsers apply form-action to redirects after a form POST, so the logout
   // form must be allowed to follow /auth/logout's 303 to the Entra sign-out page.
@@ -167,11 +169,27 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
 
   async function handleGw(req, res, pathname, search) {
     if (req.headers[devHeader] !== undefined) return json(res, 403, { code: 'DEV_SESSION_NOT_ALLOWED' })
+    const route = developerRoute(req.method, pathname)
+    if (req.headers.authorization !== undefined) {
+      const unauthorized = () => json(res, 401, { code: 'INVALID_TOKEN' }, { 'WWW-Authenticate': 'Bearer' })
+      if (!config.management?.enabled || readCookie(req.headers.cookie, cookie) !== undefined ||
+          req.headersDistinct.authorization.length !== 1) return unauthorized()
+      const match = /^Bearer +([A-Za-z0-9._~+/-]+=*)$/i.exec(req.headers.authorization)
+      if (!match) return unauthorized()
+      let principal
+      try { principal = await verifyManagementToken(match[1]) } catch { return unauthorized() }
+      const audit = { audit: 'registry', actor: principal.oid, clientId: principal.clientId, action: route?.id ?? 'unlisted' }
+      const setTarget = name => { if (isRegistryName(name)) audit.target = name }
+      setTarget(route?.name)
+      res.once('finish', () => log(JSON.stringify({ ...audit, result: res.statusCode })))
+      if (!permitsDelegated(principal, route?.id)) return json(res, 403, { code: 'MANAGEMENT_FORBIDDEN' })
+      return handleDeveloper(req, res, route, { caller: { kind: 'bearer', principal }, registry, devSessions, config, setTarget })
+    }
     const who = caller(req)
     if (!who) return loginResponse(req, res, pathname + search)
     if (!safeMethods.has(req.method) && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
-    const handler = pathname === '/gw/dev' || pathname === '/gw/dev.js' || pathname.startsWith('/gw/api/dev/') ? handleDeveloper : handleAdmin
-    return handler(req, res, pathname, { caller: who, registry, devSessions, config, formAction, log })
+    const context = { caller: who, registry, devSessions, config, formAction, log }
+    return route ? handleDeveloper(req, res, route, context) : handleAdmin(req, res, pathname, context)
   }
 
   async function handleDev(req, res, pathname, search) {

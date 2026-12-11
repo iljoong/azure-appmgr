@@ -43,7 +43,9 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 | `/gw/dev`, `/gw/api/dev/*` | `Gateway.Developer`(또는 `Gateway.Admin`) 역할 필요. 개발 앱 관리(`/gw/api/dev/apps`, `/gw/api/dev/apps/{app}`), 개발 세션 조회·전체 취소(`/gw/api/dev/apps/{app}/dev-sessions`)와 API 이름 목록(`GET /gw/api/dev/apis`) |
 | `/dev/pair`, `/dev/token` | 개발 페어링 |
 
-미인증 탐색 요청은 로그인으로 302, API 요청은 401 `{ code: 'AUTH_REQUIRED', loginUrl }`을 받습니다. 브라우저의 `Cookie`와 `Authorization`은 업스트림에 전달되지 않고, 업스트림 `Set-Cookie`는 제거됩니다. 상태 변경 요청은 `Origin`이 게이트웨이 출처와 같아야 합니다(`Origin`이 없거나 `null`이면 `Sec-Fetch-Site: same-origin`이어야 함). 프록시 요청 본문은 1MB까지입니다.
+선택적 위임 관리 API를 활성화하면 CLI가 같은 `/gw/api/dev/apps`의 목록·단건·설정 다운로드·생성·`PATCH`를 Bearer로 호출할 수 있습니다. `Gateway.Management.ReadWrite`와 기존 Web 앱 역할이 필요하며, 개발자는 OID 멤버인 개발 앱만, 관리자는 모든 개발 앱을 관리합니다. 삭제·승격·카탈로그·개발 세션 관리에는 Bearer를 허용하지 않습니다. 쿠키와 Bearer 혼용은 거부하며, Bearer 인증 실패는 로그인 리디렉션이나 쿠키 폴백 없이 401입니다. [설정·사용 절차](../manual/gateway-management-cli.md)
+
+쿠키 인증의 미인증 탐색 요청은 로그인으로 302, API 요청은 401 `{ code: 'AUTH_REQUIRED', loginUrl }`을 받습니다. 브라우저의 `Cookie`와 `Authorization`은 업스트림에 전달되지 않고, 업스트림 `Set-Cookie`는 제거됩니다. 쿠키 인증의 상태 변경 요청은 `Origin`이 게이트웨이 출처와 같아야 합니다(`Origin`이 없거나 `null`이면 `Sec-Fetch-Site: same-origin`이어야 함). 프록시 요청 본문은 1MB까지입니다.
 
 ## 설정
 
@@ -51,11 +53,13 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 |---|---|
 | `GATEWAY_PUBLIC_ORIGIN` | 공개 출처. 리디렉션 URI = `<origin>/auth/callback`. HTTPS면 쿠키 `__Host-gw`(Secure) |
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | 게이트웨이 앱 등록. ACA에서는 secret을 Key Vault 참조로 주입 |
+| `MANAGEMENT_API_ENABLED`, `MANAGEMENT_CLI_CLIENT_ID` | 선택 사항. `true`이면 기존 `ENTRA_CLIENT_ID`를 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 별도 공개 CLI 앱에서 허용합니다. 역할과 전환 절차는 [gwctl 매뉴얼](../manual/gateway-management-cli.md)을 참고하세요. |
 | `REGISTRY_STORE` | `table`(Azure Table Storage) 또는 `file`(로컬 실행) |
 | `REGISTRY_TABLE_ENDPOINT` | `table`일 때 필수. 예: `https://<account>.table.core.windows.net` |
 | `AZURE_CLIENT_ID` | Table 접근용 user-assigned managed identity client ID(`DefaultAzureCredential`) |
 | `REGISTRY_FILE` | `file`일 때 필수. 저장소 JSON 경로 |
 | `REGISTRY_CACHE_TTL_SECONDS` | 레지스트리 캐시 TTL, 기본 30 |
+| `REGISTRY_MEMBER_DIRECTORY` | 선택 사항. 현재 테넌트에서 운영자가 확인한 `{oid, upn}` 객체의 JSON 배열. 새 멤버 입력의 UPN 해석에 사용하며 그 자체로 앱 권한을 부여하거나 기존 멤버를 이관하지 않습니다. Bicep 파라미터는 `registryMemberDirectory`입니다. |
 | `GATEWAY_STATIC_UPSTREAM_SUFFIX` | 정적 upstream 허용 접미사. 예: `.internal.<defaultDomain>`. 비우면 loopback HTTP만 허용 |
 | `GATEWAY_DEV_PORTS` | 개발 callback 허용 포트, 기본 `5173-5179` |
 | `HOST`, `PORT` | 기본 `--dev` `127.0.0.1:8080`, 그 외 `0.0.0.0:3000` |
@@ -64,13 +68,15 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 ## 레지스트리와 관리 화면
 
-앱 레코드(`app`, `displayName`, `description`, `icon`, `iconColor`, `enabled`, `access: all|members`, `members`, `apis`, `staticUpstream`)와 `stage`(`dev`\|`live`, 누락 시 `live`), API 카탈로그 레코드(`name`, `upstream`, `devUpstream`, `scopes`, `auth: user|managed-identity`(누락 시 `user`), `operations`(누락·`null`이면 전체 허용, 배열이면 `"POST /responses"` 형식으로 정확히 일치하는 요청만 허용하고 나머지는 403 `OPERATION_NOT_ALLOWED`))는 저장소에 있고, 재배포 없이 바뀝니다. `managed-identity` API는 사용자 위임 토큰 대신 게이트웨이 관리 ID(`DefaultAzureCredential`) 토큰을 쓰며 실패하면 502 `UPSTREAM_AUTH_UNAVAILABLE`입니다. 이런 API를 앱 `apis`에 새로 연결하는 것은 관리자만 가능하며, 개발자 API에서 추가하면 403 `API_REQUIRES_ADMIN`입니다. 이름은 `^[a-z0-9][a-z0-9-]{1,30}$`이며 `auth`, `dev`, `gw`, `api`, `app`, `healthz`는 쓸 수 없습니다. API upstream은 HTTPS(또는 loopback HTTP)만 허용합니다.
+앱 레코드(`app`, `displayName`, `description`, `icon`, `iconColor`, `enabled`, `access: all|members`, `members`, `apis`, `staticUpstream`)와 `stage`(`dev`\|`live`, 누락 시 `live`), API 카탈로그 레코드(`name`, `upstream`, `devUpstream`, `scopes`, `auth`, `operations`, `allowDevAttach`)는 저장소에 있고, 재배포 없이 바뀝니다. 이름은 `^[a-z0-9][a-z0-9-]{1,30}$`이며 `auth`, `dev`, `gw`, `api`, `app`, `healthz`는 쓸 수 없습니다. API upstream은 HTTPS(또는 loopback HTTP)만 허용합니다.
+
+API 인증의 기본값은 `user`입니다. `managed-identity` API는 사용자 위임 토큰 대신 게이트웨이 관리 ID 토큰을 쓰며 실패하면 502 `UPSTREAM_AUTH_UNAVAILABLE`입니다. `operations`가 없거나 `null`이면 모든 작업을 허용하고, 배열이면 `"POST /responses"` 형식으로 정확히 일치하는 요청만 허용합니다. 관리자가 허용 작업을 명시하고 `allowDevAttach: true`로 설정한 관리 ID API는 개발자가 자신의 개발 앱에 Web과 `gwctl`로 연결할 수 있습니다. 그 외 관리 ID API의 신규 연결은 관리자만 할 수 있습니다.
 
 - **앱 설명**: 선택 필드 `description`에 문자열을 지정하면 홈 앱 목록, 관리 화면, 개발 페어링 승인 화면에 표시합니다. 생략하거나 빈 문자열을 지정하면 설명 없이 앱 이름만 표시합니다.
 - **앱 아이콘**: 관리자·개발자 편집 화면에서 홈 카드에 표시할 SVG 모양과 색상을 고르면 왼쪽 아이콘 미리보기에 바로 반영됩니다. **자동**은 앱 ID에 따른 기존 모양과 색상을 유지합니다. 개발 앱의 선택값은 운영으로 승격할 때도 유지됩니다.
 - **관리 화면**: `Gateway.Admin` 앱 역할을 가진 사용자가 `/gw/admin`에서 앱·API를 관리합니다. **편집**을 누르면 해당 행 바로 아래에 폼이 펼쳐집니다. 레코드를 추가·수정·삭제합니다. 관리 화면에는 개발 세션 표시가 없으며, 관리자는 관리 API(`/gw/api/apps/{app}/dev-sessions`)로 조회·취소합니다. 프로필 메뉴는 사용자 이름 옆에 역할 배지(`Gateway.Admin`→Admin, `Gateway.Developer`→Dev, `Gateway.User`→User)를 표시합니다. 변경은 캐시에 즉시 반영되고 감사 로그 한 줄이 남습니다.
 - **개발자 페이지와 개발 앱**: `Gateway.Developer` 역할(관리자도 개발자로 취급)을 가진 사용자는 `/gw/dev`에서 `stage: dev` 앱을 직접 만들고 수정·삭제합니다. 서버가 개발자가 만들거나 수정한 앱을 `stage: dev`, `enabled: true`, `access: members`로 강제하고, 만든 사람을 `members`에 자동 추가합니다(본인을 빼면 400 `MEMBER_REQUIRED`, 관리자는 예외). 개발자는 편집 패널의 **개발 세션**에서 앱의 개발 세션을 보고 전체 취소할 수 있습니다. 개발자는 자기가 멤버인 개발 앱만 보며 다른 사람의 앱이나 `live` 앱은 404 `NOT_FOUND`입니다. 역할이 없으면 403 `DEVELOPER_REQUIRED`입니다. 개발 앱은 홈 목록에 나오지 않고 `access`와 관계없이 멤버와 관리자만 열 수 있습니다. 관리 화면의 **앱(개발)** 탭에서 관리자가 `POST /gw/api/apps/{app}/promote`(본문 `{ access, members?, enabled? }`)로 `live`로 승격하면 개발자 페이지에서는 사라지고 홈에 노출되며, 이미 `live`면 409 `ALREADY_LIVE`입니다. 승격 뒤에도 멤버의 로컬 개발 페어링 권한은 그대로입니다. 감사 action은 `create-dev-app`, `put-dev-app`, `delete-dev-app`, `revoke-dev-sessions`, `promote-app`입니다.
-- **동시성(ETag)**: 목록 응답은 레코드마다 JSON `etag` 필드를, 단건 `GET`·`PUT`·`POST`·승격 응답은 `etag` 필드와 `ETag` 헤더를 줍니다(저장 데이터에는 포함되지 않음), 기존 레코드의 `PUT`·`DELETE`·승격은 `If-Match`가 필요합니다(누락 428 `PRECONDITION_REQUIRED`, 오래된 값 412 `RECORD_MODIFIED`). 생성은 원자적이어서 같은 이름이 있으면 409 `APP_EXISTS`·`API_EXISTS`입니다. 앱 ID와 API 이름은 생성 후 바꿀 수 없습니다(본문 이름 불일치 400 `NAME_MISMATCH`).
+- **동시성(ETag)**: 목록 응답은 레코드마다 JSON `etag` 필드를, 단건 `GET`·`PUT`·`PATCH`·`POST`·승격 응답은 `etag` 필드와 `ETag` 헤더를 줍니다(저장 데이터에는 포함되지 않음). 기존 레코드의 `PUT`·`PATCH`·`DELETE`·승격은 구체적인 `If-Match`가 필요합니다(누락·`*` 428 `PRECONDITION_REQUIRED`, 오래된 값 412 `RECORD_MODIFIED`). 개발 앱의 `PATCH`는 표시 정보·아이콘·확인된 멤버·API 목록·정적 주소 중 지정한 필드만 수정합니다. 생성은 원자적이어서 같은 이름이 있으면 409 `APP_EXISTS`·`API_EXISTS`입니다. 앱 ID와 API 이름은 생성 후 바꿀 수 없습니다(본문 이름 불일치 400 `NAME_MISMATCH`).
 - **초기 데이터**: 저장소 설정 env를 지정하고 `node scripts/seed-registry.mjs <file.json>`을 실행하면 `{ "apps": [], "apis": [] }` 파일을 검증한 뒤 upsert합니다. 출력은 레코드 이름뿐입니다. 예시는 `registry.sample.json`(`dashboard`는 `pgapi`, `todos`는 `todo` 사용)입니다.
 
 ## 신뢰 경계
@@ -79,7 +85,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 개발자는 자기 개발 앱의 `members`와 `staticUpstream`을 직접 정하므로 다음 위험이 있습니다. `Gateway.Developer`는 신뢰할 수 있는 개발자에게만 부여하세요.
 
-- **멤버 추가:** 개발자는 임의의 UPN을 멤버로 추가할 수 있습니다. 그 사람이 개발 앱을 열면 검토되지 않은 코드가 게이트웨이 출처에서 그 사람의 쿠키 세션으로 실행되고, 다른 앱의 `/app/<other>/api/*`를 그 사람의 토큰으로 호출할 수 있습니다.
+- **멤버 추가:** 웹은 UPN을 표시하고 새 멤버의 접근은 서버가 확인한 OID로 판정합니다. [기존 멤버 이관](../manual/registry-member-migration.md) 전에는 UPN 문자열만 있는 멤버에게 기존 웹 접근은 유지되지만 CLI 접근은 열리지 않습니다. 추가된 멤버가 개발 앱을 열면 미검토 코드가 그 사람의 쿠키 세션으로 실행되므로 신뢰할 수 있는 앱에만 초대하세요.
 - **`staticUpstream`:** 개발자는 upstream 접미사 규칙이 허용하는 내부 호스트라면 어디든 `staticUpstream`으로 지정할 수 있습니다.
 - **파일 저장소:** 원자적 생성과 etag(If-Match)는 단일 프로세스에서만 보장됩니다(개발·단일 인스턴스 용도). 운영은 Azure Table 저장소를 사용하세요.
 - **시드 스크립트:** `putApp`은 시드 레코드에 `stage`가 없으면 `stage: live`로 씁니다. 현재 개발 앱인 ID를 시드하면 그 앱이 승격됩니다.

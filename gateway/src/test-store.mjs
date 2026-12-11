@@ -32,6 +32,7 @@ export function createMemoryStore(data = { apps: [], apis: [] }) {
   const apis = kind('apis', 'name', 'API_EXISTS')
   return {
     data,
+    getApp: async name => (await apps.list()).find(app => app.app === name),
     listApps: apps.list,
     listApis: apis.list,
     createApp: apps.create,

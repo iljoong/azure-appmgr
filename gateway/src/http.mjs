@@ -17,7 +17,7 @@ export const ifMatch = req => {
 }
 
 export async function readJson(req) {
-  if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) throw Object.assign(new Error('type'), { status: 415, expose: true, code: 'UNSUPPORTED_MEDIA_TYPE' })
+  if (String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase() !== 'application/json') throw Object.assign(new Error('type'), { status: 415, expose: true, code: 'UNSUPPORTED_MEDIA_TYPE' })
   const chunks = []
   let size = 0
   for await (const chunk of req) {
@@ -39,6 +39,7 @@ export function handleError(res, error) {
   if (error?.expose) return fail(res, error.status, error.code)
   if (error?.code === 'INVALID_APP' || error?.code === 'INVALID_API') return fail(res, 400, error.code, { field: error.field })
   if (error?.code === 'APP_EXISTS' || error?.code === 'API_EXISTS') return fail(res, 409, error.code)
+  if (error?.code === 'MEMBER_MIGRATION_REQUIRED') return fail(res, 409, error.code, { field: 'members' })
   if (error?.code === 'RECORD_MODIFIED') return fail(res, 412, 'RECORD_MODIFIED')
   if (error?.code === 'REGISTRY_UNAVAILABLE') return fail(res, 503, 'REGISTRY_UNAVAILABLE')
   return fail(res, 500, 'INTERNAL')

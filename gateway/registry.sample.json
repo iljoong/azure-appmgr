@@ -40,7 +40,8 @@
       "devUpstream": null,
       "scopes": ["https://ai.azure.com/.default"],
       "auth": "managed-identity",
-      "operations": ["POST /responses"]
+      "operations": ["POST /responses"],
+      "allowDevAttach": true
     }
   ]
 }

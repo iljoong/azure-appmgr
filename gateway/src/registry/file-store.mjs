@@ -71,6 +71,10 @@ export function createFileStore(path) {
   }
 
   return {
+    async getApp(name) {
+      const app = (await read()).apps.find(row => row.app === name)
+      return app && withEtag(app)
+    },
     async listApps() { return (await read()).apps.map(withEtag) },
     async listApis() { return (await read()).apis.map(withEtag) },
     putApp: obj => update('apps', upsert('app', obj)),

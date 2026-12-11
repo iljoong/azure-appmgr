@@ -1,4 +1,5 @@
-import { validateApi, validateApp } from './validate.mjs'
+import { isRegistryName, validateApi, validateApp } from './validate.mjs'
+import { guid, matchesOid, memberLabel, validateDirectory } from './members.mjs'
 
 const adminRole = 'Gateway.Admin'
 const developerRole = 'Gateway.Developer'
@@ -8,7 +9,8 @@ export const isAdmin = user => Boolean(user?.roles?.includes(adminRole))
 export function isMember(app, user) {
   if (!user) return false
   const username = user.username?.toLowerCase()
-  return app.members.some(member => member === user.oid || (username && member.toLowerCase() === username))
+  return matchesOid(app.members, user.oid) || Boolean(username && app.members.some(member =>
+    typeof member === 'string' && !guid.test(member) && member.toLowerCase() === username))
 }
 
 export function canDevelop(app, user) {
@@ -17,7 +19,8 @@ export function canDevelop(app, user) {
 
 export const isDeveloper = user => isAdmin(user) || Boolean(user?.roles?.includes(developerRole))
 
-export const canManageDevApp = (app, user) => app.stage === 'dev' && (isAdmin(user) || (isDeveloper(user) && isMember(app, user)))
+export const canManageDevApp = (app, user, { oidOnly = false } = {}) => app.stage === 'dev'
+  && (isAdmin(user) || (isDeveloper(user) && (oidOnly ? matchesOid(app.members, user.oid) : isMember(app, user))))
 
 export function canAccess(app, user) {
   if (!app.enabled) return false
@@ -26,7 +29,8 @@ export function canAccess(app, user) {
 }
 
 const unavailable = () => Object.assign(new Error('registry unavailable'), { code: 'REGISTRY_UNAVAILABLE' })
-export const serializeApp = app => ({ ...app, staticUpstream: app.staticUpstream?.href ?? null })
+export const serializeStoredApp = app => ({ ...app, staticUpstream: app.staticUpstream?.href ?? null })
+export const serializeApp = app => ({ ...serializeStoredApp(app), members: app.members.map(memberLabel).filter(Boolean) })
 export function toStored(record) {
   const stored = { ...record }
   delete stored.etag
@@ -40,7 +44,7 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
-export function createRegistry({ store, ttlMs = 30_000, loadTimeoutMs = 5_000, now = Date.now, staticUpstreamSuffix, log = () => {} }) {
+export function createRegistry({ store, ttlMs = 30_000, loadTimeoutMs = 5_000, now = Date.now, staticUpstreamSuffix, knownMembers = [], log = () => {} }) {
   let cache
   let loadedAt = -Infinity
   let loading
@@ -48,6 +52,7 @@ export function createRegistry({ store, ttlMs = 30_000, loadTimeoutMs = 5_000, n
   let error
 
   const validateOptions = { staticUpstreamSuffix, now: () => new Date(now()) }
+  const parseApp = raw => validateApp(raw, validateOptions)
 
   function parseAll(raws, validate, key, kind) {
     const map = new Map()
@@ -72,7 +77,7 @@ export function createRegistry({ store, ttlMs = 30_000, loadTimeoutMs = 5_000, n
       // A write during this load means the loaded data may already be stale.
       if (startedGeneration !== generation && cache) return
       cache = {
-        apps: parseAll(apps, raw => validateApp(raw, validateOptions), 'app', 'app'),
+        apps: parseAll(apps, parseApp, 'app', 'app'),
         apis: parseAll(apis, validateApi, 'name', 'api'),
       }
       loadedAt = startedGeneration === generation ? now() : -Infinity
@@ -122,24 +127,45 @@ export function createRegistry({ store, ttlMs = 30_000, loadTimeoutMs = 5_000, n
     if (cache) apply(cache)
   }
 
+  // Authorization reads never share UI refreshes or their stale-on-error fallback.
+  async function authoritativeRead(read) {
+    try { return await withTimeout(read(), loadTimeoutMs) } catch { throw unavailable() }
+  }
+
+  const authoritative = {
+    async getApp(name) {
+      if (!isRegistryName(name)) return undefined
+      const raw = await authoritativeRead(() => store.getApp(name))
+      return raw && parseAll([raw], parseApp, 'app', 'app').get(name)
+    },
+    async listApps() {
+      return [...parseAll(await authoritativeRead(() => store.listApps()), parseApp, 'app', 'app').values()]
+    },
+    async listApis() {
+      return [...parseAll(await authoritativeRead(() => store.listApis()), validateApi, 'name', 'api').values()]
+    },
+  }
+
   return {
+    authoritative,
+    knownMembers: validateDirectory(knownMembers),
     async getApp(name) { return (await ensure()).apps.get(name) },
     async getApi(name) { return (await ensure()).apis.get(name) },
     async listApps() { return [...(await ensure()).apps.values()] },
     async listApis() { return [...(await ensure()).apis.values()] },
     async putApp(input, actor) {
       const record = validateApp({ ...input, updatedAt: undefined, updatedBy: actor }, validateOptions)
-      await mutate(async () => { record.etag = await store.putApp(toStored(serializeApp(record))) }, c => c.apps.set(record.app, record))
+      await mutate(async () => { record.etag = await store.putApp(toStored(serializeStoredApp(record))) }, c => c.apps.set(record.app, record))
       return record
     },
     async createApp(input, actor) {
       const record = validateApp({ ...input, updatedAt: undefined, updatedBy: actor }, validateOptions)
-      await mutate(async () => { record.etag = await store.createApp(toStored(serializeApp(record))) }, c => c.apps.set(record.app, record))
+      await mutate(async () => { record.etag = await store.createApp(toStored(serializeStoredApp(record))) }, c => c.apps.set(record.app, record))
       return record
     },
     async updateApp(input, actor, etag) {
       const record = validateApp({ ...input, updatedAt: undefined, updatedBy: actor }, validateOptions)
-      await mutate(async () => { record.etag = await store.updateApp(toStored(serializeApp(record)), etag) }, c => c.apps.set(record.app, record))
+      await mutate(async () => { record.etag = await store.updateApp(toStored(serializeStoredApp(record)), etag) }, c => c.apps.set(record.app, record))
       return record
     },
     deleteApp: (name, etag) => mutate(() => store.deleteApp(name, etag), c => c.apps.delete(name)),

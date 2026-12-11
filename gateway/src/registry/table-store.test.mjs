@@ -63,6 +63,18 @@ test('delete rethrows other errors', async () => {
 
 const rejecting = statusCode => Object.assign(new Error('x'), { statusCode })
 
+test('app point read distinguishes absent entities from a missing table or unavailable storage', async () => {
+  let code = 'ResourceNotFound'
+  let statusCode = 404
+  const store = createTableStore({ createClient: () => ({ getEntity: async () => { throw Object.assign(new Error(code), { code, statusCode }) } }) })
+  assert.equal(await store.getApp('alpha'), undefined)
+  code = 'TableNotFound'
+  await assert.rejects(store.getApp('alpha'), { code })
+  statusCode = 503
+  code = 'ServerBusy'
+  await assert.rejects(store.getApp('alpha'), { code })
+})
+
 test('table createApp conflict', async () => {
   const createClient = () => ({
     createEntity: async entity => {

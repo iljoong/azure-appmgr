@@ -28,6 +28,21 @@ test('localhost origin disables secure cookies', () => {
   assert.equal(loadConfig({ ...base, GATEWAY_PUBLIC_ORIGIN: 'http://localhost:8080' }).secureCookies, false)
 })
 
+test('delegated auth is opt-in and uses the existing Web registration as its audience', () => {
+  assert.equal(loadConfig(base).management.enabled, false)
+  const env = {
+    ...base, MANAGEMENT_API_ENABLED: 'true', ENTRA_TENANT_ID: '11111111-1111-1111-1111-111111111111',
+    ENTRA_CLIENT_ID: '22222222-2222-2222-2222-222222222222', MANAGEMENT_CLI_CLIENT_ID: '33333333-3333-3333-3333-333333333333',
+  }
+  assert.deepEqual(loadConfig(env).management, { enabled: true, tenantId: env.ENTRA_TENANT_ID,
+    apiClientId: env.ENTRA_CLIENT_ID, cliClientId: env.MANAGEMENT_CLI_CLIENT_ID })
+  for (const key of ['ENTRA_TENANT_ID', 'ENTRA_CLIENT_ID', 'MANAGEMENT_CLI_CLIENT_ID']) {
+    assert.throws(() => loadConfig({ ...env, [key]: 'common' }), new RegExp(key))
+  }
+  assert.throws(() => loadConfig({ ...env, MANAGEMENT_CLI_CLIENT_ID: env.ENTRA_CLIENT_ID }))
+  assert.throws(() => loadConfig({ ...env, MANAGEMENT_API_CLIENT_ID: '55555555-5555-5555-5555-555555555555' }), /MANAGEMENT_API_CLIENT_ID/)
+})
+
 test('table store requires https endpoint', () => {
   const table = { ...base, REGISTRY_STORE: 'table', REGISTRY_FILE: undefined }
   assert.throws(() => loadConfig(table))

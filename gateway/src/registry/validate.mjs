@@ -1,6 +1,8 @@
 import { appIconColors, appIcons } from '../app-icons.mjs'
+import { validateMembers } from './members.mjs'
 
 const namePattern = /^[a-z0-9][a-z0-9-]{1,30}$/
+export const isRegistryName = value => typeof value === 'string' && namePattern.test(value)
 const reservedNames = new Set(['auth', 'dev', 'gw', 'api', 'app', 'healthz'])
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]'])
 
@@ -22,7 +24,7 @@ function parseUrl(value, failWith) {
 }
 
 function validateName(value, field, code, reserved) {
-  if (typeof value !== 'string' || !namePattern.test(value)) throw fail(code, field, 'invalid name')
+  if (!isRegistryName(value)) throw fail(code, field, 'invalid name')
   if (reserved && reservedNames.has(value)) throw fail(code, field, 'reserved name')
   return value
 }
@@ -64,7 +66,7 @@ export function validateApp(input, { staticUpstreamSuffix, now = () => new Date(
   if (access !== 'all' && access !== 'members') throw fail('INVALID_APP', 'access', 'must be all or members')
   const stage = input.stage ?? 'live'
   if (stage !== 'dev' && stage !== 'live') throw fail('INVALID_APP', 'stage', 'must be dev or live')
-  const members = stringArray(input.members, 'members')
+  const members = validateMembers(input.members)
   const apis = stringArray(input.apis, 'apis')
   const staticUpstream = validateStaticUpstream(input.staticUpstream, staticUpstreamSuffix)
   const updatedAt = input.updatedAt ?? now().toISOString()
@@ -92,7 +94,13 @@ export function validateApi(input) {
     || input.scopes.some(scope => typeof scope !== 'string' || scope === '' || /\s/.test(scope))) {
     throw fail('INVALID_API', 'scopes', 'must be a non-empty array of strings without whitespace')
   }
-  return { name, upstream, devUpstream, scopes: [...input.scopes], auth: validateApiAuth(input.auth), operations: validateOperations(input.operations) }
+  const auth = validateApiAuth(input.auth)
+  const operations = validateOperations(input.operations)
+  const { allowDevAttach = false } = input
+  if (typeof allowDevAttach !== 'boolean' || (allowDevAttach && (auth !== 'managed-identity' || !operations))) {
+    throw fail('INVALID_API', 'allowDevAttach', 'requires a boolean and, when enabled, managed identity with explicit operations')
+  }
+  return { name, upstream, devUpstream, scopes: [...input.scopes], auth, operations, ...(allowDevAttach && { allowDevAttach }) }
 }
 
 const apiAuthModes = new Set(['user', 'managed-identity'])

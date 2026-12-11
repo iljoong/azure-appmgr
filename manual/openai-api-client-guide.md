@@ -27,13 +27,13 @@ Foundry: https://<resource>.services.ai.azure.com/openai/v1/responses
 
 ## 2. 사전 조건 (관리자 영역)
 
-아래 항목은 게이트웨이 관리자가 준비합니다. 앱 개발자와 AI 도구는 상태만 확인하고, 빠진 항목은 관리자에게 요청합니다.
+API 카탈로그, 게이트웨이 관리 ID 역할, 모델 배포는 관리자가 준비합니다. 관리자가 개발 앱 연결을 허용하면 개발자는 자신의 개발 앱에 API를 직접 연결할 수 있습니다.
 
 | 항목 | 기대 상태 | 빠졌을 때 앱이 받는 응답 |
 | --- | --- | --- |
 | API 카탈로그 `openai` | `upstream` = `https://<resource>.services.ai.azure.com/openai/v1`, `scopes` = `https://ai.azure.com/.default`, `auth` = `managed-identity`, `operations` = `POST /responses` | 403 `API_NOT_ALLOWED` 또는 404 |
 | 게이트웨이 관리 ID 역할 | Foundry 리소스에 `Foundry User`(또는 동등한 데이터 평면 역할) | 403(게이트웨이 코드 없음) |
-| 앱 레코드 `apis` | `openai` 포함. 관리 ID API라서 **관리자만** 연결할 수 있으며, 개발자 페이지(`/gw/dev`)에서 추가하면 403 `API_REQUIRES_ADMIN` | 403 `API_NOT_ALLOWED` |
+| 앱 레코드 `apis` | `openai` 포함. 카탈로그에서 **개발 앱 연결 허용**을 켜면 개발자가 `/gw/dev` 또는 `gwctl`로 자기 개발 앱에 연결 가능 | 403 `API_NOT_ALLOWED` |
 | 모델 배포 이름 | Foundry 리소스의 배포 이름(예: `gpt-6.1-sol`) | 404(게이트웨이 코드 없음) |
 
 카탈로그 `auth`를 `user`(로그인 사용자 위임)로 바꾸면, 게이트웨이 앱 등록에 Azure Machine Learning Services(`https://ai.azure.com`)의 위임 권한 `user_impersonation`과 관리자 동의가 필요합니다. 없으면 403 `CONSENT_REQUIRED`입니다. 이때는 각 사용자에게도 Foundry 역할이 필요합니다. 앱 코드는 두 모드에서 같습니다.
@@ -266,15 +266,15 @@ vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit 
 
 **완료 조건:** 위 테스트가 통과합니다.
 
-### 단계 9. 검증과 등록 요청
+### 단계 9. 검증과 API 연결
 
 ```powershell
 npm run verify                          # typecheck + lint + check + test + build
-node scripts/register-app.mjs --update  # apis 변경 요청서 생성 → 관리자에게 전달
-npm run dev                             # 관리자 반영 후 페어링해 실제 응답 확인
+# 카탈로그에서 개발 앱 연결을 허용하면 /gw/dev에서 기존 API 목록에 openai를 추가합니다.
+npm run dev                             # 앱에 연결한 뒤 페어링해 실제 응답 확인
 ```
 
-**완료 조건:** `npm run verify`가 통과합니다. 관리자가 반영한 뒤에는 로컬 페어링 화면에서 실제 모델 응답이 스트리밍으로 표시됩니다. 반영 전에 받는 403 `API_NOT_ALLOWED`는 등록 대기 상태라는 뜻이며 코드 결함이 아닙니다.
+**완료 조건:** `npm run verify`가 통과합니다. 앱에 `openai`를 연결한 뒤에는 로컬 페어링에서 실제 모델 응답이 스트리밍으로 표시됩니다. 연결 전에는 403 `API_NOT_ALLOWED`가 발생합니다.
 
 ## 4. 규칙
 
@@ -300,8 +300,8 @@ npm run dev                             # 관리자 반영 후 페어링해 실�
 
 | 증상 | 원인 | 조치 |
 | --- | --- | --- |
-| 403 `API_NOT_ALLOWED` | 앱 레코드 `apis`에 `openai`가 없음 | `register-app.mjs --update` 요청서를 관리자에게 전달 |
-| 403 `API_REQUIRES_ADMIN` (개발자 페이지 저장 시) | 관리 ID API는 관리자만 연결 가능 | 관리자에게 연결 요청 |
+| 403 `API_NOT_ALLOWED` | 앱 레코드 `apis`에 `openai`가 없음 | 자기 개발 앱의 API 목록에 `openai` 추가 |
+| 403 `API_REQUIRES_ADMIN` (앱 설정 저장 시) | 카탈로그에서 관리 ID API의 개발 앱 연결을 허용하지 않음 | 관리자에게 `openai`의 **개발 앱 연결 허용** 요청 |
 | 403 `OPERATION_NOT_ALLOWED` | `operations`에 없는 작업 호출(예: `GET /responses/{id}`, `previous_response_id`, Files) | `POST /responses`만 쓰거나 관리자에게 `operations` 추가 요청 |
 | 403 `CONSENT_REQUIRED` | 카탈로그 `auth`가 `user`인데 `user_impersonation` 동의가 없음 | [2장](#2-사전-조건-관리자-영역) 참고, 관리자에게 동의 요청 |
 | 502 `UPSTREAM_AUTH_UNAVAILABLE` | 게이트웨이가 관리 ID 토큰을 받지 못함 | 운영자가 게이트웨이 `AZURE_CLIENT_ID`와 관리 ID 연결을 확인 |

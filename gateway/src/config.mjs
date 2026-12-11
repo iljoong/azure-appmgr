@@ -1,3 +1,6 @@
+import { guid, validateDirectory } from './registry/members.mjs'
+
+export { guid }
 const loopback = ['localhost', '127.0.0.1', '[::1]']
 
 function fail(message) {
@@ -81,6 +84,25 @@ function parseAppDeploy(env, deploymentEnv) {
   }
 }
 
+function parseManagement(env) {
+  const flag = env.MANAGEMENT_API_ENABLED?.trim() || 'false'
+  if (flag === 'false') return { enabled: false }
+  if (flag !== 'true') fail('MANAGEMENT_API_ENABLED must be true or false.')
+  const id = key => {
+    const value = required(env, key)
+    if (!guid.test(value)) fail(`${key} must be a GUID.`)
+    return value.toLowerCase()
+  }
+  const tenantId = id('ENTRA_TENANT_ID')
+  const apiClientId = id('ENTRA_CLIENT_ID')
+  const cliClientId = id('MANAGEMENT_CLI_CLIENT_ID')
+  if (apiClientId === cliClientId) fail('ENTRA_CLIENT_ID and MANAGEMENT_CLI_CLIENT_ID must be distinct.')
+  if (env.MANAGEMENT_API_CLIENT_ID?.trim() && env.MANAGEMENT_API_CLIENT_ID.trim().toLowerCase() !== apiClientId) {
+    fail('Remove the legacy MANAGEMENT_API_CLIENT_ID when switching management authentication to ENTRA_CLIENT_ID.')
+  }
+  return { enabled: true, tenantId, apiClientId, cliClientId }
+}
+
 export function loadConfig(env, deploymentEnv = {}) {
   const publicOrigin = httpUrl(required(env, 'GATEWAY_PUBLIC_ORIGIN'), 'GATEWAY_PUBLIC_ORIGIN')
   const tenantId = required(env, 'ENTRA_TENANT_ID')
@@ -88,6 +110,10 @@ export function loadConfig(env, deploymentEnv = {}) {
   const clientId = required(env, 'ENTRA_CLIENT_ID')
   const clientSecret = required(env, 'ENTRA_CLIENT_SECRET')
   const registry = parseRegistry(env)
+  if (env.REGISTRY_MEMBER_DIRECTORY?.trim()) {
+    try { registry.knownMembers = validateDirectory(JSON.parse(env.REGISTRY_MEMBER_DIRECTORY)) }
+    catch { fail('REGISTRY_MEMBER_DIRECTORY must be a JSON array of unique verified {oid, upn} pairs.') }
+  }
   const staticUpstreamSuffix = parseSuffix(env.GATEWAY_STATIC_UPSTREAM_SUFFIX)
   const devPorts = parseDevPorts(env.GATEWAY_DEV_PORTS)
   return {
@@ -100,6 +126,7 @@ export function loadConfig(env, deploymentEnv = {}) {
     authority: `https://login.microsoftonline.com/${tenantId}`,
     loginScopes: ['openid', 'profile', 'offline_access'],
     registry,
+    management: parseManagement(env),
     ...(staticUpstreamSuffix && { staticUpstreamSuffix }),
     devPorts,
     appDeploy: parseAppDeploy(env, deploymentEnv),
