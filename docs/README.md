@@ -26,7 +26,7 @@
 | [2026-12-07 · 앱 레지스트리·로컬 개발 페어링 설계](superpowers/specs/2026-12-07-gateway-app-registry-design.md) | 구현됨 | 파일·Azure Table Storage 레지스트리, 정적 앱·API 라우팅 분리, 로컬 페어링. |
 | [2026-12-08 · 개발자 페이지·개발 앱 등록 설계](superpowers/specs/2026-12-08-gateway-developer-apps-design.md) | 구현됨 | `dev`/`live`, 역할·멤버 권한, ETag, 관리자 승격. 이후 개발 세션 관리와 설정 다운로드가 추가되었습니다. |
 | [2026-12-08 · 독립 앱 스타터 설계](superpowers/specs/2026-12-08-app-template-harness-design.md) | 구현됨 | 독립 실행·배포, 앱 설정과 게이트웨이 계약, 등록 요청. 후속 `app.config.json` 다운로드의 현행 계약도 기록합니다. |
-| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 설계](superpowers/specs/2026-12-10-starter-openai-design.md) | 구현됨 | API `auth: managed-identity`·`operations` 허용 목록, `api-key` 제거·SSE 헤더 즉시 전송, OpenAI SDK Responses 스트리밍 챗봇 샘플. 실제 Azure 토큰·ACA 검증은 남아 있습니다. |
+| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 설계](superpowers/specs/2026-12-10-starter-openai-design.md) | 구현됨 | API `auth: managed-identity`·`operations` 허용 목록, `api-key` 제거·SSE 헤더 즉시 전송, OpenAI SDK Responses 스트리밍 챗봇 샘플. ACA 배포 후 Azure 환경에서 검증을 완료했습니다. |
 
 ## 리서치
 
@@ -34,6 +34,7 @@
 | --- | --- | --- |
 | [공통 셸과 로컬 클라이언트 연동](research/gateway-common-shell-local-client.md) | 미채택 | iframe·`postMessage` 브리지와 HTML 셸 주입 대신 개발 페어링·Vite 프록시를 선택했습니다. |
 | [단일 Gateway BFF와 독립 앱 개발·배포](research/single-gateway-bff-local-dev-design.md) | 부분 구현 | 독립 앱 호스팅·페어링·개발 앱 관리는 구현되었습니다. 네 단계 수명주기, 별도 승인 워크플로, Redis 세션은 미구현입니다. |
-| [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 부분 구현 | 관리 ID 인증 카탈로그 항목(`auth`·`operations`)과 SDK 샘플(`apps/starter-openai`)이 구현되었습니다. 실제 Azure 인증·ACA 환경 검증은 남아 있습니다. |
+| [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 구현됨 | 관리 ID 인증 카탈로그 항목(`auth`·`operations`)과 SDK 샘플(`apps/starter-openai`)을 ACA에 배포하고 Azure 환경에서 Responses API·SDK·SSE 호환성 검증을 완료했습니다. |
+| [Gateway 로그인: client secret을 관리 ID 페더레이션으로 대체](research/gateway-managed-identity-federation.md) | 미구현 | 사용자 위임 흐름을 유지하면서 MSAL의 클라이언트 인증만 교체하는 방안입니다. 현재 코드와 배포 템플릿은 secret이 필수입니다. |
 
 **배포 자동화:** [CI](../.github/workflows/ci.yml)는 앱 매니저와 스타터를 검사하고, [배포 워크플로](../.github/workflows/deploy.yml)는 Azure OIDC로 기존 앱 매니저를 업데이트합니다. 최초 설치와 개별 클라이언트 앱 배포는 [배포 가이드](../manual/app-deployment-guide.md)를 따릅니다.
