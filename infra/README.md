@@ -94,3 +94,13 @@ az containerapp show --resource-group $rg --name $targetApp `
 ## GitHub Actions 상태
 
 [CI](../.github/workflows/ci.yml)는 `gateway/`와 독립 스타터를 확인합니다. [배포 워크플로](../.github/workflows/deploy.yml)는 기본 브랜치의 `production` Environment에서 Azure OIDC를 검증하고, 요청할 때만 기존 앱 매니저의 새 리비전으로 전환합니다. [GitHub Actions 설정과 실행](../manual/app-deployment-guide.md#8-github-actions로-릴리스)을 참고하세요.
+
+## GitHub Release
+
+[GitHub Release 워크플로](../.github/workflows/github-release.yml)는 `vX.Y.Z` 태그를 push하면 스타터 ZIP(`starter-template.zip`)과 checksum(`starter-template.zip.sha256`)을 Release로 게시합니다. 개발자 페이지의 링크와 `gwctl apps create`가 이 latest Release를 사용합니다.
+
+- **사전 설정:** 저장소 소유자가 GitHub 저장소의 **Settings → Environments**에서 `release` environment를 만들고 **Required reviewers**를 지정합니다. 게시 job은 승인 후에만 실행됩니다.
+- **릴리즈:** 기본 브랜치의 검증된 커밋에 `vMAJOR.MINOR.PATCH` 태그(예: `v0.1.0`)를 만들어 push합니다. 워크플로가 태그 형식과 기본 브랜치 도달 여부, CI 검증, 격리 상태의 ZIP 검증을 거친 뒤 `release` 승인을 기다립니다. 승인하면 draft를 만들어 두 asset을 올리고 게시합니다. 같은 태그의 asset은 교체하지 않으며, 문제가 있으면 새 패치 버전을 발행합니다.
+- **asset 규칙:** 이 저장소의 **모든 stable 릴리즈에 두 asset을 포함**해야 합니다. 개발자 페이지의 latest 링크가 유지됩니다.
+- **게시 실패:** 게시가 중간에 실패해 draft가 남으면 자동 복구하지 않습니다. Releases에서 해당 draft를 삭제한 뒤 실패한 workflow run을 다시 실행하세요. draft가 남아 있으면 같은 태그의 재실행은 실패합니다.
+- **순서:** 첫 릴리즈를 먼저 게시한 뒤 스타터 링크가 포함된 Gateway를 배포합니다. 그래야 개발자 페이지 링크가 404를 가리키는 기간이 없습니다. Gateway 배포·트래픽 전환 기록은 Git에 포함하지 않는 로컬 `infra/deployments.md`에 남깁니다.

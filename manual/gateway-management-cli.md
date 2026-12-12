@@ -124,6 +124,24 @@ gwctl apps add todo-x --no-confirm
 gwctl apps set todo-x --description "팀 할 일" --no-confirm
 ```
 
+### 스타터로 새 앱 프로젝트 만들기
+
+`apps create <앱 ID>`는 GitHub 최신 릴리즈의 스타터 ZIP을 인증 없이 받아 checksum과 내용을 검증하고, 개발 앱을 등록한 뒤 현재 디렉터리 아래 `<앱 ID>` 폴더에 프로젝트를 만듭니다. 옵션과 검증, `allowApply: true`, 승인 절차는 `add`와 같습니다. 승인 전에 템플릿 버전과 생성 경로를 보여 줍니다. 생성 경로는 바꿀 수 없고 `npm ci`는 자동으로 실행하지 않습니다.
+
+```powershell
+gwctl apps create todo-x --display-name "할 일" --dry-run
+gwctl apps create todo-x --display-name "할 일"
+cd todo-x
+npm ci
+npm run dev
+```
+
+`--dry-run`은 생성 경로와 등록 미리 보기만 출력하며 템플릿 다운로드, 파일 쓰기, 등록을 하지 않습니다.
+
+- **이미 있는 앱·폴더:** 같은 ID의 앱이나 `<앱 ID>` 폴더(파일·링크 포함)가 있으면 아무것도 만들지 않고 중단합니다. 앱만 있으면 `gwctl apps config <앱 ID>`로 설정을 받으세요.
+- **등록 후 설정 조회 실패:** 앱은 Gateway에 남습니다. 템플릿 기본값으로 프로젝트를 만들고 종료 코드 1로 끝납니다. `gwctl apps config <앱 ID>`로 설정을 다시 받아 `app.config.json`에 반영하세요.
+- **등록 후 프로젝트 생성 실패:** 앱은 Gateway에 남고 종료 코드는 1입니다. Web에서 앱을 삭제한 뒤 다시 실행하거나, 다른 위치에서 스타터 ZIP과 `gwctl apps config <앱 ID>`로 직접 구성하세요. CLI에는 앱 삭제가 없습니다.
+
 별도 `diff`/`apply` 명령은 없습니다. 변경이 없으면 쓰지 않습니다. `add`는 중복(`409`)이면 수정하지 않고, `set`은 앱이 없거나 보이지 않을 때(`404`) 생성하지 않습니다. 조회 후 버전 충돌(`412`)이면 최신 상태를 다시 확인하세요. 자동 재시도하지 않습니다.
 
 **AI와 같은 OS 계정에서 실행한다면** TTY나 `allowApply`가 독립적인 승인 경계는 아닙니다. 독립 승인이 필요하면 관리 역할의 `gwctl` 인증 캐시를 AI 실행 환경과 공유하지 말고 브라우저 관리 화면에서 적용하세요. CLI 접근을 철회하려면 `MANAGEMENT_API_ENABLED=false`인 리비전으로 전환하고, Bearer 인증이 켜진 이전 리비전과 라벨 URL도 비활성화하거나 접근을 차단하세요. 이 설정은 쿠키 기반 관리 화면이나 페어링 권한을 바꾸지 않습니다.

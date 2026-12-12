@@ -1,5 +1,7 @@
 # 스타터 ZIP 릴리즈 배포와 `gwctl apps create` Implementation Plan
 
+**상태:** 구현됨 · 첫 릴리즈 미게시
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 태그 릴리즈에서 공개 스타터 ZIP을 자동 발행한다. 개발자 페이지에 다운로드 링크를 추가하고, `gwctl apps create <앱 ID>` 한 번으로 템플릿 다운로드·Gateway 등록·설정 반영까지 끝낸다.

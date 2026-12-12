@@ -62,10 +62,10 @@ npm run verify     # typecheck + lint + check + test + build
 
 ## 템플릿 zip 만들기
 
-`node_modules`, `dist`, `.env`, `registration/`이 들어가지 않도록 Git 추적 파일만 압축합니다.
+공개 스타터 ZIP은 [GitHub Release의 최신 `starter-template.zip`](https://github.com/iljoong/azure-appmgr/releases/latest/download/starter-template.zip)에서 받거나 `gwctl apps create <앱 ID>`로 받습니다. 로컬에서 직접 만들 때는 `node_modules`, `dist`, `.env`, `registration/`이 들어가지 않도록 저장소 루트에서 Git 추적 파일만 압축합니다.
 
 ```powershell
-git archive --format zip -o app-template.zip HEAD
+git archive --format=zip --output=starter-template.zip HEAD:apps/starter-template
 ```
 
 ## 주의
