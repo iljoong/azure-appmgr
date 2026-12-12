@@ -1,11 +1,16 @@
 import { appIconFields, icon, uiPage } from './ui.mjs'
 
+export const STARTER_TEMPLATE_URL = 'https://github.com/iljoong/azure-appmgr/releases/latest/download/starter-template.zip'
+
 export function developerPage(user) {
   return uiPage({ title: '개발 중인 앱', user, page: 'developer', body: `
 <main class="shell admin-page">
 <div class="admin-heading">
-  <div><h1>개발 중인 앱</h1><p>개발 중인 앱을 추가하고 관리합니다. 관리자가 등록하면 운영 앱으로 전환됩니다.</p></div>
-  <button class="button primary" type="button" id="add-record" aria-controls="editor-panel" aria-expanded="false" disabled>앱 추가</button>
+  <div><h1>개발 중인 앱</h1><p>개발 중인 앱을 추가하고 관리합니다. 관리자가 등록하면 운영 앱으로 전환됩니다. 새 앱은 스타터 ZIP을 받은 뒤 앱의 설정 다운로드로 받은 app.config.json을 넣어 시작합니다.</p></div>
+  <div class="heading-actions">
+    <a class="button" href="${STARTER_TEMPLATE_URL}" rel="noopener noreferrer">스타터 ZIP 다운로드</a>
+    <button class="button primary" type="button" id="add-record" aria-controls="editor-panel" aria-expanded="false" disabled>앱 추가</button>
+  </div>
 </div>
 <p id="message" role="status" class="notice" hidden></p>
 <div class="registry-list">
