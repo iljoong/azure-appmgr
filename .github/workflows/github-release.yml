@@ -1,0 +1,96 @@
+name: GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag format and that it is on the default branch
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME must match vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/${{ github.event.repository.default_branch }}"; then
+            echo "::error::Tag $GITHUB_REF_NAME is not reachable from the default branch."
+            exit 1
+          fi
+
+  verify:
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+
+  package:
+    needs: verify
+    if: needs.verify.outputs.verified == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Create the starter template ZIP and checksum
+        run: |
+          git archive --format=zip --output=starter-template.zip HEAD:apps/starter-template
+          sha256sum starter-template.zip > starter-template.zip.sha256
+      - name: Unpack the ZIP outside the repository and check its contents
+        run: |
+          unzip -q starter-template.zip -d "$RUNNER_TEMP/pkg"
+          node infra/starter-package.mjs "$RUNNER_TEMP/pkg"
+      - name: Verify the unpacked template
+        working-directory: ${{ runner.temp }}/pkg
+        run: |
+          npm ci
+          npm run verify
+          npm test --prefix packages/gateway-dev
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: starter-template
+          path: |
+            starter-template.zip
+            starter-template.zip.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, package]
+    if: needs.verify.outputs.verified == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: starter-template
+      - name: Fail if a release for this tag already exists, drafts included
+        run: |
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$tags"; then
+            echo "::error::A release for $GITHUB_REF_NAME already exists. Delete the draft or publish a new patch version."
+            exit 1
+          fi
+      - name: Create the draft release with the verified assets and publish it
+        run: |
+          gh release create "$GITHUB_REF_NAME" starter-template.zip starter-template.zip.sha256 --draft --verify-tag --title "$GITHUB_REF_NAME"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

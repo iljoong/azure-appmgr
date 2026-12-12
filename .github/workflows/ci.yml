@@ -7,14 +7,23 @@ on:
       - 'docs/**'
       - 'manual/**'
   workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    outputs:
+      verified:
+        value: ${{ jobs.verify.outputs.verified }}
 
 permissions:
   contents: read
 
 jobs:
   verify:
-    if: github.event_name == 'pull_request' || github.ref_name == github.event.repository.default_branch
+    if: github.event_name == 'pull_request' || github.ref_name == github.event.repository.default_branch || inputs.release
     runs-on: ubuntu-latest
+    outputs:
+      verified: ${{ steps.done.outputs.verified }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -40,7 +49,7 @@ jobs:
         run: |
           npm ci
           npm run verify
-      - run: node --test infra/release.test.mjs
+      - run: node --test infra/release.test.mjs infra/starter-package.test.mjs
       - name: Verify the gateway
         working-directory: gateway
         run: npm ci && npm test && npm run lint
@@ -73,3 +82,5 @@ jobs:
             aca-gw-ci:local
           curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 --retry-max-time 30 --fail --silent --show-error --output /dev/null "$origin/healthz"
           node gateway/smoke.mjs "$origin" --configured local
+      - id: done
+        run: echo "verified=true" >> "$GITHUB_OUTPUT"
