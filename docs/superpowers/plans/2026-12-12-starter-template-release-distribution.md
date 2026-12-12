@@ -1,6 +1,6 @@
 # 스타터 ZIP 릴리즈 배포와 `gwctl apps create` Implementation Plan
 
-**상태:** 구현됨 · 첫 릴리즈 미게시
+**상태:** 구현됨 · `v0.1.0` 게시·Gateway 배포 완료(2026-12-12)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

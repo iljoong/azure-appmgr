@@ -2,7 +2,7 @@
 
 **조사일:** 2026-12-11 · **갱신일:** 2026-12-12 (명령 범위 결정 반영)
 
-**상태:** 구현됨 · 첫 릴리즈 미게시. 이 리서치를 바탕으로 [설계](../superpowers/specs/2026-12-12-starter-template-release-distribution-design.md)를 확정해 구현했다. 아래 내용은 구현 전 조사 기록이며 현재 동작은 설계와 코드를 따른다.
+**상태:** 구현됨 · `v0.1.0` 게시·Gateway 배포 완료(2026-12-12). 이 리서치를 바탕으로 [설계](../superpowers/specs/2026-12-12-starter-template-release-distribution-design.md)를 확정해 구현했다. 아래 내용은 구현 전 조사 기록이며 현재 동작은 설계와 코드를 따른다.
 
 ## 결론
 

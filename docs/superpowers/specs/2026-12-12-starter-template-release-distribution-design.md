@@ -1,6 +1,6 @@
 # 스타터 ZIP 릴리즈 배포와 `gwctl apps create` 설계 명세
 
-**상태:** 구현됨 · 첫 릴리즈 미게시 · **근거:** [스타터 ZIP 릴리즈 배포 리서치](../../research/starter-template-release-distribution.md) · **계획:** [구현 계획](../plans/2026-12-12-starter-template-release-distribution.md)
+**상태:** 구현됨 · `v0.1.0` 게시·Gateway 배포 완료(2026-12-12) · **근거:** [스타터 ZIP 릴리즈 배포 리서치](../../research/starter-template-release-distribution.md) · **계획:** [구현 계획](../plans/2026-12-12-starter-template-release-distribution.md)
 
 ## 목적
 
