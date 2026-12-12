@@ -10,7 +10,7 @@ export const usage = `gwctl — Gateway 개발 앱 관리 CLI
   gwctl apps config <앱 ID>                 앱 프로젝트용 설정 JSON 출력
   gwctl apps add <앱 ID> [옵션]               새 개발 앱 추가
   gwctl apps set <앱 ID> [옵션]               기존 개발 앱 부분 수정
-
+  gwctl apps create <앱 ID> [옵션]            스타터 ZIP으로 새 앱 프로젝트를 만들고 등록
   -h, --help  전체, 그룹 또는 개별 명령의 도움말을 출력합니다.
 
 설정: ~/.gwctl/config.json에 Gateway HTTPS 주소와 Entra 앱 정보를 지정합니다.
@@ -45,8 +45,9 @@ const groupUsage = {
   gwctl apps config <앱 ID>                 프로젝트용 app.config.json을 출력합니다.
   gwctl apps add <앱 ID> [옵션]               새 개발 앱을 추가합니다.
   gwctl apps set <앱 ID> [옵션]               기존 개발 앱에서 지정한 필드만 수정합니다.
+  gwctl apps create <앱 ID> [옵션]            스타터 ZIP으로 새 앱 프로젝트를 만들고 등록합니다.
 
-add와 set은 --dry-run으로 먼저 미리 볼 수 있습니다.
+add, set, create는 --dry-run으로 먼저 미리 볼 수 있습니다.
 --no-confirm을 지정하면 앱 ID 입력 없이 적용합니다(allowApply: true 필요).
 앱 삭제와 승격은 Gateway의 Web 화면에서 진행하세요.
 
@@ -159,6 +160,29 @@ ${changeOptions}
 
 모든 API 연결과 정적 배포 연결을 해제하는 changes.json 예:
   {"apis":[],"staticUpstream":null}`,
+  'apps create': `스타터 ZIP으로 새 앱 프로젝트를 만들고 Gateway 개발 앱으로 등록합니다.
+
+사용법: gwctl apps create <앱 ID> [옵션]
+
+처리 순서:
+  1. 현재 디렉터리 아래 <앱 ID> 폴더와 같은 ID의 Gateway 앱이 없는지 확인합니다.
+  2. GitHub 최신 릴리즈의 스타터 ZIP을 인증 없이 받아 checksum과 내용을 검증하고 임시 폴더에 풉니다.
+  3. 템플릿 버전과 생성 경로를 보여 준 뒤 승인을 받아 개발 앱을 등록합니다.
+  4. Gateway의 app.config.json을 반영해 <앱 ID> 폴더에 프로젝트를 만듭니다.
+
+생성 경로는 현재 디렉터리 아래 앱 ID 폴더이며 바꿀 수 없습니다.
+같은 ID의 앱이나 폴더가 이미 있으면 아무것도 만들지 않고 중단합니다.
+앱이 이미 있으면 설정만 받는 gwctl apps config <앱 ID>를 사용하세요.
+등록 뒤에 설정 조회나 프로젝트 생성이 실패하면 앱은 Gateway에 남습니다.
+설정 조회 실패는 템플릿 기본값으로 만들고 gwctl apps config <앱 ID>로 다시 받도록 안내하며,
+프로젝트를 만들지 못하면 Web에서 앱을 삭제한 뒤 다시 실행하세요. 두 경우 모두 종료 코드는 1입니다.
+npm ci는 자동으로 실행하지 않습니다. 생성 후 cd <앱 ID>, npm ci, npm run dev를 직접 실행하세요.
+
+${changeOptions}
+
+예제:
+  gwctl apps create todo-x --display-name "할 일" --dry-run
+  gwctl apps create todo-x --display-name "할 일"`,
 }
 
 const isHelp = arg => arg === '--help' || arg === '-h'

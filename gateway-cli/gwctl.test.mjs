@@ -6,9 +6,17 @@ import { fileURLToPath } from 'node:url'
 import { validateConfig, createClient } from './client.mjs'
 import { createAuth, launchBrowser } from './auth.mjs'
 import { changeApp, parseChange } from './change.mjs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { CliError } from './client.mjs'
+import { createProject } from './create.mjs'
+import { REQUIRED_TEMPLATE_FILES } from './extract.mjs'
+import { fallbackConfig } from './project.mjs'
+import { TEMPLATE_ASSET, TEMPLATE_REPOSITORY } from './template.mjs'
+import { makeZip } from './zip-fixture.mjs'
 
 const tenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const apiClientId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
@@ -171,7 +179,7 @@ test('executable shows topic-specific help without a Gateway profile', async t =
   for (const [command, ...details] of [
     ['', /gwctl apps list/, /config\.json/, /gwctl apps set --help/],
     ['auth', /gwctl auth login/, /gwctl auth logout/],
-    ['apps', /gwctl apps list/, /gwctl apps show/, /gwctl apps config/, /gwctl apps add/, /gwctl apps set/],
+    ['apps', /gwctl apps list/, /gwctl apps show/, /gwctl apps config/, /gwctl apps add/, /gwctl apps set/, /gwctl apps create/],
     ['auth login', /브라우저/, /Gateway\.Management\.ReadWrite/],
     ['auth logout', /캐시/, /브라우저/],
     ['apps list', /JSON 배열/, /앱 ID/],
@@ -179,6 +187,7 @@ test('executable shows topic-specific help without a Gateway profile', async t =
     ['apps config', /<앱 ID>/, /app\.config\.json/, /stdout/],
     ['apps add', /<앱 ID>/, /기본값/, /409/],
     ['apps set', /<앱 ID>/, /지정한 필드만/, /412/],
+    ['apps create', /<앱 ID>/, /스타터 ZIP/, /이미 있으면/, /gwctl apps config/],
   ]) {
     const args = command ? command.split(' ') : []
     const result = run(...args, '--help')
@@ -188,7 +197,7 @@ test('executable shows topic-specific help without a Gateway profile', async t =
     assert.match(result.stdout, /예제:/, command)
     for (const detail of details) assert.match(result.stdout, detail, command)
 
-    if (['apps add', 'apps set'].includes(command)) {
+    if (['apps add', 'apps set', 'apps create'].includes(command)) {
       for (const option of ['--display-name', '--description', '--api', '--static-upstream', '--json', '--dry-run', '--no-confirm']) {
         assert.ok(result.stdout.includes(`  ${option} `), `${command}: ${option}`)
       }
@@ -271,6 +280,194 @@ test('executable applies add and set without a TTY using --no-confirm, but prese
   assert.equal(blocked.status, 1)
   assert.equal(blocked.stdout, '')
   assert.match(blocked.stderr, /allowApply/)
+})
+
+const starterDir = fileURLToPath(new URL('../apps/starter-template/', import.meta.url))
+const releaseMetadata = { tag_name: 'v0.1.0', draft: false, prerelease: false, assets: [{ name: TEMPLATE_ASSET, digest: null }, { name: `${TEMPLATE_ASSET}.sha256` }] }
+const starterEntries = () => Promise.all(REQUIRED_TEMPLATE_FILES.map(async name => ({ name, data: await readFile(join(starterDir, name)) })))
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+
+async function gatewayConfig() {
+  const template = JSON.parse(await readFile(join(starterDir, 'app.config.json'), 'utf8'))
+  return { ...template, app: 'todo-x', displayName: 'Todo', gatewayUrl: 'https://gw.example' }
+}
+
+async function createFixture(t, { entries, checksum, gatewayResponses = [] } = {}) {
+  const cwd = await mkdtemp(join(tmpdir(), 'gwctl-cwd-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const zip = makeZip(entries ?? await starterEntries())
+  const githubRequests = [], gatewayRequests = [], logs = []
+  const fetcher = async (url, init) => {
+    githubRequests.push({ url: String(url), headers: init.headers })
+    if (String(url).endsWith('/releases/latest')) return Response.json(releaseMetadata)
+    if (String(url).endsWith('.sha256')) return new Response(checksum ?? `${sha256(zip)}  ${TEMPLATE_ASSET}\n`)
+    return new Response(zip)
+  }
+  const client = createClient(config, async () => ({ oid, token: 'test-token' }), async (url, init) => {
+    gatewayRequests.push({ url: String(url), method: init.method })
+    const next = gatewayResponses.shift()
+    const [status, body] = typeof next === 'function' ? next() : next
+    return Response.json(body, { status, headers: { ETag: '"v1"' } })
+  })
+  const run = (options = {}) => createProject({
+    client, app: 'todo-x', fields: {}, dryRun: false, confirm: () => true, cwd, fetcher, log: message => logs.push(message), ...options,
+  })
+  const tempDirs = async () => (await readdir(tmpdir())).filter(name => name.startsWith('gwctl-create-'))
+  return { cwd, target: join(cwd, 'todo-x'), githubRequests, gatewayRequests, logs, run, tempDirs }
+}
+
+const missing = [404, {}]
+const methods = requests => requests.map(r => r.method)
+
+test('create downloads, registers once and writes the gateway config', async t => {
+  const gateway = await gatewayConfig()
+  const f = await createFixture(t, { gatewayResponses: [missing, missing, [200, registration], [200, gateway]] })
+  const before = await f.tempDirs()
+  const result = await f.run()
+  assert.deepEqual(result, { app: 'todo-x', path: f.target, template: 'v0.1.0', registered: true, appConfig: 'gateway' })
+  assert.deepEqual(methods(f.gatewayRequests), ['GET', 'GET', 'POST', 'GET'])
+  assert.equal(f.gatewayRequests[3].url, 'https://gw.example/gw/api/dev/apps/todo-x/app.config.json')
+  assert.equal(await readFile(join(f.target, 'app.config.json'), 'utf8'), JSON.stringify(gateway, null, 2) + '\n')
+  assert.equal(JSON.parse(await readFile(join(f.target, 'package.json'), 'utf8')).name, 'todo-x')
+  assert.equal(f.githubRequests.length, 3)
+  for (const request of f.githubRequests) assert.equal(request.headers.Authorization, undefined)
+  assert.ok(f.logs.some(line => line.includes('v0.1.0') && line.includes(f.target)))
+  assert.deepEqual(await f.tempDirs(), before)
+})
+
+test('create stops for an existing app without touching disk or GitHub', async t => {
+  const message = /이미 있는 앱.*gwctl apps config todo-x/
+  const preExisting = await createFixture(t, { gatewayResponses: [[200, registration]] })
+  await assert.rejects(preExisting.run(), message)
+  assert.equal(preExisting.githubRequests.length, 0)
+  assert.deepEqual(await readdir(preExisting.cwd), [])
+
+  for (const gatewayResponses of [[missing, missing, [409, {}]], [missing, [200, registration]]]) {
+    const raced = await createFixture(t, { gatewayResponses })
+    const before = await raced.tempDirs()
+    await assert.rejects(raced.run(), message)
+    assert.deepEqual(await readdir(raced.cwd), [])
+    assert.deepEqual(await raced.tempDirs(), before)
+  }
+})
+
+test('create refuses an existing target before any request', async t => {
+  const f = await createFixture(t)
+  mkdirSync(f.target)
+  await assert.rejects(f.run(), /대상 경로가 이미 있습니다/)
+  await rm(f.target, { recursive: true })
+  await writeFile(f.target, 'file')
+  await assert.rejects(f.run(), /대상 경로가 이미 있습니다/)
+  assert.equal(f.gatewayRequests.length, 0)
+  assert.equal(f.githubRequests.length, 0)
+})
+
+test('dry-run and declined approval leave nothing', async t => {
+  const dry = await createFixture(t, { gatewayResponses: [missing, missing] })
+  const dryResult = await dry.run({ dryRun: true, confirm: () => assert.fail() })
+  assert.equal(dryResult.dryRun, true)
+  assert.equal(dryResult.path, dry.target)
+  assert.equal(dryResult.templateRepository, TEMPLATE_REPOSITORY)
+  assert.equal(dryResult.preview.method, 'POST')
+  assert.equal(dry.githubRequests.length, 0)
+  assert.deepEqual(methods(dry.gatewayRequests), ['GET', 'GET'])
+  assert.deepEqual(await readdir(dry.cwd), [])
+
+  const declined = await createFixture(t, { gatewayResponses: [missing, missing] })
+  const before = await declined.tempDirs()
+  assert.deepEqual(await declined.run({ confirm: () => false }), { applied: false })
+  assert.deepEqual(methods(declined.gatewayRequests), ['GET', 'GET'])
+  assert.deepEqual(await readdir(declined.cwd), [])
+  assert.deepEqual(await declined.tempDirs(), before)
+})
+
+test('download or ZIP failures never register', async t => {
+  const entries = await starterEntries()
+  for (const options of [{ checksum: `${'0'.repeat(64)}  ${TEMPLATE_ASSET}\n` }, { entries: [...entries, { name: '../x', data: 'x' }] }]) {
+    const f = await createFixture(t, { ...options, gatewayResponses: [missing] })
+    const before = await f.tempDirs()
+    await assert.rejects(f.run(), CliError)
+    assert.deepEqual(methods(f.gatewayRequests), ['GET'])
+    assert.deepEqual(await readdir(f.cwd), [])
+    assert.deepEqual(await f.tempDirs(), before)
+  }
+})
+
+test('post-registration failures explain recovery', async t => {
+  const registered = { app: 'todo-x', displayName: 'Todo', description: '', apis: [] }
+  const expected = await fallbackConfig(starterDir, registered)
+  for (const configResponse of [[500, {}], [200, { app: 'todo-x' }]]) {
+    const f = await createFixture(t, { gatewayResponses: [missing, missing, [200, registration], configResponse] })
+    const result = await f.run({ fields: { displayName: 'Todo' } })
+    assert.equal(result.appConfig, 'template')
+    assert.match(result.warning, /gwctl apps config todo-x/)
+    assert.deepEqual(JSON.parse(await readFile(join(f.target, 'app.config.json'), 'utf8')), expected)
+  }
+
+  const responses = []
+  const raced = await createFixture(t, { gatewayResponses: responses })
+  responses.push(missing, missing, () => { mkdirSync(raced.target); return [200, registration] })
+  await assert.rejects(raced.run(), error => {
+    assert.equal(error.registered, true)
+    assert.match(error.message, /Gateway에 등록되었습니다/)
+    return true
+  })
+  assert.deepEqual(await readdir(raced.target), [])
+
+  const noParent = await createFixture(t, { gatewayResponses: [missing, missing, [200, registration], [200, await gatewayConfig()]] })
+  await assert.rejects(noParent.run({ cwd: join(noParent.cwd, 'absent') }), error => {
+    assert.equal(error.registered, true)
+    assert.match(error.message, /Gateway에 등록되었습니다/)
+    return true
+  })
+})
+
+test('executable create scaffolds and registers without a TTY using --no-confirm', async t => {
+  const file = fileURLToPath(new URL('./cli.mjs', import.meta.url))
+  const home = await mkdtemp(join(tmpdir(), 'gwctl-create-home-'))
+  const cwd = await mkdtemp(join(tmpdir(), 'gwctl-create-cwd-'))
+  t.after(() => Promise.all([rm(home, { recursive: true, force: true }), rm(cwd, { recursive: true, force: true })]))
+  await mkdir(join(home, '.gwctl'))
+  await writeFile(join(home, '.gwctl', 'config.json'), JSON.stringify({ ...config, allowApply: true }))
+  const zip = makeZip(await starterEntries())
+  await writeFile(join(home, 'starter.zip'), zip)
+  const preload = `
+    import { readFileSync } from 'node:fs'
+    import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      if (url === ${JSON.stringify(new URL('./auth.mjs', import.meta.url).href)}) {
+        return { format: 'module', shortCircuit: true,
+          source: 'export async function openAuth() { return { getToken: async () => ({ oid: ${JSON.stringify(oid)}, token: "test-token" }) } }' }
+      }
+      return next(url, context)
+    } })
+    const zip = readFileSync(${JSON.stringify(join(home, 'starter.zip'))})
+    const requests = []
+    globalThis.fetch = async (url, init) => {
+      url = String(url)
+      requests.push({ url, method: init.method, headers: init.headers })
+      if (url.startsWith('https://gw.example/')) {
+        if (url.endsWith('app.config.json')) return Response.json(${JSON.stringify(await gatewayConfig())}, { headers: { ETag: '"v1"' } })
+        if (init.method === 'POST') return Response.json(${JSON.stringify(registration)}, { headers: { ETag: '"v1"' } })
+        return Response.json({}, { status: 404 })
+      }
+      if (url.endsWith('/releases/latest')) return Response.json(${JSON.stringify(releaseMetadata)})
+      if (url.endsWith('.sha256')) return new Response(${JSON.stringify(`${sha256(zip)}  ${TEMPLATE_ASSET}\n`)})
+      return new Response(zip)
+    }
+    process.on('exit', () => console.error('REQUESTS ' + JSON.stringify(requests)))
+  `
+  const result = spawnSync(process.execPath, [
+    '--import', `data:text/javascript,${encodeURIComponent(preload)}`, file,
+    'apps', 'create', 'todo-x', '--display-name', 'Todo', '--no-confirm',
+  ], { encoding: 'utf8', cwd, env: { ...process.env, HOME: home, USERPROFILE: home } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).registered, true)
+  assert.equal(JSON.parse(await readFile(join(cwd, 'todo-x', 'package.json'), 'utf8')).name, 'todo-x')
+  assert.match(result.stderr, /다음 단계: cd todo-x/)
+  const requests = JSON.parse(result.stderr.split('\n').find(line => line.startsWith('REQUESTS ')).slice('REQUESTS '.length))
+  assert.deepEqual(requests.filter(r => r.url.startsWith('https://gw.example/')).map(r => r.method), ['GET', 'GET', 'POST', 'GET'])
+  for (const request of requests.filter(r => !r.url.startsWith('https://gw.example/'))) assert.equal(request.headers.Authorization, undefined)
 })
 
 test('does not disclose upstream credentials in a preview or treat malformed URLs as changes', async () => {

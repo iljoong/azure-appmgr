@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises'
 import { openAuth } from './auth.mjs'
 import { changeApp, parseChange } from './change.mjs'
 import { CliError, createClient, validateConfig } from './client.mjs'
+import { createProject } from './create.mjs'
 import { getHelp, usage } from './help.mjs'
 
 async function load(file, message) {
@@ -31,7 +32,7 @@ async function main(args) {
   if (help) return console.log(help)
   const [group, action, arg] = args
   const commands = { list: 2, show: 3, config: 3 }
-  const change = group === 'apps' && ['add', 'set'].includes(action) ? await parseChange(args.slice(2)) : null
+  const change = group === 'apps' && ['add', 'set', 'create'].includes(action) ? await parseChange(args.slice(2)) : null
   const writing = change && !change.dryRun
   const authCommand = group === 'auth' && ['login', 'logout'].includes(action) && args.length === 2
   if (!change && !authCommand && (group !== 'apps' || !Object.hasOwn(commands, action) || args.length !== commands[action])) throw new CliError(usage)
@@ -47,9 +48,16 @@ async function main(args) {
   const client = createClient(config, auth.getToken)
   if (change) {
     const confirm = change.noConfirm ? () => true : approve
-    const result = await changeApp(client, action, change.app, change.fields, writing ? confirm : undefined)
+    const result = action === 'create'
+      ? await createProject({ client, app: change.app, fields: change.fields, dryRun: change.dryRun, confirm, cwd: process.cwd() })
+      : await changeApp(client, action, change.app, change.fields, writing ? confirm : undefined)
     if (result.applied === false) throw new CliError('변경을 취소했습니다.')
     console.log(format(result))
+    if (result.warning) {
+      console.error(result.warning)
+      process.exitCode = 1
+    }
+    if (result.registered) console.error(`다음 단계: cd ${result.app} → npm ci → npm run dev`)
   } else console.log(format((await client.read(arg, action === 'config')).data))
 }
 
