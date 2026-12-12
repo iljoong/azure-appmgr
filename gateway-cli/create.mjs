@@ -64,7 +64,7 @@ async function place(app, dir, target, config) {
   }
 }
 
-export async function createProject({ client, app, fields, dryRun, confirm, cwd, fetcher = fetch, log = console.error }) {
+export async function createProject({ client, app, fields, dryRun, confirm, cwd, fetcher = fetch, log = console.error, remove = rm }) {
   checkApp(app)
   const path = join(cwd, app)
   await assertTargetFree(path)
@@ -87,6 +87,8 @@ export async function createProject({ client, app, fields, dryRun, confirm, cwd,
     }
     return created
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    // 정리 실패가 등록 결과나 오류를 덮어쓰지 않게 한다. Windows의 EBUSY/EPERM은 재시도한다.
+    await remove(dir, { recursive: true, force: true, maxRetries: 3 })
+      .catch(() => log(`임시 폴더를 지우지 못했습니다. 직접 삭제하세요: ${dir}`))
   }
 }

@@ -422,6 +422,25 @@ test('post-registration failures explain recovery', async t => {
   })
 })
 
+test('cleanup failure never replaces the create outcome', async t => {
+  const remove = async () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }) }
+  const leaked = []
+  t.after(() => Promise.all(leaked.map(path => rm(path, { recursive: true, force: true }))))
+  const trackLeaks = line => { const path = line.slice(line.indexOf(': ') + 2); leaked.push(path); return path }
+
+  const ok = await createFixture(t, { gatewayResponses: [missing, missing, [200, registration], [200, await gatewayConfig()]] })
+  const result = await ok.run({ remove })
+  assert.equal(result.registered, true)
+  assert.equal(result.appConfig, 'gateway')
+  assert.equal(ok.logs.filter(line => line.includes('gwctl-create-')).map(trackLeaks).length, 1)
+
+  const responses = []
+  const raced = await createFixture(t, { gatewayResponses: responses })
+  responses.push(missing, missing, () => { mkdirSync(raced.target); return [200, registration] })
+  await assert.rejects(raced.run({ remove }), error => error.registered === true && /Gateway에 등록되었습니다/.test(error.message))
+  assert.equal(raced.logs.filter(line => line.includes('gwctl-create-')).map(trackLeaks).length, 1)
+})
+
 test('executable create scaffolds and registers without a TTY using --no-confirm', async t => {
   const file = fileURLToPath(new URL('./cli.mjs', import.meta.url))
   const home = await mkdtemp(join(tmpdir(), 'gwctl-create-home-'))

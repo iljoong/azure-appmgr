@@ -11,6 +11,7 @@ export const usage = `gwctl — Gateway 개발 앱 관리 CLI
   gwctl apps add <앱 ID> [옵션]               새 개발 앱 추가
   gwctl apps set <앱 ID> [옵션]               기존 개발 앱 부분 수정
   gwctl apps create <앱 ID> [옵션]            스타터 ZIP으로 새 앱 프로젝트를 만들고 등록
+
   -h, --help  전체, 그룹 또는 개별 명령의 도움말을 출력합니다.
 
 설정: ~/.gwctl/config.json에 Gateway HTTPS 주소와 Entra 앱 정보를 지정합니다.
