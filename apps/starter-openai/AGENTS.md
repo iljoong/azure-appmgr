@@ -22,4 +22,4 @@
 - API·인증·게이트웨이 연동을 바꿀 때: [게이트웨이 계약](.github/references/gateway-contract.md).
 - 개발·로그인·배포 오류를 다룰 때: [문제 해결](.github/references/troubleshooting.md). 오류 코드는 이 문서에서 관리합니다.
 - 설치·명령·작업 흐름: [README](README.md), 작업별 절차: `.github\skills\<name>\SKILL.md`.
-- 화면은 `src\App.tsx`·`src\styles.css`, 공통 도구는 `scripts`, 배포 Bicep은 `.github\skills\azure-deploy\assets\app.bicep`에 있습니다.
+- 화면은 `src\App.tsx`·`src\styles.css`, 공통 도구는 `scripts`, 배포 스크립트는 `.github\skills\azure-deploy\scripts\deploy.ps1`, 배포 Bicep은 `.github\skills\azure-deploy\assets\app.bicep`에 있습니다.

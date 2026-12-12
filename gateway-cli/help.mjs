@@ -8,8 +8,8 @@ export const usage = `gwctl — Gateway 개발 앱 관리 CLI
   gwctl apps list                          접근 가능한 개발 앱 조회
   gwctl apps show <앱 ID>                   개발 앱 등록 정보 조회
   gwctl apps config <앱 ID>                 앱 프로젝트용 설정 JSON 출력
-  gwctl apps create --app-id <앱 ID> [옵션]  새 개발 앱 등록
-  gwctl apps set --app-id <앱 ID> [옵션]     기존 개발 앱 부분 수정
+  gwctl apps add <앱 ID> [옵션]               새 개발 앱 추가
+  gwctl apps set <앱 ID> [옵션]               기존 개발 앱 부분 수정
 
   -h, --help  전체, 그룹 또는 개별 명령의 도움말을 출력합니다.
 
@@ -43,20 +43,23 @@ const groupUsage = {
   gwctl apps list                         개발 앱 목록을 출력합니다.
   gwctl apps show <앱 ID>                   개발 앱의 등록 정보를 출력합니다.
   gwctl apps config <앱 ID>                 프로젝트용 app.config.json을 출력합니다.
-  gwctl apps create --app-id <앱 ID> [옵션]  새 개발 앱을 등록합니다.
-  gwctl apps set --app-id <앱 ID> [옵션]     기존 개발 앱에서 지정한 필드만 수정합니다.
+  gwctl apps add <앱 ID> [옵션]               새 개발 앱을 추가합니다.
+  gwctl apps set <앱 ID> [옵션]               기존 개발 앱에서 지정한 필드만 수정합니다.
 
-create와 set은 --dry-run으로 먼저 미리 볼 수 있습니다.
+add와 set은 --dry-run으로 먼저 미리 볼 수 있습니다.
+--no-confirm을 지정하면 앱 ID 입력 없이 적용합니다(allowApply: true 필요).
 앱 삭제와 승격은 Gateway의 Web 화면에서 진행하세요.
 
 예제:
   gwctl apps list
   gwctl apps show todo-x
-  gwctl apps create --help`,
+  gwctl apps add --help`,
 }
 
-const changeOptions = `옵션:
-  --app-id <앱 ID>          필수. 소문자·숫자로 시작하고 소문자·숫자·하이픈만 사용합니다(2~31자).
+const changeOptions = `인수:
+  <앱 ID>                   필수. 소문자·숫자로 시작하고 소문자·숫자·하이픈만 사용합니다(2~31자).
+
+옵션:
   --display-name <이름>     비어 있지 않은 앱 표시명.
   --description <설명>      앱 설명. 빈 문자열로 설명을 지울 수 있습니다.
   --api <API 이름>          등록된 API 이름. 반복 지정할 수 있으며, API 목록 전체를 교체합니다.
@@ -69,9 +72,12 @@ const changeOptions = `옵션:
                             같은 필드를 플래그와 JSON에 함께 지정할 수 없습니다.
   --dry-run                 변경 미리 보기를 JSON으로 출력합니다. 쓰기 요청을 보내지 않으며
                             서버의 쓰기 검증도 수행하지 않습니다.
+  --no-confirm              앱 ID 입력과 대화형 터미널 요구를 생략하고 바로 적용합니다.
+                            allowApply: true는 필요하며, --dry-run과 함께 쓰면 미리 보기만 합니다.
 
-실제 변경: ~/.gwctl/config.json의 allowApply: true와 대화형 터미널이 필요합니다.
-미리 보기를 확인하고 앱 ID를 입력해 승인하면 조회에 사용한 계정으로 반영합니다.`
+실제 변경: ~/.gwctl/config.json의 allowApply: true가 필요합니다.
+기본적으로 대화형 터미널에서 미리 보기를 확인하고 앱 ID를 입력해 승인합니다.
+--no-confirm을 지정하면 확인 없이 조회에 사용한 계정으로 반영합니다.`
 
 const commandUsage = {
   'auth login': `기본 브라우저에서 Entra 계정을 선택하고 Gateway.Management.ReadWrite를 요청합니다.
@@ -123,22 +129,22 @@ Gateway 주소, 개발 포트, API 목록, 배포 설정 등이 담긴 JSON을 s
 예제:
   gwctl apps config todo-x
   gwctl apps config todo-x > app.config.tmp.json`,
-  'apps create': `새 개발 앱을 등록합니다. 생성한 계정은 앱 멤버로 추가됩니다.
+  'apps add': `새 개발 앱을 추가합니다. 앱을 추가한 계정은 앱 멤버로 등록됩니다.
 
-사용법: gwctl apps create --app-id <앱 ID> [옵션]
+사용법: gwctl apps add <앱 ID> [옵션]
 
-앱 ID만으로 등록할 수 있습니다. 기본값은 표시명 = 앱 ID, 설명 = 빈 문자열,
+앱 ID만으로 추가할 수 있습니다. 기본값은 표시명 = 앱 ID, 설명 = 빈 문자열,
 API 목록 = [], 정적 업스트림 = null(미배포)입니다.
 같은 ID가 이미 있으면 409이며 기존 앱을 수정하지 않습니다.
 
 ${changeOptions}
 
 예제:
-  gwctl apps create --app-id todo-x --display-name "할 일" --dry-run
-  gwctl apps create --app-id todo-x`,
+  gwctl apps add todo-x --display-name "할 일" --dry-run
+  gwctl apps add todo-x`,
   'apps set': `기존 개발 앱에서 지정한 필드만 변경합니다. 생략한 필드는 유지됩니다.
 
-사용법: gwctl apps set --app-id <앱 ID> [옵션]
+사용법: gwctl apps set <앱 ID> [옵션]
 
 변경할 필드가 하나 이상 필요합니다. 실제로 달라진 값이 없으면 쓰기 요청을 하지 않습니다.
 대상 앱이 없거나 접근할 수 없으면 404이며 새 앱을 만들지 않습니다.
@@ -147,8 +153,9 @@ ${changeOptions}
 ${changeOptions}
 
 예제:
-  gwctl apps set --app-id todo-x --description "팀 할 일" --dry-run
-  gwctl apps set --app-id todo-x --json "@changes.json" --dry-run
+  gwctl apps set todo-x --description "팀 할 일" --dry-run
+  gwctl apps set todo-x --json "@changes.json" --dry-run
+  gwctl apps set todo-x --description "팀 할 일" --no-confirm
 
 모든 API 연결과 정적 배포 연결을 해제하는 changes.json 예:
   {"apis":[],"staticUpstream":null}`,

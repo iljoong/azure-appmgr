@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { validateConfig, createClient } from './client.mjs'
 import { createAuth, launchBrowser } from './auth.mjs'
 import { changeApp, parseChange } from './change.mjs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -97,17 +97,17 @@ test('other 403 responses keep status-based guidance without exposing response d
   }
 })
 
-test('404 only permits create; duplicate never falls back to update', async () => {
+test('404 only permits add; duplicate never falls back to update', async () => {
   const { client, requests } = fixture({ statuses: [404, 409] })
-  await assert.rejects(changeApp(client, 'create', 'todo-x', {}, () => true), { status: 409 })
+  await assert.rejects(changeApp(client, 'add', 'todo-x', {}, () => true), { status: 409 })
   assert.equal(requests.length, 2)
   assert.equal(requests[1].url, 'https://gw.example/gw/api/dev/apps')
   assert.equal(requests[1].method, 'POST')
   assert.deepEqual(JSON.parse(requests[1].body), { app: 'todo-x' })
 })
 
-test('create on existing and set on missing never approve or write', async () => {
-  for (const [action, read, status] of [['create', 200, 409], ['set', 404, 404]]) {
+test('add on existing and set on missing never approve or write', async () => {
+  for (const [action, read, status] of [['add', 200, 409], ['set', 404, 404]]) {
     const { client, requests } = fixture({ statuses: [read] })
     await assert.rejects(changeApp(client, action, 'todo-x', update, () => assert.fail()), { status })
     assert.deepEqual(requests.map(r => r.method), ['GET'])
@@ -115,22 +115,24 @@ test('create on existing and set on missing never approve or write', async () =>
 })
 
 test('combines JSON and distinct flags and rejects ambiguous or non-editable input', async () => {
-  const parse = (...args) => parseChange(['--app-id', 'todo-x', ...args])
+  const parse = (...args) => parseChange(['todo-x', ...args])
   assert.deepEqual(await parse('--json', '{"apis":[],"staticUpstream":null}', '--description', 'new', '--dry-run'), {
-    app: 'todo-x', fields: { apis: [], staticUpstream: null, description: 'new' }, dryRun: true,
+    app: 'todo-x', fields: { apis: [], staticUpstream: null, description: 'new' }, dryRun: true, noConfirm: false,
   })
 
   for (const args of [['--json', '{"description":"old"}', '--description', 'new'], ['--json', '{"access":"all"}'],
     ['--json', '{"members":[{"oid":"fake"}]}'],
-    ['--json', 'null'], ['--json', '{'], ['--displayname', 'typo'], ['--description', '--dry-run']]) {
+    ['--json', 'null'], ['--json', '{'], ['--displayname', 'typo'], ['--description', '--dry-run'],
+    ['other-app'], ['--app-id', 'todo-x']]) {
     await assert.rejects(parse(...args))
   }
+  await assert.rejects(parseChange(['--dry-run']), /앱 ID/)
 })
 
 test('previews and sends app appearance and member changes from JSON', async () => {
   const { client, requests } = fixture({ current: { icon: 'auto', iconColor: 'auto' } })
   const fields = { icon: 'spark', iconColor: 'blue', members: ['member@example.org'] }
-  const change = await parseChange(['--app-id', 'todo-x', '--json', JSON.stringify(fields)])
+  const change = await parseChange(['todo-x', '--json', JSON.stringify(fields)])
   await changeApp(client, 'set', change.app, change.fields, preview => {
     assert.deepEqual(preview.body, fields)
     return true
@@ -142,7 +144,7 @@ test('reads @file and rejects duplicate JSON keys before preview', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'gwctl-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'changes.json')
-  const parse = value => parseChange(['--app-id', 'todo-x', '--json', value])
+  const parse = value => parseChange(['todo-x', '--json', value])
   await writeFile(file, '\uFEFF{"description":"note: \\"apis\\":","apis":["one","two"]}')
   assert.deepEqual((await parse(`@${file}`)).fields, { description: 'note: "apis":', apis: ['one', 'two'] })
   const duplicate = '{"apis":["existing"],"\\u0061pis":[]}'
@@ -169,14 +171,14 @@ test('executable shows topic-specific help without a Gateway profile', async t =
   for (const [command, ...details] of [
     ['', /gwctl apps list/, /config\.json/, /gwctl apps set --help/],
     ['auth', /gwctl auth login/, /gwctl auth logout/],
-    ['apps', /gwctl apps list/, /gwctl apps show/, /gwctl apps config/, /gwctl apps create/, /gwctl apps set/],
+    ['apps', /gwctl apps list/, /gwctl apps show/, /gwctl apps config/, /gwctl apps add/, /gwctl apps set/],
     ['auth login', /브라우저/, /Gateway\.Management\.ReadWrite/],
     ['auth logout', /캐시/, /브라우저/],
     ['apps list', /JSON 배열/, /앱 ID/],
     ['apps show', /<앱 ID>/, /ETag/, /404/],
     ['apps config', /<앱 ID>/, /app\.config\.json/, /stdout/],
-    ['apps create', /--app-id/, /기본값/, /409/],
-    ['apps set', /--app-id/, /지정한 필드만/, /412/],
+    ['apps add', /<앱 ID>/, /기본값/, /409/],
+    ['apps set', /<앱 ID>/, /지정한 필드만/, /412/],
   ]) {
     const args = command ? command.split(' ') : []
     const result = run(...args, '--help')
@@ -186,8 +188,8 @@ test('executable shows topic-specific help without a Gateway profile', async t =
     assert.match(result.stdout, /예제:/, command)
     for (const detail of details) assert.match(result.stdout, detail, command)
 
-    if (['apps create', 'apps set'].includes(command)) {
-      for (const option of ['--display-name', '--description', '--api', '--static-upstream', '--json', '--dry-run']) {
+    if (['apps add', 'apps set'].includes(command)) {
+      for (const option of ['--display-name', '--description', '--api', '--static-upstream', '--json', '--dry-run', '--no-confirm']) {
         assert.ok(result.stdout.includes(`  ${option} `), `${command}: ${option}`)
       }
       assert.match(result.stdout, /allowApply/)
@@ -199,7 +201,7 @@ test('executable shows topic-specific help without a Gateway profile', async t =
 
   const afterOptions = run('apps', 'set', '--json', '@missing.json', '--help')
   assert.equal(afterOptions.status, 0, afterOptions.stderr)
-  assert.match(afterOptions.stdout, /gwctl apps set --app-id/)
+  assert.match(afterOptions.stdout, /gwctl apps set <앱 ID>/)
   for (const args of [['auth', 'list', '--help'], ['apps', 'set', '--', '--help']]) {
     const invalid = run(...args)
     assert.equal(invalid.status, 1, args.join(' '))
@@ -209,10 +211,66 @@ test('executable shows topic-specific help without a Gateway profile', async t =
 
 test('executable refuses piped writes before login', () => {
   const file = fileURLToPath(new URL('./cli.mjs', import.meta.url))
-  const piped = spawnSync(process.execPath, [file, 'apps', 'create', '--app-id', 'todo-x'], { input: 'todo-x\n', encoding: 'utf8' })
+  const piped = spawnSync(process.execPath, [file, 'apps', 'add', 'todo-x'], { input: 'todo-x\n', encoding: 'utf8' })
   assert.equal(piped.status, 1)
   assert.equal(piped.stdout, '')
   assert.match(piped.stderr, /TTY/)
+})
+
+test('executable applies add and set without a TTY using --no-confirm, but preserves dry-run and allowApply', async t => {
+  const file = fileURLToPath(new URL('./cli.mjs', import.meta.url))
+  const home = await mkdtemp(join(tmpdir(), 'gwctl-no-confirm-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const profile = join(home, '.gwctl')
+  await mkdir(profile)
+  const preload = `
+    import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      if (url === ${JSON.stringify(new URL('./auth.mjs', import.meta.url).href)}) {
+        return { format: 'module', shortCircuit: true,
+          source: 'export async function openAuth() { return { getToken: async () => ({ oid: ${JSON.stringify(oid)}, token: "test-token" }) } }' }
+      }
+      return next(url, context)
+    } })
+    const requests = []
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url, method: init.method, headers: init.headers, body: init.body })
+      const creating = process.argv[3] === 'add'
+      return Response.json(${JSON.stringify(registration)}, {
+        status: creating && init.method === 'GET' ? 404 : 200,
+        headers: { ETag: '"v1"' },
+      })
+    }
+    process.on('exit', () => console.error(JSON.stringify(requests)))
+  `
+  const run = (action, ...flags) => spawnSync(process.execPath, [
+    '--import', `data:text/javascript,${encodeURIComponent(preload)}`, file,
+    'apps', action, 'todo-x', '--description', 'new', '--no-confirm', ...flags,
+  ], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } })
+
+  await writeFile(join(profile, 'config.json'), JSON.stringify({ ...config, allowApply: true }))
+  for (const [action, method, body] of [
+    ['add', 'POST', { app: 'todo-x', description: 'new' }],
+    ['set', 'PATCH', { description: 'new' }],
+  ]) {
+    const result = run(action)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout).applied, true)
+    const requests = JSON.parse(result.stderr)
+    assert.deepEqual(requests.map(r => r.method), ['GET', method])
+    assert.deepEqual(JSON.parse(requests[1].body), body)
+    if (method === 'PATCH') assert.equal(requests[1].headers['If-Match'], '"v1"')
+
+    const dryRun = run(action, '--dry-run')
+    assert.equal(dryRun.status, 0, dryRun.stderr)
+    assert.equal(JSON.parse(dryRun.stdout).applied, undefined)
+    assert.deepEqual(JSON.parse(dryRun.stderr).map(r => r.method), ['GET'])
+  }
+  await writeFile(join(profile, 'config.json'), JSON.stringify({ ...config, allowApply: false }))
+  const blocked = run('set')
+  assert.equal(blocked.status, 1)
+  assert.equal(blocked.stdout, '')
+  assert.match(blocked.stderr, /allowApply/)
 })
 
 test('does not disclose upstream credentials in a preview or treat malformed URLs as changes', async () => {

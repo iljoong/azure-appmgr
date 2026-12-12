@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
 
 const repo = resolve(__dirname, '..')
+const skill = join('.github', 'skills', 'azure-deploy')
 const shell = [process.env.APP_TEST_SHELL, 'pwsh', 'powershell'].filter((name): name is string => Boolean(name)).find(
   name => spawnSync(name, ['-NoProfile', '-Command', 'exit 0']).status === 0,
 )
@@ -42,9 +43,9 @@ function deploy({ deploy: overrides = {}, failBuild = false, identityLookup = 's
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'app-deploy-')))
   dirs.push(dir)
   cpSync(join(repo, 'scripts'), join(dir, 'scripts'), { recursive: true })
-  const assets = join('.github', 'skills', 'azure-deploy', 'assets')
-  mkdirSync(join(dir, assets), { recursive: true })
-  cpSync(join(repo, assets, 'app.bicep'), join(dir, assets, 'app.bicep'))
+  for (const name of ['scripts', 'assets']) {
+    cpSync(join(repo, skill, name), join(dir, skill, name), { recursive: true })
+  }
   writeFileSync(join(dir, 'Dockerfile'), 'FROM scratch\n')
   const config = JSON.parse(readFileSync(join(repo, 'app.config.json'), 'utf8'))
   config.deploy = { ...baseDeploy, ...overrides }
@@ -82,7 +83,7 @@ if (-not $?) { exit 1 }
     env: {
       ...process.env,
       APP_TEST_LOG: log,
-      APP_TEST_SCRIPT: join(dir, 'scripts', 'deploy.ps1'),
+      APP_TEST_SCRIPT: join(dir, skill, 'scripts', 'deploy.ps1'),
       APP_TEST_ARGS: args,
       APP_TEST_FAIL_BUILD: String(failBuild),
       APP_TEST_IDENTITY_LOOKUP: identityLookup,
@@ -103,7 +104,7 @@ const ESC = String.fromCharCode(27)
 const squash = (text: string) => text.replace(new RegExp(`${ESC}\\[[0-9;]*m`, 'g'), '').replace(/[\s|]+/g, '')
 const valueOf = (call: string[], flag: string) => call[call.indexOf(flag) + 1]
 
-describe.skipIf(!shell)('scripts/deploy.ps1', { timeout: 60_000 }, () => {
+describe.skipIf(!shell)(join(skill, 'scripts', 'deploy.ps1'), { timeout: 60_000 }, () => {
   test('stops with missing deploy settings before any az call', () => {
     const { result, calls, output } = deploy({ deploy: { registryName: '', environmentName: '' } })
     expect(result.status).not.toBe(0)
@@ -138,7 +139,7 @@ describe.skipIf(!shell)('scripts/deploy.ps1', { timeout: 60_000 }, () => {
     }
   })
 
-  test('deploys with the deployment skill asset inside the project', () => {
+  test('deploys with the deployment skill script and asset inside the project', () => {
     const { dir, result, calls, output } = deploy()
     expect(result.status, output).toBe(0)
     const build = calls.find(isCall('acr', 'build'))!
@@ -150,7 +151,7 @@ describe.skipIf(!shell)('scripts/deploy.ps1', { timeout: 60_000 }, () => {
     const deployment = calls.find(isCall('deployment'))!
     const template = valueOf(deployment, '--template-file')
     expect(isAbsolute(template)).toBe(true)
-    expect(resolve(template)).toBe(resolve(dir, '.github', 'skills', 'azure-deploy', 'assets', 'app.bicep'))
+    expect(resolve(template)).toBe(resolve(dir, skill, 'assets', 'app.bicep'))
     expect(existsSync(template)).toBe(true)
     for (const parameter of [
       `appName=${app}`, 'environmentName=existing-env', 'location=koreacentral',
@@ -159,7 +160,7 @@ describe.skipIf(!shell)('scripts/deploy.ps1', { timeout: 60_000 }, () => {
     ]) expect(deployment).toContain(parameter)
     expect(valueOf(deployment, '--mode')).toBe('Incremental')
     expect(output).toContain(`Deployed: https://${appFqdn}`)
-    expect(output).toContain(`gwctl apps set --app-id ${app} --static-upstream https://${appFqdn} --dry-run`)
+    expect(output).toContain(`Next: gwctl apps set ${app} --static-upstream https://${appFqdn} --dry-run`)
   })
 
   test('refuses to overwrite an existing app without fqdn record unless -Force', () => {

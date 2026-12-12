@@ -14,7 +14,7 @@ ACA 앱 매니저에서 실행할 정적 앱의 계약과 로컬 개발 절차�
 ## 앱 준비와 등록
 
 1. 스타터를 복사하고 `app.config.json`에 앱 ID, 표시 이름, 포트, 게이트웨이 주소를 설정합니다. 앱 ID는 [레지스트리 이름 규칙](registry-app-api-registration-guide.md#61-이름-규칙앱api-공통)을 따릅니다.
-2. 페어링하기 전에 `gwctl apps create --app-id <app>` 또는 [`/gw/dev`](registry-app-api-registration-guide.md#14-개발-앱과-승격)로 개발 앱을 등록합니다. 개발자 권한이 없으면 관리자에게 요청합니다. 로컬 개발만 할 때는 `staticUpstream`을 비워도 됩니다. `/gw/dev`의 **설정 다운로드**로 스타터 설정 파일을 받을 수도 있습니다.
+2. 페어링하기 전에 `gwctl apps add <app>` 또는 [`/gw/dev`](registry-app-api-registration-guide.md#14-개발-앱과-승격)로 개발 앱을 등록합니다. 개발자 권한이 없으면 관리자에게 요청합니다. 로컬 개발만 할 때는 `staticUpstream`을 비워도 됩니다. `/gw/dev`의 **설정 다운로드**로 스타터 설정 파일을 받을 수도 있습니다.
 3. 백엔드를 연결하는 경우에만 [API 위임 권한·동의](registry-app-api-registration-guide.md#8-새-api의-entra-위임-권한과-동의)와 [카탈로그 등록](registry-app-api-registration-guide.md#4-api-등록)을 준비하고, 앱의 `apis`에 사용할 이름을 추가합니다.
 
 ## 페어링 사전 확인

@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path
 $ConfigTool = Join-Path $RepositoryRoot 'scripts\app-config.mjs'
 
 function Get-Config([string]$Path) {
@@ -72,7 +72,7 @@ $Digest = az acr repository show --name $RegistryName --image "${AppName}:$Tag" 
 if ($LASTEXITCODE -ne 0 -or $Digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Image digest lookup failed.' }
 
 $Fqdn = az deployment group create --resource-group $ResourceGroup --mode Incremental `
-    --template-file (Join-Path $RepositoryRoot '.github\skills\azure-deploy\assets\app.bicep') `
+    --template-file (Join-Path $PSScriptRoot '..\assets\app.bicep') `
     --parameters "appName=$AppName" "environmentName=$EnvironmentName" "location=$Location" `
         "registryName=$RegistryName" "registryResourceGroup=$RegistryResourceGroup" `
         "pullIdentityId=$PullIdentityId" "imageDigest=$Digest" "workloadProfileName=$WorkloadProfileName" `
@@ -85,5 +85,5 @@ node $ConfigTool set deploy.fqdn $Fqdn
 if ($LASTEXITCODE -ne 0) { throw 'Failed to write deploy.fqdn to app.config.json.' }
 
 Write-Host "Deployed: https://$Fqdn"
-Write-Host "Next: gwctl apps set --app-id $AppName --static-upstream https://$Fqdn --dry-run"
+Write-Host "Next: gwctl apps set $AppName --static-upstream https://$Fqdn --dry-run"
 Write-Host 'Without gwctl, update staticUpstream on /gw/dev.'

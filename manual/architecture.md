@@ -247,7 +247,7 @@ flowchart TD
 ```
 
 1. **앱을 준비합니다.** [`apps/starter-template`](../apps/starter-template/README.md)을 별도 앱 프로젝트로 복사하고 `app.config.json`에서 `app`, 표시 이름, `port`, `gatewayUrl`을 확인합니다. `app`은 URL의 `/app/<app>/`, 레지스트리 ID, ACA 앱 이름, ACR 이미지 저장소 이름의 기준입니다. 개발자 화면에서 내려받은 설정의 앱 ID와 배포 대상이 의도한 값인지 확인하세요. 기본 스타터의 `apis`는 비어 있으며, 백엔드가 필요한 경우에만 카탈로그와 앱의 허용 API 목록을 설정합니다.
-2. **등록 후 로컬에서 개발합니다.** 개발 앱은 `gwctl apps create` 또는 `/gw/dev`로 등록합니다. 셀프서비스 권한이 없다면 관리자에게 등록을 요청합니다. `npm ci`로 의존성을 설치하고 `node scripts/app-config.mjs validate`로 설정을 검증한 뒤 `npm run dev`를 실행합니다. 예를 들어 `http://localhost:5175/app/starter/`를 열어 연결을 승인합니다. 화면과 코드 변경은 로컬 Vite에서 확인하지만, 로그인 사용자 정보와 등록한 API 요청은 게이트웨이를 거칩니다. API 코드는 `apiFetch('api/{api}/...')`로 호출하며 브라우저 코드에서 토큰이나 시크릿을 다루지 않습니다.
+2. **등록 후 로컬에서 개발합니다.** 개발 앱은 `gwctl apps add` 또는 `/gw/dev`로 등록합니다. 셀프서비스 권한이 없다면 관리자에게 등록을 요청합니다. `npm ci`로 의존성을 설치하고 `node scripts/app-config.mjs validate`로 설정을 검증한 뒤 `npm run dev`를 실행합니다. 예를 들어 `http://localhost:5175/app/starter/`를 열어 연결을 승인합니다. 화면과 코드 변경은 로컬 Vite에서 확인하지만, 로그인 사용자 정보와 등록한 API 요청은 게이트웨이를 거칩니다. API 코드는 `apiFetch('api/{api}/...')`로 호출하며 브라우저 코드에서 토큰이나 시크릿을 다루지 않습니다.
 3. **앱만 배포합니다.** 앱 프로젝트에서 `npm run verify`를 통과한 뒤, 대상 리소스 그룹·ACA 환경·ACR·앱 이미지 pull ID를 확인하고 `pwsh scripts/deploy.ps1`을 실행합니다. 스크립트는 **앱 프로젝트 루트**의 파일로 ACR에서 이미지를 빌드하고, 템플릿 자체 Bicep으로 내부 앱을 digest 기준으로 배포합니다. 배포 뒤 FQDN(전체 호스트 이름)은 `app.config.json`의 `deploy.fqdn`에 기록됩니다. 같은 이름의 ACA 앱이 이미 있으면 기본적으로 FQDN이 일치하는지 확인해 다른 앱을 실수로 덮어쓰지 않게 합니다.
 4. **배포된 주소를 연결합니다.** 기존 레지스트리 앱의 `staticUpstream`을 `https://<deploy.fqdn>`으로 갱신합니다. 개발 앱은 멤버나 관리자가 먼저 게이트웨이의 `/app/<app>/` 주소로 확인하고, 준비되면 관리자가 승격합니다. 기존 앱 주소와 API 계약이 그대로라면 클라이언트 앱 이미지만 업데이트할 수 있습니다. 이 과정에 앱 매니저 재배포는 필요 없습니다.
 

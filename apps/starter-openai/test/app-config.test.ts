@@ -47,6 +47,6 @@ test('CLI set updates an existing key, keeps formatting, rejects unknown paths',
     expect(run('set', 'deploy.nope', 'x').status).toBe(1)
     expect(run('clear', 'deploy.fqdn').status).toBe(0)
     expect(run('get', 'deploy.fqdn').stdout.trim()).toBe('')
-    expect(readFileSync(join(dir, 'app.config.json'), 'utf8')).toBe(JSON.stringify(template, null, 2) + '\n')
+    expect(readFileSync(join(dir, 'app.config.json'), 'utf8')).toBe(JSON.stringify({ ...template, deploy: { ...template.deploy, fqdn: '' } }, null, 2) + '\n')
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

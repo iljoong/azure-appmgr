@@ -384,7 +384,7 @@ $gwOut.fqdn.value
    ```
 
    스크립트가 앱 디렉터리에서 ACR 이미지를 빌드하고 internal Container App으로 배포한 뒤 `deploy.fqdn`에 주소를 씁니다. 설정과 제한은 [스타터 배포 절차](../apps/starter-template/.github/skills/azure-deploy/SKILL.md)를 참고하세요.
-4. 배포 스크립트가 출력한 `gwctl apps set --app-id <app> --static-upstream https://<deploy.fqdn> --dry-run`을 확인하고, `--dry-run` 없이 실행해 승인합니다. CLI가 없으면 `/gw/dev`에서, 운영 앱이면 관리자가 `/gw/admin`에서 주소를 갱신합니다. 게이트웨이를 다시 배포할 필요는 없습니다.
+4. 배포 스크립트가 출력한 `gwctl apps set <app> --static-upstream https://<deploy.fqdn> --dry-run`을 확인하고, `--dry-run` 없이 실행해 승인합니다. CLI가 없으면 `/gw/dev`에서, 운영 앱이면 관리자가 `/gw/admin`에서 주소를 갱신합니다. 게이트웨이를 다시 배포할 필요는 없습니다.
 
 ## 8. GitHub Actions로 릴리스
 

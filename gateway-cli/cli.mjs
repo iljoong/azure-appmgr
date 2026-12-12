@@ -31,11 +31,11 @@ async function main(args) {
   if (help) return console.log(help)
   const [group, action, arg] = args
   const commands = { list: 2, show: 3, config: 3 }
-  const change = group === 'apps' && ['create', 'set'].includes(action) ? await parseChange(args.slice(2)) : null
+  const change = group === 'apps' && ['add', 'set'].includes(action) ? await parseChange(args.slice(2)) : null
   const writing = change && !change.dryRun
   const authCommand = group === 'auth' && ['login', 'logout'].includes(action) && args.length === 2
   if (!change && !authCommand && (group !== 'apps' || !Object.hasOwn(commands, action) || args.length !== commands[action])) throw new CliError(usage)
-  if (writing && !(process.stdin.isTTY && process.stderr.isTTY)) throw new CliError('변경에는 사람이 제어하는 TTY가 필요합니다.')
+  if (writing && !change.noConfirm && !(process.stdin.isTTY && process.stderr.isTTY)) throw new CliError('변경에는 사람이 제어하는 TTY가 필요합니다.')
   const config = validateConfig(await load(join(homedir(), '.gwctl', 'config.json'), '~/.gwctl/config.json 파일을 읽을 수 없습니다.'))
   if (writing && !config.allowApply) throw new CliError('로컬 설정에서 쓰기가 비활성화되어 있습니다 (allowApply).')
   const auth = await openAuth(config)
@@ -46,7 +46,8 @@ async function main(args) {
   }
   const client = createClient(config, auth.getToken)
   if (change) {
-    const result = await changeApp(client, action, change.app, change.fields, writing ? approve : undefined)
+    const confirm = change.noConfirm ? () => true : approve
+    const result = await changeApp(client, action, change.app, change.fields, writing ? confirm : undefined)
     if (result.applied === false) throw new CliError('변경을 취소했습니다.')
     console.log(format(result))
   } else console.log(format((await client.read(arg, action === 'config')).data))

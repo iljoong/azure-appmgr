@@ -12,13 +12,13 @@
 |---|---|---|
 | 1. 다운로드 | 템플릿 압축을 풀고 `npm install` | `npm install` |
 | 2. 앱 정보 수정 | [앱 정보 설정](#앱-정보-설정)에 따라 직접 수정 | `node scripts/app-config.mjs validate` |
-| 3. 앱 등록 | [게이트웨이 앱 등록](#게이트웨이-앱-등록) | `gwctl apps create` 또는 `/gw/dev` |
+| 3. 앱 등록 | [게이트웨이 앱 등록](#게이트웨이-앱-등록) | `gwctl apps add` 또는 `/gw/dev` |
 | 4. 로컬 개발 | 게이트웨이와 페어링해 실제 로그인·API로 개발 | `local-dev` 스킬, `npm run dev` |
-| 5. 배포 | Azure Container Apps에 배포하고 `staticUpstream` 갱신 | `azure-deploy` 스킬, `pwsh scripts/deploy.ps1` |
+| 5. 배포 | Azure Container Apps에 배포하고 `staticUpstream` 갱신 | `azure-deploy` 스킬, `pwsh .github\skills\azure-deploy\scripts\deploy.ps1` |
 
 로컬 개발과 배포는 각 스킬(`.github/skills/<name>/SKILL.md`)에서 안내합니다.
 
-공통 실행 도구는 `scripts`, 배포 템플릿은 `.github\skills\azure-deploy\assets\app.bicep`에 있습니다. `Dockerfile`과 `nginx.conf.template`은 저장소 루트에 유지합니다.
+공통 실행 도구는 `scripts`, 배포 스크립트와 템플릿은 각각 `.github\skills\azure-deploy\scripts\deploy.ps1`과 `.github\skills\azure-deploy\assets\app.bicep`에 있습니다. `Dockerfile`과 `nginx.conf.template`은 저장소 루트에 유지합니다.
 
 ## 앱 정보 설정
 
@@ -32,7 +32,7 @@
 
 ```powershell
 $config = Get-Content -Raw app.config.json | ConvertFrom-Json
-gwctl apps create --app-id $config.app --display-name $config.displayName --dry-run
+gwctl apps add $config.app --display-name $config.displayName --dry-run
 ```
 
 대상 Gateway와 값을 확인한 후 사람이 `--dry-run` 없이 다시 실행해 승인합니다. 이미 있는 개발 앱은 `gwctl apps set`으로 필요한 필드만 변경합니다.
@@ -47,7 +47,7 @@ CLI가 없으면 `/gw/dev`를 사용하고, 개발자 권한이 없거나 운영
    ```powershell
    $config = Get-Content -Raw app.config.json | ConvertFrom-Json
    $changes = ConvertTo-Json -Compress @{ apis = $config.apis }
-   gwctl apps set --app-id $config.app --json $changes --dry-run
+   gwctl apps set $config.app --json $changes --dry-run
    ```
 3. 앱의 API 목록을 반영한 뒤 로컬 페어링을 통해 API 호출을 확인합니다.
 

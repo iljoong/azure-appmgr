@@ -17,19 +17,22 @@ function normalize(key, value) {
 }
 
 export async function parseChange(args) {
-  const options = Object.fromEntries(['app-id', 'display-name', 'description', 'static-upstream', 'json'].map(k => [k, { type: 'string' }]))
+  const options = Object.fromEntries(['display-name', 'description', 'static-upstream', 'json'].map(k => [k, { type: 'string' }]))
   options.api = { type: 'string', multiple: true }
   options['dry-run'] = { type: 'boolean' }
+  options['no-confirm'] = { type: 'boolean' }
   let parsed
-  try { parsed = parseArgs({ args, options, tokens: true }) }
+  try { parsed = parseArgs({ args, options, tokens: true, allowPositionals: true }) }
   catch { throw new CliError('알 수 없는 옵션 또는 누락된 값입니다. gwctl --help를 확인하세요.') }
-  const { values, tokens } = parsed
+  const { values, positionals, tokens } = parsed
   const seen = new Set()
-  for (const { name } of tokens) {
+  for (const { kind, name } of tokens) {
+    if (kind !== 'option') continue
     if (name !== 'api' && seen.has(name)) throw new CliError(`--${name} 옵션이 중복되었습니다.`)
     seen.add(name)
   }
-  const app = checkApp(values['app-id'])
+  if (positionals.length !== 1) throw new CliError('앱 ID 한 개를 지정하세요. gwctl --help를 확인하세요.')
+  const app = checkApp(positionals[0])
   const fields = {}
   function add(key, value) {
     if (Object.hasOwn(fields, key)) throw new CliError(`${key} 값이 중복되었습니다.`)
@@ -50,12 +53,12 @@ export async function parseChange(args) {
   for (const [flag, key] of Object.entries({ 'display-name': 'displayName', description: 'description', api: 'apis', 'static-upstream': 'staticUpstream' })) {
     if (values[flag] !== undefined) add(key, values[flag])
   }
-  return { app, fields, dryRun: values['dry-run'] ?? false }
+  return { app, fields, dryRun: values['dry-run'] ?? false, noConfirm: values['no-confirm'] ?? false }
 }
 
 export async function changeApp(client, action, app, fields, approve) {
   checkApp(app)
-  const creating = action === 'create'
+  const creating = action === 'add'
   if (!creating && (action !== 'set' || !Object.keys(fields).length)) throw new CliError('set에는 변경할 필드가 필요합니다.')
   const entries = Object.entries(fields).map(([k, v]) => [k, normalize(k, v)])
   let current

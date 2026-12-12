@@ -43,7 +43,7 @@
 | `apis` | 이 앱이 호출할 수 있는 API 이름 목록(카탈로그에 등록된 것만) |
 | `staticUpstream` | 배포된 앱 주소 `https://<app-fqdn>`. 배포 전에는 비어 있음 |
 
-레지스트리는 관리 화면(`<gateway-url>/gw/admin`, `Gateway.Admin` 역할 필요)에서 관리자가 변경하며 게이트웨이 재배포는 필요 없습니다(캐시 TTL 기본 30초). 개발 앱은 `/gw/dev`나 `gwctl apps create/set`으로도 관리합니다. CLI 수정은 지정한 필드만 변경합니다.
+레지스트리는 관리 화면(`<gateway-url>/gw/admin`, `Gateway.Admin` 역할 필요)에서 관리자가 변경하며 게이트웨이 재배포는 필요 없습니다(캐시 TTL 기본 30초). 개발 앱은 `/gw/dev`나 `gwctl apps add/set`으로도 관리합니다. CLI 수정은 지정한 필드만 변경합니다.
 
 ## 4. 로컬 개발(개발 페어링)
 

@@ -40,7 +40,7 @@
 | `/app/<app>/`이 404 | 앱이 미등록·비활성, 또는 `members`/`access`로 접근 불가 |
 | 배포 후에도 502/연결 오류 | `staticUpstream`이 실제 FQDN과 일치하는지(내부 도메인 `.internal.`) 관리자에게 확인 |
 
-## 3. Azure 배포(`pwsh scripts/deploy.ps1`)
+## 3. Azure 배포(`pwsh .github\skills\azure-deploy\scripts\deploy.ps1`)
 
 | 증상 | 조치 |
 |---|---|
@@ -50,4 +50,5 @@
 | `Container App '<app>' already exists and was not deployed from this project.` | 같은 이름의 다른 앱을 덮어쓰지 않으려는 보호 장치(`deploy.fqdn`이 비어 있음). 내 앱이 확실할 때만 `-Force`, 아니면 앱 이름 변경 |
 | `Container App '<app>' already exists with FQDN '<x>' which does not match deploy.fqdn '<y>'.` | 같은 이름의 앱이 이미 있고 FQDN이 `deploy.fqdn`과 다름(앱 이름을 바꾸고 `deploy.fqdn`을 지우지 않았거나, 다른 팀 앱). 내 앱이면 `-Force`, 아니면 앱 이름 변경 후 `node scripts/app-config.mjs clear deploy.fqdn` |
 | `ACR build failed.` | ACR build 권한과 빌드 로그 확인. 로컬에서 `npm run verify` 먼저 통과시킴 |
+| ACR 로그 출력 중 `UnicodeEncodeError` / `'charmap' codec can't encode ...` | 로컬 Azure CLI 출력 오류와 원격 빌드 실패를 구분. 출력된 build ID로 `az acr task show-run --registry <registry> --run-id <build-id> --query "{status:status,images:outputImages}" -o json` 조회. 실행 중이면 완료를 기다리고, `Succeeded`이면 동일 작업의 앱·태그·digest를 확인해 이미지를 재사용. 전체 `deploy.ps1` 재실행은 새 빌드를 만들므로, 스크립트의 구독·기존 앱 소유권 보호 조건을 유지한 채 digest 조회 이후 배포·FQDN 저장 단계를 이어서 실행. `-Tag` 지정만으로는 빌드를 생략할 수 없음 |
 | `Container App deployment failed.` | 리소스 그룹 배포 권한, 환경·workload profile 이름 확인. pull 관리 ID에 이 앱 이름의 AcrPull이 필요하면 관리자에게 요청 |

@@ -82,10 +82,10 @@ gwctl auth login
 gwctl apps list
 gwctl apps show todo-x
 gwctl apps config todo-x
-gwctl apps create --app-id todo-x --display-name "할 일" --dry-run
-gwctl apps set --app-id todo-x --description "팀 할 일" --dry-run
-gwctl apps set --app-id todo-x --json '{"apis":[],"staticUpstream":null}' --dry-run
-gwctl apps set --app-id todo-x --json '@changes.json' --dry-run
+gwctl apps add todo-x --display-name "할 일" --dry-run
+gwctl apps set todo-x --description "팀 할 일" --dry-run
+gwctl apps set todo-x --json '{"apis":[],"staticUpstream":null}' --dry-run
+gwctl apps set todo-x --json '@changes.json' --dry-run
 gwctl auth logout
 ```
 
@@ -109,14 +109,21 @@ gwctl auth logout
 
 ## 사람이 변경을 적용할 때
 
-`create`는 앱 ID만 있어도 됩니다. 생략하면 표시명은 앱 ID, 설명은 빈 문자열, `apis`는 `[]`, `staticUpstream`은 `null`입니다. 기존 앱에는 `set`으로 지정한 필드만 변경합니다. `--api <이름>`을 반복해 **목록 전체를 교체**하거나 JSON에서 `apis: []`로 비울 수 있습니다. `staticUpstream: null`은 배포 연결 해제입니다. JSON은 `displayName`, `description`, `icon`, `iconColor`, `members`, `apis`, `staticUpstream`을 받으며 플래그와 같은 필드를 중복 지정할 수 없습니다. 대상 앱 ID는 항상 `--app-id`로 지정합니다.
+`add`는 앱 ID만 있어도 됩니다. 생략하면 표시명은 앱 ID, 설명은 빈 문자열, `apis`는 `[]`, `staticUpstream`은 `null`입니다. 기존 앱에는 `set`으로 지정한 필드만 변경합니다. `--api <이름>`을 반복해 **목록 전체를 교체**하거나 JSON에서 `apis: []`로 비울 수 있습니다. `staticUpstream: null`은 배포 연결 해제입니다. JSON은 `displayName`, `description`, `icon`, `iconColor`, `members`, `apis`, `staticUpstream`을 받으며 플래그와 같은 필드를 중복 지정할 수 없습니다. 대상 앱 ID는 `show`·`config`와 같이 명령 바로 뒤에 지정합니다.
 
-`members`에는 서버가 확인할 수 있는 UPN 목록을 지정합니다. 생성 시 호출자는 자동으로 추가되며, 개발자는 수정 시 본인을 제거할 수 없습니다. 표시되지 않는 OID 멤버는 보존합니다. `icon`과 `iconColor`는 Web과 같은 내장 값을 사용하며 `auto`로 초기화할 수 있습니다.
+`members`에는 서버가 확인할 수 있는 UPN 목록을 지정합니다. 앱을 추가하면 호출자는 자동으로 멤버가 되며, 개발자는 수정 시 본인을 제거할 수 없습니다. 표시되지 않는 OID 멤버는 보존합니다. `icon`과 `iconColor`는 Web과 같은 내장 값을 사용하며 `auto`로 초기화할 수 있습니다.
 
 관리자가 `/gw/admin`의 API 카탈로그에서 **개발 앱 연결 허용**을 켠 관리 ID API(예: `openai`)는 개발자가 직접 연결할 수 있습니다. 미허용 API의 신규 연결은 Web과 CLI에서 모두 관리자만 할 수 있으며 개발자에게는 403 `API_REQUIRES_ADMIN`이 반환됩니다. `--dry-run`은 이 쓰기 정책을 검증하지 않습니다. 개발 앱의 `If-Match`는 앱 버전을 보호하며 별도 API 카탈로그 항목까지 잠그지는 않습니다.
 
 실제 변경은 로컬 설정에서 `allowApply`를 `true`로 지정하고 사람이 제어하는 터미널에서 `--dry-run`을 빼고 실행하세요. 앱 ID, 계정 OID, 테넌트, Gateway, ETag와 전송할 JSON을 다시 확인한 뒤 앱 ID를 입력합니다. 승인 후에만 조회에 사용한 계정으로 변경 요청을 보냅니다.
 
-별도 `diff`/`apply` 명령은 없습니다. 변경이 없으면 쓰지 않습니다. `create`는 중복(`409`)이면 수정하지 않고, `set`은 앱이 없거나 보이지 않을 때(`404`) 생성하지 않습니다. 조회 후 버전 충돌(`412`)이면 최신 상태를 다시 확인하세요. 자동 재시도하지 않습니다.
+`add`와 `set`에 `--no-confirm`을 지정하면 앱 ID 입력 없이 바로 적용하며 대화형 터미널 없이도 실행할 수 있습니다. `allowApply: true`와 기존 인증·권한 검사는 그대로 필요하고 ETag 충돌 방지도 유지합니다. `--dry-run`과 함께 지정하면 변경하지 않고 미리 보기만 출력합니다.
+
+```powershell
+gwctl apps add todo-x --no-confirm
+gwctl apps set todo-x --description "팀 할 일" --no-confirm
+```
+
+별도 `diff`/`apply` 명령은 없습니다. 변경이 없으면 쓰지 않습니다. `add`는 중복(`409`)이면 수정하지 않고, `set`은 앱이 없거나 보이지 않을 때(`404`) 생성하지 않습니다. 조회 후 버전 충돌(`412`)이면 최신 상태를 다시 확인하세요. 자동 재시도하지 않습니다.
 
 **AI와 같은 OS 계정에서 실행한다면** TTY나 `allowApply`가 독립적인 승인 경계는 아닙니다. 독립 승인이 필요하면 관리 역할의 `gwctl` 인증 캐시를 AI 실행 환경과 공유하지 말고 브라우저 관리 화면에서 적용하세요. CLI 접근을 철회하려면 `MANAGEMENT_API_ENABLED=false`인 리비전으로 전환하고, Bearer 인증이 켜진 이전 리비전과 라벨 URL도 비활성화하거나 접근을 차단하세요. 이 설정은 쿠키 기반 관리 화면이나 페어링 권한을 바꾸지 않습니다.
