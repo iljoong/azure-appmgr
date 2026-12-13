@@ -16,11 +16,12 @@ function normalize(key, value) {
   throw new CliError(`${key} 값이 올바르지 않습니다.`)
 }
 
-export async function parseChange(args) {
+export async function parseChange(args, action) {
   const options = Object.fromEntries(['display-name', 'description', 'static-upstream', 'json'].map(k => [k, { type: 'string' }]))
   options.api = { type: 'string', multiple: true }
   options['dry-run'] = { type: 'boolean' }
   options['no-confirm'] = { type: 'boolean' }
+  if (action === 'set') options['if-match'] = { type: 'string' }
   let parsed
   try { parsed = parseArgs({ args, options, tokens: true, allowPositionals: true }) }
   catch { throw new CliError('알 수 없는 옵션 또는 누락된 값입니다. gwctl --help를 확인하세요.') }
@@ -53,10 +54,14 @@ export async function parseChange(args) {
   for (const [flag, key] of Object.entries({ 'display-name': 'displayName', description: 'description', api: 'apis', 'static-upstream': 'staticUpstream' })) {
     if (values[flag] !== undefined) add(key, values[flag])
   }
-  return { app, fields, dryRun: values['dry-run'] ?? false, noConfirm: values['no-confirm'] ?? false }
+  const ifMatch = values['if-match']
+  if (ifMatch !== undefined && !/^(?:W\/)?"[\x21\x23-\x7e]+"$/.test(ifMatch)) {
+    throw new CliError('--if-match에는 미리 보기의 구체적인 ETag를 그대로 지정하세요.')
+  }
+  return { app, fields, dryRun: values['dry-run'] ?? false, noConfirm: values['no-confirm'] ?? false, ...(ifMatch && { ifMatch }) }
 }
 
-export async function changeApp(client, action, app, fields, approve) {
+export async function changeApp(client, action, app, fields, approve, ifMatch) {
   checkApp(app)
   const creating = action === 'add'
   if (!creating && (action !== 'set' || !Object.keys(fields).length)) throw new CliError('set에는 변경할 필드가 필요합니다.')
@@ -64,6 +69,9 @@ export async function changeApp(client, action, app, fields, approve) {
   let current
   try { current = await client.read(app) } catch (e) { if (!creating || e.status !== 404) throw e }
   if (creating && current) throw Object.assign(new CliError('409: 같은 ID의 앱이 이미 있습니다.'), { status: 409 })
+  if (ifMatch !== undefined && current?.etag !== ifMatch) {
+    throw Object.assign(new CliError('412: 미리 보기 이후 앱 버전이 변경되었습니다. 다시 확인하세요.'), { status: 412 })
+  }
   const before = {}, body = creating ? { app } : {}
   for (const [key, value] of entries) {
     if (current && isDeepStrictEqual(current.data[key], value)) continue

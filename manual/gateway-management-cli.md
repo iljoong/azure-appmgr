@@ -119,6 +119,8 @@ gwctl auth logout
 
 실제 변경은 로컬 설정에서 `allowApply`를 `true`로 지정하고 사람이 제어하는 터미널에서 `--dry-run`을 빼고 실행하세요. 앱 ID, 계정 OID, 테넌트, Gateway, ETag와 전송할 JSON을 다시 확인한 뒤 앱 ID를 입력합니다. 승인 후에만 조회에 사용한 계정으로 변경 요청을 보냅니다.
 
+`set --if-match <ETag>`를 사용하면 이전 `--dry-run` 결과의 `etag`와 현재 앱 버전이 같을 때만 변경할 수 있습니다. ETag 내부의 큰따옴표까지 포함해 전달하세요. 버전이 다르면 승인이나 쓰기 전에 `412`로 중단합니다.
+
 `add`와 `set`에 `--no-confirm`을 지정하면 앱 ID 입력 없이 바로 적용하며 대화형 터미널 없이도 실행할 수 있습니다. `allowApply: true`와 기존 인증·권한 검사는 그대로 필요하고 ETag 충돌 방지도 유지합니다. `--dry-run`과 함께 지정하면 변경하지 않고 미리 보기만 출력합니다.
 
 ```powershell

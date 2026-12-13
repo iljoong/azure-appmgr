@@ -23,7 +23,7 @@
 | 4 | (공용 네트워크 차단 구독) Key Vault private DNS 영역·private endpoint | `infra/private-dns-zone.bicep`, `infra/keyvault.bicep` |
 | 5 | client secret을 Key Vault에 등록 | `az ad app credential reset` → `infra/keyvault-secret.bicep` |
 | 6 | 이미지 빌드(ACR) | `az acr build` |
-| 7 | 레지스트리 Storage(테이블 `apps`, `apis`, 필요 시 private endpoint) | `infra/registry.bicep` |
+| 7 | 레지스트리 Storage(테이블 `apps`, `apis`, 선택: Table private endpoint·소스 업로드 Blob) | `infra/registry.bicep` |
 | 8 | 게이트웨이 Container App | `infra/gateway.bicep` |
 | 9 | 정적 앱 이미지 pull 권한과 Container App | `infra/identity.bicep`(또는 기존 ID), 스타터 `scripts/deploy.ps1` |
 | 10 | 레지스트리에 API·앱 등록 | `/gw/admin` (또는 seed 스크립트) |
@@ -227,6 +227,8 @@ try {
 
 ```powershell
 $registryArgs = @("prefix=$prefix", "location=$location", "gatewayPrincipalId=$gatewayPrincipalId")
+# 소스 업로드 인프라가 필요한 신규 설치에서만 다음 줄의 주석 해제
+# $registryArgs += 'enableSourceUploads=true'
 # Private endpoint가 필요할 때만 $peSubnetId와 VNet에 연결된 Table DNS 영역의 ID를 준비
 if ($peSubnetId -and $tableZoneId) {
   $registryArgs += @("privateEndpointSubnetId=$peSubnetId", "privateDnsZoneId=$tableZoneId")
@@ -239,6 +241,8 @@ $tableEndpoint = $reg.tableEndpoint.value
 사설 경로라면 `$peSubnetId`는 4.4대로 조회하고, `$tableZoneId`는 기존 `privatelink.table.core.windows.net` 영역의 리소스 ID를 사용합니다. 영역이 없다면 `Invoke-Bicep infra\private-dns-zone.bicep @('zoneName=privatelink.table.core.windows.net', "vnetId=$vnetId")`의 `zoneId.value`를 사용합니다. 이 두 값은 배포 명령 전에 준비하세요.
 
 **확인:** `$tableEndpoint`는 `https://<storage-account>.table.core.windows.net/`입니다. 계정 이름은 접두사에서 하이픈을 뺀 뒤 최대 18자로 자르고 `reg`를 붙인 소문자이며, 전역에서 고유해야 합니다.
+
+소스 업로드 옵션을 사용했다면 `$reg.uploadContainerUrl.value`가 `https://<storage-account>.blob.core.windows.net/upload`인지 확인합니다. 이미 생성된 Storage 계정에 추가하려면 기존 계정 설정을 재적용하지 않는 [소스 업로드 스토리지 절차](../infra/README.md#소스-업로드-스토리지)를 사용하세요.
 
 ### 4.8 게이트웨이
 
@@ -385,6 +389,47 @@ $gwOut.fqdn.value
 
    스크립트가 앱 디렉터리에서 ACR 이미지를 빌드하고 internal Container App으로 배포한 뒤 `deploy.fqdn`에 주소를 씁니다. 설정과 제한은 [스타터 배포 절차](../apps/starter-template/.github/skills/azure-deploy/SKILL.md)를 참고하세요.
 4. 배포 스크립트가 출력한 `gwctl apps set <app> --static-upstream https://<deploy.fqdn> --dry-run`을 확인하고, `--dry-run` 없이 실행해 승인합니다. CLI가 없으면 `/gw/dev`에서, 운영 앱이면 관리자가 `/gw/admin`에서 주소를 갱신합니다. 게이트웨이를 다시 배포할 필요는 없습니다.
+
+### 7.1 Blob 소스 클라우드 배포 검증
+
+다음 Bash 절차는 **운영자 검증용**입니다. 이미 업로드한 `tar.gz`로 ACR Task 빌드 → ACA 신규 배포 → Gateway 연결을 확인합니다. 업로드·SAS 발급을 반복하거나 배포 API·작업자를 설치하지 않습니다.
+
+- Bash(Windows는 Git Bash), Azure CLI와 Bicep, `jq`, [`apps set --if-match`를 지원하는 로그인된 gwctl](gateway-management-cli.md#사람이-변경을-적용할-때)이 필요합니다. Azure 운영자 계정은 대상 Task 실행·조회, ACR 이미지 목록과 메타데이터 조회, ACA 배포 및 pull ID 연결 권한이 있어야 합니다. 스크립트는 Azure 로그인이나 기본 구독을 바꾸지 않습니다.
+- `ikgwreg/upload`에 Dockerfile이 아카이브 루트에 있는 신뢰할 수 있는 테스트 소스를 올립니다. 앱의 `app.config.json`에 설정된 앱 ID는 아래 `app`과 같아야 하며, 컨테이너는 `8080`과 `/healthz`, `/app/<앱 ID>/`를 제공해야 합니다.
+- 사전 등록한 전용 ACR Task는 `blob_url`과 `image_name`을 받고 `:<runId>` 태그를 push해야 합니다. Task 자체 관리 ID에 `ikgwreg/upload` 범위 `Storage Blob Data Reader`와 Storage 접근 경로가 있어야 합니다. Gateway에 부여한 Blob 역할은 Task에 공유되지 않습니다. Task가 `:latest`도 push한다면 반드시 새 검증 저장소를 사용합니다.
+- ACR 저장소와 ACA 앱에 아직 없는 고유한 검증 ID를 사용하고, 해당 ID를 **주소가 비어 있는 개발 앱**으로 Gateway에 미리 등록합니다. ACA는 대상 Gateway가 도달할 수 있는 환경에 배포합니다. 앱 pull 관리 ID에는 해당 ACR 저장소에 대한 pull 권한이 필요합니다. 같은 ID로 다른 배포나 레지스트리 변경을 동시에 진행하지 마세요.
+
+저장소 루트의 Bash에서 실제 값으로 바꾸어 실행합니다. JSON은 각 단계가 성공했을 때만 다음 단계에 사용하세요.
+
+```bash
+export AZURE_SUBSCRIPTION_ID='<subscription-guid>'
+export ACR_NAME='<acr-name>'
+export ACR_TASK_NAME='build-private-blob'
+export STORAGE_ACCOUNT='ikgwreg'
+export ACA_RESOURCE_GROUP='<aca-resource-group>'
+export ACA_ENVIRONMENT='<aca-environment>'
+export APP_PULL_IDENTITY_ID='/subscriptions/<guid>/resourceGroups/<rg>/providers/Microsoft.ManagedIdentity/userAssignedIdentities/<name>'
+export GATEWAY_ORIGIN='https://<gateway-host>'
+app='verify-spa-01'
+blob='verify-spa-01.tar.gz'
+results=$(mktemp -d)
+printf '검증 결과 경로: %s\n' "$results"
+
+# 1. ACR Task를 실행하고, 실행별 태그의 실제 게시 digest를 확인합니다.
+bash infra/scripts/verify-acr-blob-build.sh --apply "$app" "$blob" > "$results/build.json"
+
+# 2. what-if에서 테스트 앱 1개만 Create인지 확인한 뒤 적용합니다.
+bash infra/scripts/verify-aca-deploy.sh "$results/build.json"
+bash infra/scripts/verify-aca-deploy.sh --apply "$results/build.json" > "$results/aca.json"
+
+# 3. 빈 staticUpstream에 대한 PATCH를 미리 보고 대화형으로 승인합니다.
+bash infra/scripts/verify-gateway-link.sh "$results/aca.json"
+bash infra/scripts/verify-gateway-link.sh --apply "$results/aca.json"
+```
+
+ACA에 워크로드 프로필이 필요하면 `ACA_WORKLOAD_PROFILE`을 지정합니다. 상태 조회는 기본 10초 간격이며, ACR 실행 접수와 ARM 배포 반환 이후 각각 최대 30분과 8분간 상태를 확인합니다(`VERIFY_POLL_INTERVAL_SECONDS`, `VERIFY_TIMEOUT_SECONDS`로 조정). 폴링이 종료되어도 Azure 작업을 자동 취소하거나 이미 만든 리소스를 삭제하지 않습니다. 재실행하기 전에 출력된 run ID와 Azure 리소스 상태를 확인하세요.
+
+Gateway 적용에는 `allowApply: true`와 대화형 터미널이 필요합니다. 스크립트 내부 미리 보기의 ETag와 적용할 앱 버전이 다르면 중단합니다. 승인 화면에서 Gateway와 `before.staticUpstream: null`을 확인합니다. 적용 후 출력된 `/app/<앱 ID>/`를 로그인한 브라우저에서 열어 화면과 JS·CSS 요청까지 확인합니다. 레지스트리에 주소가 저장됐다는 것만으로 브라우저 검증을 통과한 것은 아닙니다. 실제 배포·연결 및 브라우저 확인 결과는 Git에 포함하지 않는 `infra/deployments.md`에 기록하고, 검증용 앱·이미지·Blob은 확인을 마친 뒤 정리합니다.
 
 ## 8. GitHub Actions로 릴리스
 
