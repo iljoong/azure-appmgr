@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { adminPage } from './admin-page.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
-import { memberForUser, reconcileMembers } from './registry/members.mjs'
 import { canDevelop, isAdmin, serializeApi, serializeApp, serializeStoredApp } from './registry/registry.mjs'
 
 const adminScript = new URL('../public/admin.js', import.meta.url)
@@ -11,11 +10,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
   if (!isAdmin(caller.session.user)) return fail(res, 403, 'ADMIN_REQUIRED')
   const actor = caller.session.user.username
   const audit = (action, target) => log(JSON.stringify({ audit: 'registry', actor, action, target }))
-  const membersFor = (input, existing) => {
-    const self = memberForUser(caller.session.user)
-    const known = self?.upn ? [...(registry.knownMembers ?? []), self] : registry.knownMembers
-    return reconcileMembers(input, existing, known)
-  }
+  const membersFor = (input, existing) => registry.reconcileMembers(input, existing, caller.session.user)
 
   if (pathname === '/gw/admin' || pathname === '/gw/admin.js') {
     if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD')
@@ -61,7 +56,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
       if (body.access === undefined) return fail(res, 400, 'INVALID_APP', { field: 'access' })
       const base = serializeStoredApp(existing)
       delete base.etag
-      const members = membersFor(body.members, existing.members)
+      const members = await membersFor(body.members, existing.members)
       const record = await registry.updateApp({ ...base, stage: 'live', access: body.access, members, enabled: body.enabled ?? true }, actor, etag)
       audit('promote-app', name)
       await devSessions?.revokeWhere(name, user => !canDevelop(record, user))
@@ -93,7 +88,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
         return json(res, 200, serializeApi(record), { ETag: record.etag })
       }
       if (existing && etag !== existing.etag) return fail(res, 412, 'RECORD_MODIFIED')
-      input.members = membersFor(body.members, existing?.members)
+      input.members = await membersFor(body.members, existing?.members)
       const { icon = existing?.icon, iconColor = existing?.iconColor } = input
       input.icon = icon
       input.iconColor = iconColor

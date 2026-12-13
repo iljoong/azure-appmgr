@@ -72,4 +72,30 @@ test('file concurrent create', async () => {
     assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
     assert.equal(results.find(r => r.status === 'rejected').reason.code, 'APP_EXISTS')
   })
+
+})
+
+test('member directory survives app writes and restart, including an explicitly empty directory', async () => {
+    await withDir(async dir => {
+      const path = join(dir, 'registry.json')
+      const store = createFileStore(path)
+      assert.equal(await store.getMemberDirectory(), undefined)
+      const members = [{ oid: '11111111-1111-1111-1111-111111111111', upn: 'ann@example.org' }]
+      const tag = await store.saveMemberDirectory({ members }, '"empty"')
+      await store.putApp({ app: 'todos' })
+      await store.putApi({ name: 'todo' })
+      assert.deepEqual(await createFileStore(path).getMemberDirectory(), { members, etag: tag })
+      await assert.rejects(store.saveMemberDirectory({ members: [] }, '"empty"'), { code: 'RECORD_MODIFIED' })
+      const emptyTag = await store.saveMemberDirectory({ members: [] }, tag)
+      assert.deepEqual(await createFileStore(path).getMemberDirectory(), { members: [], etag: emptyTag })
+    })
+  })
+
+test('only one concurrent directory creation succeeds', async () => {
+    await withDir(async dir => {
+      const store = createFileStore(join(dir, 'registry.json'))
+      const results = await Promise.allSettled([1, 2].map(() => store.saveMemberDirectory({ members: [] }, '"empty"')))
+      assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+      assert.equal(results.find(r => r.status === 'rejected').reason.code, 'RECORD_MODIFIED')
+    })
 })

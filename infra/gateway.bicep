@@ -20,6 +20,8 @@ param managementApiEnabled bool = false
 param managementCliClientId string = ''
 @description('Optional operator-verified user identities for adding app members by UPN. Does not grant membership.')
 param registryMemberDirectory { oid: string, upn: string }[] = []
+@description('Enable Graph UPN lookup. Requires a separately granted Graph User.Read.All application role on the gateway identity.')
+param registryMemberGraphEnabled bool = false
 @description('Key Vault secret URI of gateway-entra-client-secret (versionless).')
 param clientSecretUri string
 @description('Table endpoint output of registry.bicep, e.g. https://<account>.table.core.windows.net/.')
@@ -101,6 +103,7 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
               { name: 'MANAGEMENT_CLI_CLIENT_ID', value: managementCliClientId }
             ] : [])
             { name: 'REGISTRY_STORE', value: 'table' }
+            { name: 'REGISTRY_MEMBER_GRAPH_ENABLED', value: string(registryMemberGraphEnabled) }
             ...(!empty(registryMemberDirectory) ? [
               { name: 'REGISTRY_MEMBER_DIRECTORY', value: string(registryMemberDirectory) }
             ] : [])

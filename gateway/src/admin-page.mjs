@@ -1,4 +1,4 @@
-import { appIconFields, icon, uiPage } from './ui.mjs'
+import { appIconFields, appMemberFields, icon, uiPage } from './ui.mjs'
 
 export function adminPage(user) {
   return uiPage({ title: '게이트웨이 관리', user, page: 'admin', body: `
@@ -11,6 +11,7 @@ export function adminPage(user) {
   <button type="button" id="apps-tab" aria-controls="apps-list" aria-pressed="true">앱</button>
   <button type="button" id="dev-apps-tab" aria-controls="dev-apps-list" aria-pressed="false">앱(개발)</button>
   <button type="button" id="apis-tab" aria-controls="apis-list" aria-pressed="false">API 카탈로그</button>
+  <button type="button" id="members-tab" aria-controls="members-list" aria-pressed="false">멤버 디렉터리</button>
 </div>
 <p id="message" role="status" class="notice" hidden></p>
 <div class="registry-list">
@@ -51,7 +52,7 @@ export function adminPage(user) {
             <h3>접근 권한</h3>
             <label class="toggle"><input type="checkbox" name="enabled"><span>앱 활성화 <small>비활성 앱은 홈에서 숨겨집니다.</small></span></label>
             <label class="field"><span>볼 수 있는 사용자</span><select name="access"><option value="all">모든 로그인 사용자</option><option value="members">지정 멤버만</option></select></label>
-            <label class="field"><span>앱 멤버</span><textarea name="members" rows="2"></textarea><small>UPN을 한 줄에 하나씩 입력하세요. 다른 사용자를 추가하려면 운영자가 해당 UPN을 멤버 디렉터리에 등록해야 합니다. UPN 없는 멤버는 표시되지 않으며 저장해도 유지됩니다. 해당 멤버를 변경하려면 운영자에게 요청하세요.</small></label>
+            ${appMemberFields(user)}
           </section>
           <section class="form-group">
             <h3>연결 설정</h3>
@@ -76,6 +77,22 @@ export function adminPage(user) {
     </form>
   </section>
 </div>
+<section id="members-list" class="directory-panel" hidden aria-label="멤버 디렉터리">
+  <div class="panel-heading"><h2>멤버 디렉터리</h2><button class="button primary" type="button" id="directory-add">멤버 추가</button></div>
+  <p>동일한 Entra 테넌트의 사용자 UPN과 Object ID를 등록합니다. 디렉터리 등록 자체로 앱 접근 권한을 부여하지는 않습니다.</p>
+  <p id="directory-message" class="notice" role="status" hidden></p>
+  <div class="table-panel"><table id="members"><thead><tr><th scope="col">UPN</th><th scope="col">Object ID</th><th scope="col">편집</th></tr></thead><tbody></tbody></table></div>
+  <form id="directory-editor" class="editor-panel" hidden>
+    <div class="panel-heading"><h3 id="directory-title">멤버 추가</h3><button class="button compact icon-button" type="button" id="directory-cancel" aria-label="멤버 편집 닫기" title="닫기">${icon('close')}</button></div>
+    <fieldset id="directory-fields">
+      <label class="field"><span>UPN</span><input name="upn" required autocomplete="off" placeholder="user@example.org"></label>
+      <label class="field"><span>Object ID</span><input name="oid" autocomplete="off" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+      <p class="field-hint" id="directory-lookup-hint">OID를 비우면 Graph 조회가 필요합니다. 직접 입력할 때는 Entra 관리 센터에서 같은 테넌트의 UPN과 Object ID를 확인하세요.</p>
+    </fieldset>
+    <p id="directory-error" class="notice error" role="alert" hidden></p>
+    <div class="editor-actions"><button class="button danger" type="button" id="directory-delete" hidden>삭제</button><button class="button primary" type="submit" id="directory-save">변경 저장</button></div>
+  </form>
+</section>
 <dialog id="promote-dialog" aria-labelledby="promote-title">
   <form method="dialog" id="promote-form">
     <h2 id="promote-title">앱 등록</h2>

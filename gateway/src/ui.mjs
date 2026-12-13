@@ -14,6 +14,7 @@ const icons = {
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   promote: '<path d="m5 12 4 4L19 6"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 }
 export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${appIcons[name]?.[1] ?? icons[name]}</svg>`
 const productName = 'ACA 앱 매니저'
@@ -56,6 +57,8 @@ export function uiPage({ title, user, page, body }) {
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title>
 <link rel="stylesheet" href="/gateway.css">
 <script src="/gateway.js" defer></script>
+${page ? '<script src="/member-picker.js" defer></script>' : ''}
+${page === 'admin' ? '<script src="/member-directory.js" defer></script>' : ''}
 ${page ? `<script src="/gw/${page === 'admin' ? 'admin' : 'dev'}.js" defer></script>\n` : ''}</head>
 <body${page ? ` data-mode="${page}"` : ''}>${header(user, page)}
 ${page ? ['edit', 'collapse', page === 'admin' ? 'promote' : 'download'].map(name => `<template id="icon-${name}">${icon(name)}</template>`).join('') : ''}
@@ -77,6 +80,19 @@ export function appIconFields() {
           <select name="iconColor" aria-label="아이콘 색상"><option value="auto">색상: 자동</option>${options(Object.entries(appIconColors))}</select>
           ${templates}
         </fieldset>`
+}
+
+export function appMemberFields(user, developer = false) {
+  return `<div class="member-picker" id="app-members" data-self-upn="${escapeHtml(user.username)}" data-lock-self="${developer}">
+    <div class="member-heading"><span>앱 멤버</span><button class="button compact icon-button" type="button" id="member-add" aria-label="앱 멤버 추가" title="앱 멤버 추가" aria-controls="member-selection" aria-expanded="false">${icon('plus')}</button></div>
+    <ul class="member-lines" id="member-lines" aria-label="선택한 앱 멤버"></ul>
+    <div class="member-selection" id="member-selection" hidden>
+      <label class="field"><span>디렉터리 사용자 검색</span><input type="search" id="member-search" placeholder="UPN 검색" autocomplete="off"></label>
+      <div class="member-options" id="member-options" aria-label="추가할 사용자"></div>
+      <p id="member-status" role="status"></p><button class="button compact" type="button" id="member-retry" hidden>다시 불러오기</button>
+    </div>
+    <small>${developer ? '본인은 제거할 수 없습니다. ' : ''}+ 버튼으로 멤버 디렉터리의 사용자를 선택하세요. 디렉터리에 없는 사용자는 관리자에게 등록을 요청하세요. UPN 없는 기존 멤버는 표시되지 않으며 저장해도 유지됩니다.</small>
+  </div>`
 }
 
 export function homePage(session, apps, listError) {

@@ -32,6 +32,13 @@ export function createMemoryStore(data = { apps: [], apis: [] }) {
   const apis = kind('apis', 'name', 'API_EXISTS')
   return {
     data,
+    getMemberDirectory: async () => data.memberDirectory && { ...data.memberDirectory, etag: etagOf(data.memberDirectory) },
+    saveMemberDirectory: async (directory, etag) => {
+      const current = data.memberDirectory
+      if (!etag || (current ? etagOf(current) !== etag : etag !== '"empty"')) throw fail('RECORD_MODIFIED')
+      data.memberDirectory = directory
+      return etagOf(directory)
+    },
     getApp: async name => (await apps.list()).find(app => app.app === name),
     listApps: apps.list,
     listApis: apis.list,

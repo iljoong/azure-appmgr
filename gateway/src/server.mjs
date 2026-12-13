@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { handleAdmin } from './admin.mjs'
+import { handleMemberDirectory } from './member-directory.mjs'
 import { developerRoute, handleDeveloper } from './developer.mjs'
 import { permitsDelegated } from './management-policy.mjs'
 import { safeReturnTo } from './auth.mjs'
@@ -14,6 +15,8 @@ import { homePage } from './ui.mjs'
 
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS'])
 const uiAssets = new Map([
+  ['/member-picker.js', { file: new URL('../public/member-picker.js', import.meta.url), type: 'text/javascript' }],
+  ['/member-directory.js', { file: new URL('../public/member-directory.js', import.meta.url), type: 'text/javascript' }],
   ['/gateway.css', { file: new URL('../public/gateway.css', import.meta.url), type: 'text/css' }],
   ['/gateway.js', { file: new URL('../public/gateway.js', import.meta.url), type: 'text/javascript' }],
 ])
@@ -64,7 +67,7 @@ export function resolveCaller(req, { sessions, devSessions, cookieName }) {
   return session ? { kind: 'cookie', session } : undefined
 }
 
-export function createGatewayServer({ config, auth, sessions, devSessions, registry, releaseId, verifyManagementToken, now = Date.now, log = message => console.warn(message) }) {
+export function createGatewayServer({ config, auth, sessions, devSessions, registry, releaseId, verifyManagementToken, lookupMember, now = Date.now, log = message => console.warn(message) }) {
   const cookie = cookieName(config.secureCookies)
   // Browsers apply form-action to redirects after a form POST, so the logout
   // form must be allowed to follow /auth/logout's 303 to the Entra sign-out page.
@@ -188,7 +191,10 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
     const who = caller(req)
     if (!who) return loginResponse(req, res, pathname + search)
     if (!safeMethods.has(req.method) && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
-    const context = { caller: who, registry, devSessions, config, formAction, log }
+    const context = { caller: who, registry, devSessions, config, formAction, log, lookupMember }
+    if (pathname === '/gw/api/member-directory' || pathname.startsWith('/gw/api/member-directory/')) {
+      return handleMemberDirectory(req, res, pathname, context)
+    }
     return route ? handleDeveloper(req, res, route, context) : handleAdmin(req, res, pathname, context)
   }
 

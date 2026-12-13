@@ -63,6 +63,42 @@ test('delete rethrows other errors', async () => {
 
 const rejecting = statusCode => Object.assign(new Error('x'), { statusCode })
 
+test('member directory is separate from apps and conditionally persisted in the existing table', async () => {
+  let entity
+  const client = {
+    async *listEntities() {
+      yield { partitionKey: 'v1', data: JSON.stringify({ app: 'todos' }) }
+      if (entity) yield entity
+    },
+    async getEntity(partition, row) {
+      assert.equal(partition, 'member-directory-v1')
+      assert.equal(row, 'directory')
+      if (!entity) throw Object.assign(rejecting(404), { code: 'ResourceNotFound' })
+      return entity
+    },
+    async createEntity(input) {
+      if (entity) throw rejecting(409)
+      entity = { ...input, etag: 'e1' }
+      return entity
+    },
+    async updateEntity(input, mode, { etag }) {
+      assert.equal(mode, 'Replace')
+      if (etag !== entity.etag) throw rejecting(412)
+      entity = { ...input, etag: 'e2' }
+      return entity
+    },
+  }
+  const store = createTableStore({ createClient: () => client })
+  assert.equal(await store.getMemberDirectory(), undefined)
+  const members = [{ oid: '11111111-1111-1111-1111-111111111111', upn: 'ann@example.org' }]
+  assert.equal(await store.saveMemberDirectory({ members }, '"empty"'), 'e1')
+  assert.deepEqual(await store.getMemberDirectory(), { members, etag: 'e1' })
+  assert.deepEqual(await store.listApps(), [{ app: 'todos', etag: undefined }])
+  await assert.rejects(store.saveMemberDirectory({ members: [] }, '"empty"'), { code: 'RECORD_MODIFIED' })
+  assert.equal(await store.saveMemberDirectory({ members: [] }, 'e1'), 'e2')
+  await assert.rejects(store.saveMemberDirectory({ members }, 'e1'), { code: 'RECORD_MODIFIED' })
+})
+
 test('app point read distinguishes absent entities from a missing table or unavailable storage', async () => {
   let code = 'ResourceNotFound'
   let statusCode = 404

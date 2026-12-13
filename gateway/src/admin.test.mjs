@@ -202,7 +202,10 @@ test('admin page sets csp and contains no inline script', async t => {
   const page = await response.text()
   assert.match(page, /aria-label="Ann 프로필"/)
   assert.doesNotMatch(page, /id="dev-sessions"/)
-  assert.deepEqual(page.match(/<script[^>]*>[^<]*<\/script>/g), ['<script src="/gateway.js" defer></script>', '<script src="/gw/admin.js" defer></script>'])
+  assert.deepEqual(page.match(/<script[^>]*>[^<]*<\/script>/g), [
+    '<script src="/gateway.js" defer></script>', '<script src="/member-picker.js" defer></script>',
+    '<script src="/member-directory.js" defer></script>', '<script src="/gw/admin.js" defer></script>',
+  ])
   assert.ok(!/\son\w+=/.test(page))
   const script = await call('/gw/admin.js')
   assert.equal(script.status, 200)

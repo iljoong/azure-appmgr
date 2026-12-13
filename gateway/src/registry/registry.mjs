@@ -1,5 +1,5 @@
 import { isRegistryName, validateApi, validateApp } from './validate.mjs'
-import { guid, matchesOid, memberLabel, validateDirectory } from './members.mjs'
+import { guid, matchesOid, memberForUser, memberLabel, reconcileMembers, validateDirectory } from './members.mjs'
 
 const adminRole = 'Gateway.Admin'
 const developerRole = 'Gateway.Developer'
@@ -45,6 +45,7 @@ function withTimeout(promise, ms) {
 }
 
 export function createRegistry({ store, ttlMs = 30_000, loadTimeoutMs = 5_000, now = Date.now, staticUpstreamSuffix, knownMembers = [], log = () => {} }) {
+  const directorySeed = validateDirectory(knownMembers)
   let cache
   let loadedAt = -Infinity
   let loading
@@ -146,9 +147,37 @@ export function createRegistry({ store, ttlMs = 30_000, loadTimeoutMs = 5_000, n
     },
   }
 
+  async function getMemberDirectory() {
+    return authoritativeRead(async () => {
+      const record = await store.getMemberDirectory()
+      return record ? { members: validateDirectory(record.members), etag: record.etag } : { members: directorySeed, etag: '"empty"' }
+    })
+  }
+
   return {
     authoritative,
-    knownMembers: validateDirectory(knownMembers),
+    getMemberDirectory,
+    async saveMemberDirectory(members, etag) {
+      const directory = { members: validateDirectory(members) }
+      if (Buffer.byteLength(JSON.stringify(directory), 'utf16le') > 60_000) {
+        throw Object.assign(new Error('Directory too large'), { code: 'MEMBER_DIRECTORY_TOO_LARGE', status: 413, expose: true })
+      }
+      let next
+      try { next = await store.saveMemberDirectory(directory, etag) } catch (cause) {
+        if (cause?.code === 'RECORD_MODIFIED') throw cause
+        throw unavailable()
+      }
+      return { ...directory, etag: next }
+    },
+    async reconcileMembers(input, existing = [], user) {
+      const self = memberForUser(user)
+      const known = self?.upn ? [self] : []
+      if (Array.isArray(input) && input.every(upn => typeof upn === 'string' && memberLabel(upn))) {
+        const labels = new Set([...existing.map(memberLabel).filter(Boolean), ...known.map(memberLabel)].map(upn => upn.toLowerCase()))
+        if (input.some(upn => !labels.has(upn.toLowerCase()))) known.push(...(await getMemberDirectory()).members)
+      }
+      return reconcileMembers(input, existing, known)
+    },
     async getApp(name) { return (await ensure()).apps.get(name) },
     async getApi(name) { return (await ensure()).apis.get(name) },
     async listApps() { return [...(await ensure()).apps.values()] },

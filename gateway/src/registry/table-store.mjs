@@ -1,6 +1,7 @@
 import { TableClient } from '@azure/data-tables'
 
 const partitionKey = 'v1'
+const directoryPartition = 'member-directory-v1'
 
 const modified = () => Object.assign(new Error('record modified'), { code: 'RECORD_MODIFIED' })
 const exists = code => Object.assign(new Error('record exists'), { code })
@@ -17,6 +18,7 @@ export function createTableStore({
   async function list(client) {
     const result = []
     for await (const entity of client.listEntities()) {
+      if (entity.partitionKey === directoryPartition) continue
       try {
         result.push({ ...JSON.parse(entity.data), etag: entity.etag })
       } catch {
@@ -66,6 +68,27 @@ export function createTableStore({
   }
 
   return {
+    async getMemberDirectory() {
+      let entity
+      try { entity = await apps.getEntity(directoryPartition, 'directory') } catch (error) {
+        if (error.statusCode === 404 && error.code !== 'TableNotFound') return undefined
+        throw error
+      }
+      return { ...JSON.parse(entity.data), etag: entity.etag }
+    },
+    async saveMemberDirectory(directory, etag) {
+      if (!etag || etag === '*') throw modified()
+      const entity = { partitionKey: directoryPartition, rowKey: 'directory', data: JSON.stringify(withoutEtag(directory)) }
+      try {
+        const result = etag === '"empty"'
+          ? await apps.createEntity(entity)
+          : await apps.updateEntity(entity, 'Replace', { etag })
+        return result.etag
+      } catch (error) {
+        if ([404, 409, 412].includes(error.statusCode)) throw modified()
+        throw error
+      }
+    },
     async getApp(name) {
       let entity
       try {

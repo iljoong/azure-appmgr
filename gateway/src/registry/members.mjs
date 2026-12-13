@@ -58,12 +58,15 @@ export function reconcileMembers(input, existing = [], known = []) {
   for (const key of requested) {
     const stored = existingByUpn.get(key)
     if (stored) {
-      result.push(stored)
+      if (typeof stored === 'string' || !matchesOid(result, stored.oid)) result.push(stored)
       continue
     }
     const candidates = known.filter(m => typeof m === 'object' && m?.upn?.toLowerCase() === key && guid.test(m.oid))
     if (!candidates.length || new Set(candidates.map(m => m.oid.toLowerCase())).size !== 1) throw invalid()
-    result.push(candidates[0])
+    const member = candidates[0]
+    const sameOid = result.findIndex(item => typeof item === 'object' && item.oid.toLowerCase() === member.oid.toLowerCase())
+    if (sameOid >= 0) result[sameOid] = member
+    else result.push(member)
   }
   // The form cannot remove identities it cannot display. Resolution to the same OID replaces the hidden entry.
   for (const hidden of existing.filter(m => !memberLabel(m))) {

@@ -113,7 +113,7 @@ svg { flex: 0 0 auto; width: 1.25rem; height: 1.25rem; }
 .admin-heading h1 { font-size: clamp(1.75rem, 4vw, 2.55rem); }
 .admin-heading p { font-size: .9rem; }
 .heading-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
-.section-tabs { display: flex; gap: 1.12rem; margin-bottom: 1.3rem; border-bottom: 1px solid var(--line); }
+.section-tabs { display: flex; flex-wrap: wrap; gap: 1.12rem; margin-bottom: 1.3rem; border-bottom: 1px solid var(--line); }
 .section-tabs button { border: 0; border-bottom: 2px solid transparent; padding: .55rem .13rem; background: none; color: var(--muted); font-size: .91rem; }
 .section-tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .notice { background: var(--accent-wash); padding: .65rem .82rem; border-radius: 7px; color: #224d42; font-size: .86rem; margin-bottom: 1rem; }
@@ -161,6 +161,17 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .session-panel .table-panel, .session-panel button, .session-panel p { margin-top: .65rem; }
 .session-panel p { font-size: .8rem; }
 .session-panel p.error { color: #832c24; }
+.member-heading { display: flex; justify-content: space-between; align-items: center; gap: .5rem; font-size: .86rem; font-weight: 650; }
+.member-lines { list-style: none; padding: 0; margin: .5rem 0; }
+.member-line { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .3rem .55rem; margin-top: .3rem; border: 1px solid var(--line); border-radius: 7px; background: var(--white); font-size: .84rem; }
+.member-line span { overflow-wrap: anywhere; min-width: 0; }
+.member-line button { flex-shrink: 0; font-size: 1.1rem; }
+.member-selection { padding: .7rem; margin: .5rem 0; border: 1px solid var(--line); border-radius: 8px; background: var(--wash); }
+.member-options { display: flex; flex-direction: column; gap: .35rem; max-height: 14rem; overflow-y: auto; }
+.member-option { justify-content: start; white-space: normal; overflow-wrap: anywhere; }
+.member-picker > small, #member-status { display: block; color: var(--muted); font-size: .76rem; }
+.directory-panel { margin-bottom: 1.2rem; }
+.directory-panel > p { font-size: .86rem; }
 
 @media (max-width: 700px) {
   .app-grid { grid-template-columns: minmax(0, 1fr); }

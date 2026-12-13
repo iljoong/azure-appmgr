@@ -28,6 +28,13 @@ test('localhost origin disables secure cookies', () => {
   assert.equal(loadConfig({ ...base, GATEWAY_PUBLIC_ORIGIN: 'http://localhost:8080' }).secureCookies, false)
 })
 
+test('Graph member lookup is opt-in and pins a GUID tenant', () => {
+  assert.equal(loadConfig(base).memberGraphEnabled, false)
+  assert.throws(() => loadConfig({ ...base, REGISTRY_MEMBER_GRAPH_ENABLED: 'yes' }), /REGISTRY_MEMBER_GRAPH_ENABLED/)
+  assert.throws(() => loadConfig({ ...base, REGISTRY_MEMBER_GRAPH_ENABLED: 'true' }), /ENTRA_TENANT_ID/)
+  assert.equal(loadConfig({ ...base, ENTRA_TENANT_ID: '11111111-1111-1111-1111-111111111111', REGISTRY_MEMBER_GRAPH_ENABLED: 'true' }).memberGraphEnabled, true)
+})
+
 test('delegated auth is opt-in and uses the existing Web registration as its audience', () => {
   assert.equal(loadConfig(base).management.enabled, false)
   const env = {

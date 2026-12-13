@@ -6,6 +6,7 @@ import { parseEnv } from 'node:util'
 import { createAuth } from './src/auth.mjs'
 import { loadConfig } from './src/config.mjs'
 import { createManagementVerifier } from './src/management-auth.mjs'
+import { createGraphMemberLookup } from './src/graph-members.mjs'
 import { createDevSessionStore } from './src/dev-sessions.mjs'
 import { createFileStore } from './src/registry/file-store.mjs'
 import { createRegistry } from './src/registry/registry.mjs'
@@ -62,7 +63,8 @@ const sweeper = setInterval(() => {
 sweeper.unref()
 
 const verifyManagementToken = config.management.enabled ? createManagementVerifier(config.management) : undefined
-const server = createGatewayServer({ config, auth: createAuth(config, { credential }), sessions, devSessions, registry, releaseId, verifyManagementToken })
+const lookupMember = config.memberGraphEnabled ? createGraphMemberLookup({ credential, tenantId: config.tenantId }) : undefined
+const server = createGatewayServer({ config, auth: createAuth(config, { credential }), sessions, devSessions, registry, releaseId, verifyManagementToken, lookupMember })
 const host = process.env.HOST || (dev ? '127.0.0.1' : '0.0.0.0')
 const port = Number(process.env.PORT || (dev ? 8080 : 3000))
 

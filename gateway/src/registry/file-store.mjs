@@ -19,7 +19,7 @@ export function createFileStore(path) {
   async function read() {
     try {
       const data = JSON.parse(await readFile(path, 'utf8'))
-      return { apps: data.apps ?? [], apis: data.apis ?? [] }
+      return { ...data, apps: data.apps ?? [], apis: data.apis ?? [] }
     } catch (error) {
       if (error.code === 'ENOENT') return { apps: [], apis: [] }
       throw error
@@ -71,6 +71,22 @@ export function createFileStore(path) {
   }
 
   return {
+    async getMemberDirectory() {
+      const directory = (await read()).memberDirectory
+      return directory && withEtag(directory)
+    },
+    saveMemberDirectory(directory, etag) {
+      const result = queue.then(async () => {
+        const data = await read()
+        const current = data.memberDirectory
+        if (!etag || (current ? etagOf(current) !== etag : etag !== '"empty"')) throw modified()
+        data.memberDirectory = stored(directory)
+        await write(data)
+        return etagOf(data.memberDirectory)
+      })
+      queue = result.catch(() => {})
+      return result
+    },
     async getApp(name) {
       const app = (await read()).apps.find(row => row.app === name)
       return app && withEtag(app)

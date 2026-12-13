@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { developerPage } from './developer-page.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { developerPolicy } from './management-policy.mjs'
-import { memberForUser, reconcileMembers } from './registry/members.mjs'
+import { memberForUser } from './registry/members.mjs'
 import { canDevelop, isAdmin, isDeveloper, isMember, serializeApp, serializeStoredApp } from './registry/registry.mjs'
 
 const apiPattern = /^\/gw\/api\/dev\/(apps|apis)(?:\/([^/]+)(?:\/(dev-sessions|app\.config\.json))?)?$/
@@ -59,7 +59,6 @@ export async function handleDeveloper(req, res, { id, name, allow }, { caller, r
   const { actor, user, delegated } = policy
   const reads = delegated ? registry.authoritative : registry
   const self = memberForUser(user)
-  const known = self?.upn ? [...(registry.knownMembers ?? []), self] : registry.knownMembers
   if (!delegated && !isDeveloper(user)) return fail(res, 403, 'DEVELOPER_REQUIRED')
   const audit = target => {
     if (!delegated) log(JSON.stringify({ audit: 'registry', actor, action: id, target }))
@@ -85,7 +84,7 @@ export async function handleDeveloper(req, res, { id, name, allow }, { caller, r
       }
       await checkApiAdditions(registry.authoritative, body.apis, [], policy, delegated)
       if (!self) return fail(res, 400, 'MEMBER_REQUIRED')
-      const members = reconcileMembers(body.members, [], known)
+      const members = await registry.reconcileMembers(body.members, [], user)
       if (!isMember({ members }, user)) members.push(self)
       const record = await registry.createApp({ ...body, ...forced, members }, actor)
       audit(record.app)
@@ -120,7 +119,7 @@ export async function handleDeveloper(req, res, { id, name, allow }, { caller, r
       if (etag !== existing.etag) return fail(res, 412, 'RECORD_MODIFIED')
       const body = await readJson(req)
       validateChanges(body, false)
-      const members = reconcileMembers(body.members, existing.members, known)
+      const members = await registry.reconcileMembers(body.members, existing.members, user)
       if (!policy.canManage({ ...existing, members })) return fail(res, 400, 'MEMBER_REQUIRED')
       // The app ETag protects membership and stage, not a separate catalog row changed after this read.
       await checkApiAdditions(registry.authoritative, body.apis, existing.apis, policy, true)
@@ -135,7 +134,7 @@ export async function handleDeveloper(req, res, { id, name, allow }, { caller, r
       const etag = ifMatch(req)
       if (!etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
       if (etag !== existing.etag) return fail(res, 412, 'RECORD_MODIFIED')
-      const members = reconcileMembers(body.members, existing.members, registry.knownMembers)
+      const members = await registry.reconcileMembers(body.members, existing.members, user)
       if (!isAdmin(user) && !isMember({ members }, user)) return fail(res, 400, 'MEMBER_REQUIRED')
       await checkApiAdditions(registry.authoritative, body.apis, existing.apis, policy, false)
       const { icon = existing.icon, iconColor = existing.iconColor } = body

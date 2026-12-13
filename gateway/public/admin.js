@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id)
 const developer = document.body.dataset.mode === 'developer'
-const groups = developer ? ['apps'] : ['apps', 'dev-apps', 'apis']
+const groups = developer ? ['apps'] : ['apps', 'dev-apps', 'apis', 'members']
 const editorPanel = $('editor-panel')
 const editorHome = editorPanel.parentElement
 const editorRow = document.createElement('tr')
@@ -22,8 +22,15 @@ let editing
 let promoting
 let dirty = false
 let busy = false
+const directoryManager = developer ? undefined : window.createMemberDirectory({ call, message, failureText, isBusy: () => busy })
+const memberPicker = window.createMemberPicker({
+  root: $('app-members'),
+  loadOptions: () => call('GET', 'member-directory/options'),
+  onChange: () => { dirty = true },
+  isBusy: () => busy || Boolean(directoryManager?.isBusy()),
+})
 
-const isApp = group => group !== 'apis'
+const isApp = group => group === 'apps' || group === 'dev-apps'
 const recordKey = (group, record) => isApp(group) ? record.app : record.name
 const recordTitle = (group, record) => isApp(group) ? record.displayName : record.name
 const apiPath = (group, key) => `${developer ? 'dev/apps' : group === 'apis' ? 'apis' : 'apps'}/${encodeURIComponent(key)}`
@@ -56,7 +63,18 @@ function failureText(error) {
   if (error.status === 409 && error.code === 'APP_EXISTS') return '이미 사용 중인 앱 ID입니다.'
   if (error.code === 'MEMBER_REQUIRED') return '본인 계정을 앱 멤버에 포함하세요.'
   if (error.code === 'MEMBER_MIGRATION_REQUIRED') return '숨겨진 멤버가 있어 기존 UPN만 삭제하면 권한이 남을 수 있습니다. 운영자가 멤버를 이관한 뒤 다시 삭제하세요.'
-  if (error.code === 'INVALID_APP' && error.field === 'members') return '멤버 UPN을 확인하세요. 새 멤버의 UPN을 확인할 수 없다면 운영자에게 디렉터리 등록을 요청하세요.'
+  if (error.code === 'INVALID_APP' && error.field === 'members') return '멤버 디렉터리에 등록된 사용자를 선택하세요. 관리자가 디렉터리를 변경했다면 다시 선택해 주세요.'
+  const directoryErrors = {
+    INVALID_MEMBER_DIRECTORY: '같은 Entra 테넌트의 올바른 UPN과 Object ID를 확인하세요.',
+    MEMBER_DIRECTORY_CONFLICT: '이미 등록된 UPN 또는 Object ID입니다.',
+    MEMBER_OID_REQUIRED: 'Graph 조회가 비활성입니다. Entra 관리 센터에서 확인한 Object ID를 입력하세요.',
+    MEMBER_NOT_FOUND: 'Entra 테넌트에서 해당 UPN을 찾지 못했습니다. 게스트는 이 테넌트의 게스트 UPN을 입력하세요.',
+    MEMBER_LOOKUP_FORBIDDEN: 'Graph 조회 권한이 없습니다. 운영자가 게이트웨이 관리 ID에 User.Read.All 애플리케이션 역할을 부여해야 합니다.',
+    MEMBER_LOOKUP_UNAVAILABLE: 'Graph에서 신원을 확인하지 못했습니다. 잠시 후 다시 조회하거나 확인한 Object ID를 직접 입력하세요.',
+    MEMBER_DIRECTORY_TOO_LARGE: '멤버 디렉터리 저장 용량을 초과했습니다.',
+    REGISTRY_UNAVAILABLE: '저장소를 사용할 수 없습니다. 잠시 후 다시 불러오세요.',
+  }
+  if (directoryErrors[error.code]) return directoryErrors[error.code]
   if (error.code === 'API_REQUIRES_ADMIN') return '관리자에게 API 카탈로그에서 이 관리 ID API의 개발 앱 연결을 허용해 달라고 요청하세요.'
   if (error.code === 'INVALID_API' && error.field === 'allowDevAttach') return '개발 앱 연결을 허용하려면 관리 ID API의 허용 작업을 하나 이상 입력하세요.'
   return error.message
@@ -89,6 +107,7 @@ function setActionIcon(control, name, action, title) {
 }
 
 function displayTable(group) {
+  if (group === 'members') return
   const app = isApp(group)
   const rows = records[group].map(record => {
     const key = recordKey(group, record)
@@ -146,8 +165,9 @@ function showKind(group) {
     $(`${tab}-tab`).setAttribute('aria-pressed', String(kind === tab))
     $(`${tab}-list`).hidden = kind !== tab
   }
-  $('add-record').hidden = kind === 'dev-apps'
+  $('add-record').hidden = kind === 'dev-apps' || kind === 'members'
   $('add-record').textContent = isApp(kind) ? '앱 추가' : 'API 추가'
+  if (kind === 'members') directoryManager.show()
 }
 
 function setOptions(names) {
@@ -166,7 +186,7 @@ function setOptions(names) {
 }
 
 function allowDiscard() {
-  return !dirty || confirm('저장하지 않은 변경이 있습니다. 변경을 버릴까요?')
+  return (!dirty && !directoryManager?.isDirty()) || confirm('저장하지 않은 변경이 있습니다. 변경을 버릴까요?')
 }
 
 function markEditorTrigger(selection, expanded) {
@@ -183,6 +203,7 @@ function closeEditor(restoreFocus = false) {
   markEditorTrigger(editing, false)
   editing = undefined
   dirty = false
+  memberPicker.close()
   editorPanel.hidden = true
   if (editorRow.isConnected) {
     editorHome.append(editorPanel)
@@ -223,7 +244,7 @@ function fillForm(group, key, record) {
       field('enabled').checked = record?.enabled ?? true
       field('access').value = record?.access ?? 'all'
     }
-    field('members').value = (record?.members ?? []).join('\n')
+    memberPicker.setMembers(record?.members ?? (developer ? [$('app-members').dataset.selfUpn].filter(Boolean) : []))
     field('staticUpstream').value = record?.staticUpstream ?? ''
     setOptions(record?.apis ?? [])
   } else {
@@ -276,7 +297,7 @@ function formRecord(group, key) {
   const record = {
     app: key, displayName: field('displayName').value, description: field('description').value,
     icon: field('icon').value, iconColor: field('iconColor').value,
-    members: lines(field('members').value),
+    members: memberPicker.getMembers(),
     apis: [...$('api-options').querySelectorAll('input:checked')].map(input => input.value),
     staticUpstream: field('staticUpstream').value.trim() || null,
   }
@@ -350,8 +371,9 @@ function finish(group, text) {
 }
 
 for (const tab of groups) $(`${tab}-tab`)?.addEventListener('click', () => {
-  if (tab === kind || busy || !allowDiscard()) return
+  if (tab === kind || busy || directoryManager?.isBusy() || !allowDiscard()) return
   closeEditor()
+  directoryManager?.close()
   showKind(tab)
   if (records) message('message', '')
 })
@@ -363,7 +385,7 @@ form.addEventListener('input', event => {
   if (apiFields && event.target === field('auth')) field('allowDevAttach').disabled = event.target.value !== 'managed-identity'
 })
 window.addEventListener('beforeunload', event => {
-  if (dirty) event.preventDefault()
+  if (dirty || directoryManager?.isDirty()) event.preventDefault()
 })
 
 form.addEventListener('submit', event => {
@@ -496,5 +518,5 @@ Promise.all([call('GET', developer ? 'dev/apps' : 'apps'), call('GET', developer
   $('add-record').disabled = false
 }).catch(error => {
   message('message', error.message, true)
-  for (const group of groups) $(group).tBodies[0].replaceChildren(emptyRow(isApp(group) ? 7 : 5, '목록을 불러오지 못했습니다. 페이지를 새로고침하세요.'))
+  for (const group of groups.filter(group => group !== 'members')) $(group).tBodies[0].replaceChildren(emptyRow(isApp(group) ? 7 : 5, '목록을 불러오지 못했습니다. 페이지를 새로고침하세요.'))
 })

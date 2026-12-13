@@ -22,7 +22,26 @@
 
 웹 편집에서 `MEMBER_MIGRATION_REQUIRED`가 나오면 기존 UPN과 숨겨진 식별자가 한 사람의 중복 권한일 수 있습니다. 먼저 해당 앱을 이관한 뒤 웹에서 UPN을 삭제하세요. 이관한 멤버를 삭제하면 연결된 OID 권한도 제거됩니다.
 
-**신규 멤버 등록과의 차이:** 선택 설정 `REGISTRY_MEMBER_DIRECTORY`는 운영자가 관리하는 JSON 배열 `[{ "oid": "...", "upn": "..." }]`입니다. HTTP 요청으로 *새 멤버를 추가*할 때 참조하는 디렉터리이며 기존 문자열을 자동 변환하지 않습니다. 이 스크립트도 그 설정을 읽거나 앱별 승인의 근거로 사용하지 않습니다.
+**신규 멤버 등록과의 차이:** 신규 계정 매핑은 아래 **멤버 디렉터리** 탭에서 관리합니다. 선택 설정 `REGISTRY_MEMBER_DIRECTORY`는 영속 디렉터리가 없을 때만 사용하는 초기 JSON 배열 `[{ "oid": "...", "upn": "..." }]`입니다. 디렉터리는 새 멤버 추가에만 사용하며 기존 문자열을 자동 변환하지 않습니다. 이 스크립트도 디렉터리를 읽거나 앱별 승인의 근거로 사용하지 않습니다.
+
+## 신규 멤버 디렉터리 관리
+
+1. `Gateway.Admin`으로 `/gw/admin`에 로그인하고 **API 카탈로그** 옆 **멤버 디렉터리** 탭을 엽니다.
+2. **멤버 추가**를 눌러 같은 Entra 테넌트의 UPN을 입력합니다. 기본은 Graph 비활성이므로 Entra 관리 센터 → 사용자 → 대상 사용자의 **Object ID**와 **사용자 계정 이름(UPN)**을 함께 확인해 입력합니다. 메일 별칭·애플리케이션 ID·다른 테넌트의 OID를 입력하지 마세요.
+3. 저장하면 디렉터리 목록에 추가되며 재시작 후에도 유지됩니다. 앱 편집의 **+** 버튼으로 사용자를 선택한 뒤 앱 자체를 저장해야 접근 권한이 생깁니다.
+4. 앱 멤버의 **×**는 해당 UPN을 멤버 목록에서 제거합니다. 실제 권한 취소는 앱 저장 때 적용됩니다. 개발자는 본인을 제거할 수 없습니다.
+
+디렉터리의 **편집**으로 UPN을 변경할 수 있지만 OID는 바꿀 수 없습니다. 디렉터리 삭제는 기존 앱의 권한을 취소하지 않습니다. 기존 UPN은 앱에서 계속 보존·제거할 수 있으며 UPN 없는 식별자는 위 이관 절차를 사용하세요. 동시 수정은 최신 디렉터리를 다시 로드하므로 변경 내용을 재검토해야 합니다.
+
+### UPN만 입력해 OID 자동 조회하기
+
+UPN으로 OID를 계산하는 기능은 없습니다. 자동 조회는 서버가 Microsoft Graph `GET /users/{UPN}`를 호출하고 응답의 `id`를 저장하는 방식입니다([공식 API](https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0)).
+
+- **권한 설정:** 운영자가 Gateway 사용자 할당 관리 ID의 서비스 주체에 Microsoft Graph **`User.Read.All` 애플리케이션 역할**을 부여해야 합니다. [공식 관리 ID 앱 역할 할당 절차](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/assign-app-role-managed-identity-powershell)를 따르세요. Gateway Web 앱의 위임 권한에 추가하거나 개발자에게 Graph 권한을 부여하는 방식이 아닙니다. `Gateway.Admin`과 Storage RBAC만으로는 조회할 수 없습니다.
+- **기능 활성화:** Gateway 환경변수 `REGISTRY_MEMBER_GRAPH_ENABLED=true`, 동일 테넌트의 GUID `ENTRA_TENANT_ID`, 관리 ID를 선택하는 `AZURE_CLIENT_ID`를 사용합니다. ACA Bicep에서는 `registryMemberGraphEnabled=true`로 Gateway를 업데이트합니다. 이 저장소는 Graph 역할을 자동 부여하지 않습니다.
+- **사용:** 멤버 추가에서 UPN만 입력하고 Object ID를 비워 저장합니다. 게스트는 리소스 테넌트의 `#EXT#` UPN을 사용합니다. 사용자가 없거나 권한·네트워크·테넌트 검증이 실패하면 저장하지 않고 이유를 표시합니다. 확인한 OID를 직접 입력하는 수동 등록은 계속 가능합니다.
+
+Graph 역할 변경은 관리 ID 토큰 캐시 때문에 반영이 지연될 수 있습니다. 권한을 과도하게 넓히지 말고 역할·대상 관리 ID·테넌트와 전파 시간을 확인하세요. 디렉터리·백업에는 사용자 정보가 있으므로 Git이나 공개 로그에 넣지 마세요. 등록 UPN 목록은 개발자에게 선택용으로 공개되므로 등록 범위를 검토하세요.
 
 ## 2. 변경 미리 보기
 

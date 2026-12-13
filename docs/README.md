@@ -11,6 +11,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/plans/2026-12-13-member-directory.md) | 구현됨 | 관리자 디렉터리 탭·영속 저장, 선택적 Graph UPN 조회와 앱 멤버 + 선택·× 삭제 UX. 코드·DOM 검증 완료, Azure 배포와 Graph 역할 부여는 별도입니다. |
 | [2026-12-04 · Azure Container Apps 배포](superpowers/plans/2026-12-04-azure-container-apps-deployment.md) | 대체됨 | 단독 Dashboard Node 서버 배포 계획. 현행은 게이트웨이와 독립 정적 앱을 배포합니다. |
 | [2026-12-04 · BFF 게이트웨이](superpowers/plans/2026-12-04-bff-gateway.md) | 대체됨 | BFF는 유지되지만 정적 라우트 설정, Dashboard 중계, 초기 로컬 실행 방식은 레지스트리·페어링으로 대체되었습니다. |
 | [2026-12-07 · 앱 레지스트리·개발 페어링](superpowers/plans/2026-12-07-gateway-app-registry.md) | 구현됨 | 앱·API 카탈로그, 관리 화면, Vite 개발 페어링. 홈 카드의 [아이콘 설정](../manual/registry-app-api-registration-guide.md#62-앱-레코드)은 후속 구현입니다. 당시 Dashboard/Todos 앱은 현재 저장소에 없습니다. |
@@ -24,6 +25,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/specs/2026-12-13-member-directory-design.md) | 구현됨 | 파일/Table 영속 디렉터리·ETag·관리자 API·Graph 조회 신뢰 경계와 기존 멤버 보존 규칙. |
 | [2026-12-04 · BFF 게이트웨이 설계](superpowers/specs/2026-12-04-bff-gateway-design.md) | 대체됨 | 중앙 로그인과 토큰 처리는 유지합니다. 앱·API 프록시와 로컬 개발은 후속 설계를 따릅니다. |
 | [2026-12-07 · 앱 레지스트리·로컬 개발 페어링 설계](superpowers/specs/2026-12-07-gateway-app-registry-design.md) | 구현됨 | 파일·Azure Table Storage 레지스트리, 정적 앱·API 라우팅 분리, 로컬 페어링. |
 | [2026-12-08 · 개발자 페이지·개발 앱 등록 설계](superpowers/specs/2026-12-08-gateway-developer-apps-design.md) | 구현됨 | `dev`/`live`, 역할·멤버 권한, ETag, 관리자 승격. 이후 개발 세션 관리와 설정 다운로드가 추가되었습니다. |

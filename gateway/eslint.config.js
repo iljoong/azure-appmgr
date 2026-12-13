@@ -8,4 +8,9 @@ export default defineConfig([
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },
   },
+  {
+    files: ['public/admin.js', 'public/member-picker.js', 'public/member-directory.js'],
+    extends: [js.configs.recommended],
+    languageOptions: { globals: globals.browser },
+  },
 ])

@@ -110,6 +110,9 @@ export function loadConfig(env, deploymentEnv = {}) {
   const clientId = required(env, 'ENTRA_CLIENT_ID')
   const clientSecret = required(env, 'ENTRA_CLIENT_SECRET')
   const registry = parseRegistry(env)
+  const memberGraphFlag = env.REGISTRY_MEMBER_GRAPH_ENABLED?.trim() || 'false'
+  if (!['true', 'false'].includes(memberGraphFlag)) fail('REGISTRY_MEMBER_GRAPH_ENABLED must be true or false.')
+  if (memberGraphFlag === 'true' && !guid.test(tenantId)) fail('ENTRA_TENANT_ID must be a GUID for member Graph lookup.')
   if (env.REGISTRY_MEMBER_DIRECTORY?.trim()) {
     try { registry.knownMembers = validateDirectory(JSON.parse(env.REGISTRY_MEMBER_DIRECTORY)) }
     catch { fail('REGISTRY_MEMBER_DIRECTORY must be a JSON array of unique verified {oid, upn} pairs.') }
@@ -126,6 +129,7 @@ export function loadConfig(env, deploymentEnv = {}) {
     authority: `https://login.microsoftonline.com/${tenantId}`,
     loginScopes: ['openid', 'profile', 'offline_access'],
     registry,
+    memberGraphEnabled: memberGraphFlag === 'true',
     management: parseManagement(env),
     ...(staticUpstreamSuffix && { staticUpstreamSuffix }),
     devPorts,
