@@ -49,7 +49,7 @@ jobs:
         run: |
           npm ci
           npm run verify
-      - run: node --test infra/release.test.mjs infra/starter-package.test.mjs
+      - run: node --test infra/*.test.mjs
       - name: Verify the gateway
         working-directory: gateway
         run: npm ci && npm test && npm run lint

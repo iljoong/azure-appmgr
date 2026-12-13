@@ -6,6 +6,8 @@
 | --- | --- |
 | 새 앱 매니저 인스턴스 구축 | [아래 사전 확인](#신규-앱-매니저-배포) 후 [최초 플랫폼 구성](../manual/app-deployment-guide.md#4-최초-플랫폼-구성) |
 | 기존 앱 매니저에 클라이언트 앱 추가 | [스타터 README](../apps/starter-template/README.md)와 [새 앱 배포](../manual/app-deployment-guide.md#7-새-앱-배포). 앱 매니저 재배포 불필요 |
+| 앱 소스 업로드 검증용 Blob 준비 | [소스 업로드 스토리지](#소스-업로드-스토리지). 기존 Storage 계정 또는 Gateway 재배포 불필요 |
+| 업로드 이후 클라우드 배포 경로 검증 | [Blob 소스 클라우드 배포 검증](../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증). 운영자가 Bash로 ACR Task, 새 ACA 앱, Gateway 연결을 순서대로 확인 |
 | 기존 배포의 업데이트·롤백 | [정적 앱 업데이트](../manual/app-deployment-guide.md#5-정적-앱-업데이트), [앱 매니저 업데이트](../manual/app-deployment-guide.md#6-게이트웨이-업데이트), [리비전 고정](#리비전-고정과-롤백) |
 
 ## 배포 구성
@@ -14,7 +16,7 @@
 | --- | --- |
 | ACA 앱 매니저 | 외부 HTTPS ingress, 포트 `3000`, 단일 replica. Entra 로그인·세션, 앱과 API 라우팅, 레지스트리 관리 담당 |
 | 클라이언트 앱 | 앱별 내부 HTTPS ingress, nginx 포트 `8080`. 게이트웨이의 `/app/{app}/` 경로로 이용하며 기본 스타터는 별도 백엔드 API가 필요하지 않음 |
-| 레지스트리 | Azure Table Storage의 `apps`, `apis` 테이블. 앱 매니저 관리 ID로 접근하며 공유 키는 비활성 |
+| 레지스트리 | Azure Table Storage의 `apps`, `apis` 테이블. 앱 매니저 관리 ID로 접근하며 공유 키는 비활성. 소스 업로드를 준비하는 경우에만 같은 계정에 `upload` Blob 컨테이너 추가 |
 | 앱 매니저 인증 | Entra Web 앱의 client secret은 Key Vault에서 관리. 앱 매니저는 버전 없는 secret URI를 자기 관리 ID로 참조 |
 
 ## 신규 앱 매니저 배포
@@ -31,7 +33,8 @@
 | --- | --- |
 | [`keyvault.bicep`](keyvault.bicep), [`keyvault-secret.bicep`](keyvault-secret.bicep) | RBAC Key Vault와 Entra client secret. Vault 접미사 `-kv`를 포함해 이름 제한을 충족하도록 `prefix`는 최대 21자. secret 값 대신 `secretUri` 출력을 게이트웨이에 전달 |
 | [`gateway-identity.bicep`](gateway-identity.bicep) | 앱 매니저의 이미지 pull과 Key Vault secret 읽기 권한. `gatewayIdentityId`, `gatewayIdentityClientId`, `gatewayPrincipalId` 출력 |
-| [`registry.bicep`](registry.bicep) | Table Storage와 `apps`, `apis`. 앱 매니저의 **principal ID**에 `Storage Table Data Contributor` 부여. `tableEndpoint` 출력 |
+| [`registry.bicep`](registry.bicep) | Table Storage와 `apps`, `apis`. 앱 매니저의 **principal ID**에 `Storage Table Data Contributor` 부여. `tableEndpoint` 출력. `enableSourceUploads=true`이면 소스 업로드 모듈도 적용 |
+| [`registry-upload.bicep`](registry-upload.bicep) | 레지스트리 계정에 익명 접근이 금지된 `upload` Blob 컨테이너를 만들고 Gateway 관리 ID에 계정 범위의 `Storage Blob Data Contributor` 부여. `uploadContainerUrl` 출력 |
 | [`private-dns-zone.bicep`](private-dns-zone.bicep) | 필요한 경우 `privatelink.vaultcore.azure.net` 또는 `privatelink.table.core.windows.net` 영역과 VNet 연결. 기존 영역이 있으면 재사용 |
 | [`gateway.bicep`](gateway.bicep) | 앱 매니저 배포. 관리 ID의 **client ID**를 Table 접근에 사용. 기본 `staticUpstreamSuffix`는 `.internal.<defaultDomain>`. 배포 대상 메타데이터는 개발자 페이지의 `app.config.json` 다운로드에도 사용 |
 | [`identity.bicep`](identity.bicep), [`acr-pull-role.bicep`](acr-pull-role.bicep) | 클라이언트 앱용 이미지 pull 관리 ID와 역할. RBAC는 ACR 범위 `AcrPull`, RBAC+ABAC는 `appNames`별 저장소 범위로 제한한 `Container Registry Repository Reader` |
@@ -39,6 +42,38 @@
 | [`github-oidc.bicep`](github-oidc.bicep), [`release.mjs`](release.mjs) | GitHub Environment용 연합 자격 증명과 기존 앱 매니저의 이미지 교체·트래픽 검증·복구 로직 |
 
 **프라이빗 네트워크:** 필요한 경우 Key Vault와 Table 각각에 private endpoint와 VNet에서 해석되는 DNS를 준비합니다. 두 Bicep은 `publicNetworkAccess: Enabled`를 선언하므로 private endpoint를 추가했다고 공용 접근이 비활성화되지는 않습니다. 정책상 공용 접근이 금지되거나 기존 리소스가 `Disabled`라면 그대로 재적용하지 말고, 승인된 네트워크 설정과 `what-if` 결과를 먼저 확인하세요.
+
+## 소스 업로드 스토리지
+
+게이트웨이의 소스 업로드 인프라를 준비할 때만 사용합니다. 신규 설치는 `registry.bicep`에 `enableSourceUploads=true`를 전달합니다. 기본값은 `false`이며 기존 Table 레지스트리만 구성합니다. 이 설정은 배포 API나 SAS 발급 기능을 활성화하지 않습니다.
+
+`upload`는 익명 접근을 허용하지 않는 Blob **컨테이너**입니다. `Storage Blob Data Contributor`를 Gateway 관리 ID의 **principal ID**에 계정 범위로 부여하면 User Delegation SAS 발급에 필요한 위임 키를 요청하고 Blob 데이터에 접근할 수 있습니다. Table 역할과 별개이며, ACR Task의 소스 읽기 권한이나 ACA 배포 권한은 포함하지 않습니다.
+
+**기존 계정에는 `registry-upload.bicep`만 적용합니다.** 이 모듈은 기존 계정을 참조하므로 Storage의 공유 키, `publicNetworkAccess`, 방화벽·NSP 설정을 변경하지 않습니다. 같은 principal·계정 범위·역할의 수동 할당이 있으면 그 GUID를 전달해 새 할당을 중복 생성하지 않습니다. 계정 범위 역할이 새로 생기거나 기존 할당의 조건이 달라지는 경우에는 적용 전에 범위와 변경 내용을 승인받으세요.
+
+저장소 루트에서 `$rg`와 `Invoke-Bicep`는 [배포 가이드의 도우미](../manual/app-deployment-guide.md#3-변수와-도우미-함수)를 사용합니다.
+
+```powershell
+$storageAccountName = '<registry-storage-account>'
+$gatewayIdentityName = '<gateway-managed-identity>'
+$storageId = az storage account show -g $rg -n $storageAccountName --query id -o tsv
+if ($LASTEXITCODE -ne 0 -or -not $storageId) { throw 'Registry storage lookup failed' }
+$gatewayPrincipalId = az identity show -g $rg -n $gatewayIdentityName --query principalId -o tsv
+if ($LASTEXITCODE -ne 0 -or -not $gatewayPrincipalId) { throw 'Gateway identity lookup failed' }
+
+$assignments = az role assignment list --assignee-object-id $gatewayPrincipalId --scope $storageId `
+  --role 'Storage Blob Data Contributor' --fill-principal-name false -o json
+if ($LASTEXITCODE -ne 0) { throw 'Blob role assignment lookup failed' }
+$existingRole = $assignments | ConvertFrom-Json | Where-Object scope -eq $storageId
+if ($existingRole -and $existingRole.condition) { throw 'Review the existing conditional Blob role before deployment' }
+
+$uploadArgs = @("storageAccountName=$storageAccountName", "gatewayPrincipalId=$gatewayPrincipalId")
+if ($existingRole) { $uploadArgs += "existingRoleAssignmentName=$($existingRole.name)" }
+$upload = Invoke-Bicep infra\registry-upload.bicep $uploadArgs
+$upload.uploadContainerUrl.value
+```
+
+출력은 SAS가 없는 컨테이너 URL입니다. Table 전용 private endpoint는 Blob에 적용되지 않습니다. SAS 업로드는 개발자 PC에 허용된 NSP IP 경로나 Blob private endpoint를 사용해 별도로 검증합니다. [클라우드 배포 검토안](../docs/research/gwctl-cloud-app-deployment.md)을 참고하세요.
 
 ## Entra 앱 등록과 역할
 

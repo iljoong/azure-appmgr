@@ -32,7 +32,7 @@ async function main(args) {
   if (help) return console.log(help)
   const [group, action, arg] = args
   const commands = { list: 2, show: 3, config: 3 }
-  const change = group === 'apps' && ['add', 'set', 'create'].includes(action) ? await parseChange(args.slice(2)) : null
+  const change = group === 'apps' && ['add', 'set', 'create'].includes(action) ? await parseChange(args.slice(2), action) : null
   const writing = change && !change.dryRun
   const authCommand = group === 'auth' && ['login', 'logout'].includes(action) && args.length === 2
   if (!change && !authCommand && (group !== 'apps' || !Object.hasOwn(commands, action) || args.length !== commands[action])) throw new CliError(usage)
@@ -50,7 +50,7 @@ async function main(args) {
     const confirm = change.noConfirm ? () => true : approve
     const result = action === 'create'
       ? await createProject({ client, app: change.app, fields: change.fields, dryRun: change.dryRun, confirm, cwd: process.cwd() })
-      : await changeApp(client, action, change.app, change.fields, writing ? confirm : undefined)
+      : await changeApp(client, action, change.app, change.fields, writing ? confirm : undefined, change.ifMatch)
     if (result.applied === false) throw new CliError('변경을 취소했습니다.')
     console.log(format(result))
     if (result.warning) {

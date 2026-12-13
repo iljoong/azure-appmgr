@@ -6,6 +6,8 @@ param prefix string
 param location string
 @description('Principal ID of the gateway managed identity.')
 param gatewayPrincipalId string
+@description('Create a private source upload container and grant the gateway Blob data access.')
+param enableSourceUploads bool = false
 @description('Subnet resource ID for the registry table private endpoint. Leave empty to skip the private endpoint.')
 param privateEndpointSubnetId string = ''
 @description('Resource ID of the privatelink.table.core.windows.net private DNS zone. Used only when a private endpoint is created.')
@@ -91,4 +93,16 @@ resource gatewayTableAccess 'Microsoft.Authorization/roleAssignments@2022-04-01'
   }
 }
 
+module sourceUpload 'registry-upload.bicep' = if (enableSourceUploads) {
+  name: '${storageName}-source-upload'
+  params: {
+    storageAccountName: storageName
+    gatewayPrincipalId: gatewayPrincipalId
+  }
+  dependsOn: [
+    storage
+  ]
+}
+
 output tableEndpoint string = storage.properties.primaryEndpoints.table
+output uploadContainerUrl string = enableSourceUploads ? sourceUpload.outputs.uploadContainerUrl : ''

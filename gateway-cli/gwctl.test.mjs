@@ -82,6 +82,16 @@ test('approved PATCH sends only reviewed changes and exact read ETag, once on co
   assert.deepEqual(logins, Array.from({ length: 2 }, () => [`api://${apiClientId}/Gateway.Management.ReadWrite`]))
 })
 
+test('set can require the version from an earlier dry-run before asking for approval', async () => {
+  const { client, requests } = fixture({ etag: '"v2"' })
+  const change = await parseChange(['todo-x', '--static-upstream', 'https://test.example', '--if-match', '"v1"'], 'set')
+  assert.equal(change.ifMatch, '"v1"')
+  await assert.rejects(changeApp(client, 'set', change.app, change.fields, () => assert.fail(), change.ifMatch), { status: 412 })
+  assert.deepEqual(requests.map(r => r.method), ['GET'])
+  await assert.rejects(parseChange(['todo-x', '--description', 'new', '--if-match', '*'], 'set'), /ETag/)
+  await assert.rejects(parseChange(['todo-x', '--description', 'new', '--if-match', '"v1"'], 'add'))
+})
+
 test('approved API additions explain a Gateway managed-identity rejection', async () => {
   const client = createClient(config, async () => ({ oid, token: 'test-token' }), async (_, { method }) =>
     method === 'GET' ? Response.json(registration, { headers: { ETag: '"v1"' } })
@@ -258,6 +268,10 @@ test('executable applies add and set without a TTY using --no-confirm, but prese
   ], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } })
 
   await writeFile(join(profile, 'config.json'), JSON.stringify({ ...config, allowApply: true }))
+  const stale = run('set', '--if-match', '"v0"')
+  assert.equal(stale.status, 1, stale.stderr)
+  assert.match(stale.stderr, /412/)
+  assert.deepEqual(JSON.parse(stale.stderr.split(/\r?\n/)[1]).map(r => r.method), ['GET'])
   for (const [action, method, body] of [
     ['add', 'POST', { app: 'todo-x', description: 'new' }],
     ['set', 'PATCH', { description: 'new' }],
