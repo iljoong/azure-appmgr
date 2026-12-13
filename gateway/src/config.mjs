@@ -103,6 +103,36 @@ function parseManagement(env) {
   return { enabled: true, tenantId, apiClientId, cliClientId }
 }
 
+function parseDeployments(env, registry) {
+  const flag = env.DEPLOYMENTS_ENABLED?.trim() || 'false'
+  if (flag === 'false') return
+  if (flag !== 'true') fail('DEPLOYMENTS_ENABLED must be true or false.')
+  if (registry.store !== 'table') fail('REGISTRY_STORE must be table for deployments.')
+  const clientId = required(env, 'AZURE_CLIENT_ID')
+  if (!guid.test(clientId)) fail('AZURE_CLIENT_ID must be a GUID for deployments.')
+  const endpoint = key => {
+    const url = httpUrl(required(env, key), key, { allowPath: true })
+    if (url.protocol !== 'https:' || !/^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/?$/.test(url.pathname)) {
+      fail(`${key} must name one HTTPS storage container or queue.`)
+    }
+    return url.href.replace(/\/$/, '')
+  }
+  const queueUrl = endpoint('DEPLOYMENT_QUEUE_URL')
+  const queueName = new URL(queueUrl).pathname.slice(1)
+  const tableName = env.DEPLOYMENT_TABLE_NAME ?? 'deployments'
+  if (tableName !== 'deployments' || queueName.startsWith('relay-')) {
+    const probe = /^relay([a-f0-9]{12})$/.exec(tableName)
+    if (!probe || queueName !== `relay-${probe[1]}`) fail('DEPLOYMENT_TABLE_NAME must match the isolated relay queue.')
+  }
+  const task = env.DEPLOYMENT_ACR_TASK_ID, location = env.DEPLOYMENT_ACR_LOCATION
+  if ((task || location) && (!/^\/subscriptions\/[a-f0-9-]{36}\/resourceGroups\/[\w().-]+\/providers\/Microsoft\.ContainerRegistry\/registries\/[a-z0-9]{5,50}\/tasks\/[\w-]+$/i.test(task) ||
+    !location || !/^[a-z0-9]+$/.test(location))) fail('Invalid Gateway build Task or location.')
+  const trustedApps = env.DEPLOYMENT_TRUSTED_APPS === 'true'
+  if (trustedApps && !task) fail('Shared builds require a fixed Gateway build Task.')
+  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, ...(task && { task, location, trustedApps }),
+    containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
+}
+
 export function loadConfig(env, deploymentEnv = {}) {
   const publicOrigin = httpUrl(required(env, 'GATEWAY_PUBLIC_ORIGIN'), 'GATEWAY_PUBLIC_ORIGIN')
   const tenantId = required(env, 'ENTRA_TENANT_ID')
@@ -129,6 +159,7 @@ export function loadConfig(env, deploymentEnv = {}) {
     authority: `https://login.microsoftonline.com/${tenantId}`,
     loginScopes: ['openid', 'profile', 'offline_access'],
     registry,
+    deployments: parseDeployments(env, registry),
     memberGraphEnabled: memberGraphFlag === 'true',
     management: parseManagement(env),
     ...(staticUpstreamSuffix && { staticUpstreamSuffix }),

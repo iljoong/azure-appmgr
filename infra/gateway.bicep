@@ -18,6 +18,12 @@ param entraClientId string
 @description('Enable delegated Bearer auth using the existing Entra Web app audience.')
 param managementApiEnabled bool = false
 param managementCliClientId string = ''
+@description('Leave null until the developer-network, isolated build and recovery acceptance checks pass.')
+param deploymentEndpoints { queueUrl: string, uploadContainerUrl: string }?
+@description('Fixed build Task for Gateway-submitted pilot builds; use with the matching worker submission mode.')
+param gatewayBuild { taskId: string, location: string }?
+@description('Accept builds from registered development apps in a trusted team sharing one ACR.')
+param trustedAppBuilds bool = false
 @description('Optional operator-verified user identities for adding app members by UPN. Does not grant membership.')
 param registryMemberDirectory { oid: string, upn: string }[] = []
 @description('Enable Graph UPN lookup. Requires a separately granted Graph User.Read.All application role on the gateway identity.')
@@ -101,6 +107,16 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
             ...(managementApiEnabled ? [
               { name: 'MANAGEMENT_API_ENABLED', value: 'true' }
               { name: 'MANAGEMENT_CLI_CLIENT_ID', value: managementCliClientId }
+            ] : [])
+            ...(deploymentEndpoints != null ? [
+              { name: 'DEPLOYMENTS_ENABLED', value: 'true' }
+              { name: 'DEPLOYMENT_QUEUE_URL', value: deploymentEndpoints!.queueUrl }
+              { name: 'DEPLOYMENT_UPLOAD_CONTAINER_URL', value: deploymentEndpoints!.uploadContainerUrl }
+              ...(gatewayBuild != null ? [
+                { name: 'DEPLOYMENT_ACR_TASK_ID', value: gatewayBuild!.taskId }
+                { name: 'DEPLOYMENT_ACR_LOCATION', value: gatewayBuild!.location }
+                { name: 'DEPLOYMENT_TRUSTED_APPS', value: string(trustedAppBuilds) }
+              ] : [])
             ] : [])
             { name: 'REGISTRY_STORE', value: 'table' }
             { name: 'REGISTRY_MEMBER_GRAPH_ENABLED', value: string(registryMemberGraphEnabled) }

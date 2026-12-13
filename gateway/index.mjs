@@ -55,6 +55,17 @@ if (!releaseId) {
 }
 
 const devSessions = createDevSessionStore()
+const deployments = config.deployments
+  ? (await import('./src/deployment-azure.mjs')).createAzureDeployments(config.deployments, log, registry.authoritative.getApp)
+  : undefined
+const reconcile = () => deployments?.reconcile().catch(() => log('deployment: reconciliation unavailable'))
+const deploymentTimer = deployments && setInterval(reconcile, 5 * 60_000)
+deploymentTimer?.unref()
+reconcile()
+const buildTimer = deployments?.submitPendingBuild && setInterval(() => {
+  deployments.submitPendingBuild().catch(() => log('deployment: Gateway build submission not confirmed'))
+}, 10000)
+buildTimer?.unref()
 const sessions = createSessionStore({ onDestroy: sessionId => devSessions.revokeSession(sessionId) })
 const sweeper = setInterval(() => {
   sessions.sweep()
@@ -64,7 +75,7 @@ sweeper.unref()
 
 const verifyManagementToken = config.management.enabled ? createManagementVerifier(config.management) : undefined
 const lookupMember = config.memberGraphEnabled ? createGraphMemberLookup({ credential, tenantId: config.tenantId }) : undefined
-const server = createGatewayServer({ config, auth: createAuth(config, { credential }), sessions, devSessions, registry, releaseId, verifyManagementToken, lookupMember })
+const server = createGatewayServer({ config, auth: createAuth(config, { credential }), sessions, devSessions, registry, deployments, releaseId, verifyManagementToken, lookupMember })
 const host = process.env.HOST || (dev ? '127.0.0.1' : '0.0.0.0')
 const port = Number(process.env.PORT || (dev ? 8080 : 3000))
 
@@ -76,6 +87,8 @@ server.listen(port, host, () => console.log(`Gateway: http://${host}:${port}`))
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     clearInterval(sweeper)
+    clearInterval(deploymentTimer)
+    clearInterval(buildTimer)
     server.close()
     server.closeAllConnections()
   })

@@ -14,7 +14,7 @@
 | 2. 앱 정보 수정 | [앱 정보 설정](#앱-정보-설정)에 따라 직접 수정 | `node scripts/app-config.mjs validate` |
 | 3. 앱 등록 | [게이트웨이 앱 등록](#게이트웨이-앱-등록) | `gwctl apps add` 또는 `/gw/dev` |
 | 4. 로컬 개발 | 게이트웨이와 페어링해 실제 로그인·API로 개발 | `local-dev` 스킬, `npm run dev` |
-| 5. 배포 | Azure Container Apps에 배포하고 `staticUpstream` 갱신 | `azure-deploy` 스킬, `pwsh .github\skills\azure-deploy\scripts\deploy.ps1` |
+| 5. 배포 | 커밋한 개발 앱을 Azure Container Apps에 배포하고 Gateway에 연결 | 클라우드 배포가 활성화된 환경은 `gwctl apps deploy <app>`을 사용합니다. 운영자 로컬 배포는 [azure-deploy 절차](.github/skills/azure-deploy/SKILL.md)를 따릅니다. |
 
 로컬 개발과 배포는 각 스킬(`.github/skills/<name>/SKILL.md`)에서 안내합니다.
 

@@ -1,0 +1,24 @@
+import { appFromDeploymentId } from './deployment-api.mjs'
+import { guid, matchesOid } from './registry/members.mjs'
+
+export async function submitGatewayBuild({ row, table, task, location, trustedApps = false, getApp, credential, fetcher = fetch }) {
+  const { app, deploymentId: id } = row
+  if ((!trustedApps && app !== 'test-starter') || app === 'ikgw-build-input' || row.partitionKey !== app || row.rowKey !== id || appFromDeploymentId(id) !== app ||
+    row.status !== 'building' || !row.gatewayBuildRequested || row.runId || !guid.test(row.requesterOid) ||
+    !(Date.parse(row.leaseUntil) > Date.now()) || row.blobName !== `${id}.tar.gz` || !/^"0x[0-9a-f]+"$/i.test(row.sourceEtag)) return
+  const lock = await table.getEntity(app, 'active')
+  if (lock.deploymentId !== id || lock.gatewayBuildId || !lock.etag || lock.etag === '*') return
+  const current = await getApp(app)
+  if (current?.app !== app || current.stage !== 'dev' || !matchesOid(current.members, row.requesterOid)) return
+  const { token } = await credential.getToken('https://management.azure.com/.default')
+  // Claim once before the ARM write. A timeout is not permission to submit a second run.
+  await table.updateEntity({ partitionKey: app, rowKey: 'active', gatewayBuildId: id }, 'Merge', { etag: lock.etag })
+  const registry = task.slice(0, task.toLowerCase().lastIndexOf('/tasks/'))
+  const url = `https://management.azure.com${registry}/taskRuns/d${id.split('.')[1].replaceAll('-', '')}?api-version=2025-03-01-preview`
+  const values = Object.entries({ blob_name: row.blobName, source_etag: row.sourceEtag.slice(1, -1), image_name: app })
+    .map(([name, value]) => ({ name, value, isSecret: false }))
+  const res = await fetcher(url, { method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(45000),
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'If-None-Match': '*' },
+    body: JSON.stringify({ location, properties: { runRequest: { type: 'TaskRunRequest', taskId: task, overrideTaskStepProperties: { values } } } }) })
+  if (!res.ok) throw new Error('ACR submission not confirmed')
+}

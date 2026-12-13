@@ -11,6 +11,8 @@ export const usage = `gwctl — Gateway 개발 앱 관리 CLI
   gwctl apps add <앱 ID> [옵션]               새 개발 앱 추가
   gwctl apps set <앱 ID> [옵션]               기존 개발 앱 부분 수정
   gwctl apps create <앱 ID> [옵션]            스타터 ZIP으로 새 앱 프로젝트를 만들고 등록
+  gwctl apps deploy <앱 ID> [옵션]            커밋된 개발 앱을 클라우드에 배포
+  gwctl deployments status|logs|wait <배포 ID>  상태·로그 조회 또는 완료까지 대기
 
   -h, --help  전체, 그룹 또는 개별 명령의 도움말을 출력합니다.
 
@@ -23,6 +25,9 @@ Gateway의 위임 관리 API가 활성화되어 있어야 하며, 앱 명령 전
   gwctl apps set --help`
 
 const groupUsage = {
+  deployments: `사용법: gwctl deployments status|logs|wait <배포 ID> [--json]
+재로그인 또는 Ctrl+C 이후에도 같은 Gateway 프로필에서 배포 ID로 조회합니다.
+예제: gwctl deployments logs <배포 ID> --cursor 3`,
   auth: `Entra 계정과 gwctl의 로컬 인증 캐시를 관리합니다.
 
 사용법: gwctl auth <login|logout> [--help]
@@ -47,6 +52,7 @@ const groupUsage = {
   gwctl apps add <앱 ID> [옵션]               새 개발 앱을 추가합니다.
   gwctl apps set <앱 ID> [옵션]               기존 개발 앱에서 지정한 필드만 수정합니다.
   gwctl apps create <앱 ID> [옵션]            스타터 ZIP으로 새 앱 프로젝트를 만들고 등록합니다.
+  gwctl apps deploy <앱 ID> [옵션]            현재 앱 폴더의 커밋을 배포합니다.
 
 add, set, create는 --dry-run으로 먼저 미리 볼 수 있습니다.
 --no-confirm을 지정하면 앱 ID 입력 없이 적용합니다(allowApply: true 필요).
@@ -82,6 +88,25 @@ const changeOptions = `인수:
 --no-confirm을 지정하면 확인 없이 조회에 사용한 계정으로 반영합니다.`
 
 const commandUsage = {
+  'apps deploy': `사용법: gwctl apps deploy <앱 ID> [--upload-mode sas|gateway] [--json] [--dry-run] [--no-confirm] [--no-wait]
+  기본값 sas는 Blob에 직접 업로드합니다. 개발망에서 Blob 접근이 막히면 gateway를 지정하세요.
+앱 폴더의 app.config.json에서 앱 ID를 확인합니다. gatewayUrl이 비어 있으면 로그인 프로필의
+Gateway에서 앱 설정을 읽어 ID와 주소를 대조하고, 승인 화면에 verifiedProfile과 대상 주소를 표시합니다.
+비어 있지 않은 gatewayUrl은 프로필의 HTTPS 주소와 일치해야 합니다.
+커밋되지 않은 변경이 있으면 중단합니다. --dry-run은 대상·계정·커밋만 표시합니다.
+실제 배포는 allowApply: true와 TTY 승인이 필요합니다(--no-confirm으로 승인 생략).
+기본은 완료 대기입니다. --no-wait는 업로드와 접수 후 반환하며 성공적인 배포를 뜻하지 않습니다.
+서버의 배포 기능은 기본 비활성입니다. 결과는 stdout의 JSON, 진행과 배포 ID는 stderr로 출력합니다.
+예제: gwctl apps deploy todo-x --no-wait --json`,
+  'deployments status': `사용법: gwctl deployments status <배포 ID> [--json]
+현재 단계를 JSON으로 조회합니다.
+예제: gwctl deployments status <배포 ID>`,
+  'deployments logs': `사용법: gwctl deployments logs <배포 ID> [--cursor <커서>] [--json]
+정제된 이벤트 한 페이지와 다음 커서를 출력합니다.
+예제: gwctl deployments logs <배포 ID> --cursor 3`,
+  'deployments wait': `사용법: gwctl deployments wait <배포 ID> [--json]
+최종 성공만 종료 코드 0입니다. Ctrl+C·재인증·로컬 시간 초과는 서버 배포를 취소하지 않습니다.
+예제: gwctl deployments wait <배포 ID>`,
   'auth login': `기본 브라우저에서 Entra 계정을 선택하고 Gateway.Management.ReadWrite를 요청합니다.
 
 사용법: gwctl auth login [--help]

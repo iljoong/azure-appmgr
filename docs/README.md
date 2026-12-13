@@ -11,6 +11,8 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [2026-12-13 · gwctl Gateway 업로드 중계](superpowers/plans/2026-12-13-gwctl-gateway-upload.md) | 구현됨 | 개발 앱 소스를 인증된 Gateway를 통해 업로드할 수 있습니다. |
+| [2026-12-13 · gwctl 개발 앱 클라우드 배포](superpowers/plans/2026-12-13-gwctl-cloud-app-deployment.md) | 신뢰 팀 공유 모드 구현(선택) | Gateway가 고정 ACR Task에 빌드를 제출하고 작업자가 [공용 `test-app-rg`](../infra/README.md#개발-앱-공용-그룹-전환)의 후보를 검증한 뒤 연결합니다. 앱을 보존할 때와 [이전 그룹을 폐기할 때](../infra/README.md#이전-후보-그룹-폐기)의 절차를 구분합니다. 게시는 관리자 승격으로 유지합니다. |
 | [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/plans/2026-12-13-member-directory.md) | 구현됨 | 관리자 디렉터리 탭·영속 저장, 선택적 Graph UPN 조회와 앱 멤버 + 선택·× 삭제 UX. 코드·DOM 검증 완료, Azure 배포와 Graph 역할 부여는 별도입니다. |
 | [2026-12-04 · Azure Container Apps 배포](superpowers/plans/2026-12-04-azure-container-apps-deployment.md) | 대체됨 | 단독 Dashboard Node 서버 배포 계획. 현행은 게이트웨이와 독립 정적 앱을 배포합니다. |
 | [2026-12-04 · BFF 게이트웨이](superpowers/plans/2026-12-04-bff-gateway.md) | 대체됨 | BFF는 유지되지만 정적 라우트 설정, Dashboard 중계, 초기 로컬 실행 방식은 레지스트리·페어링으로 대체되었습니다. |
@@ -25,6 +27,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [2026-12-13 · gwctl 개발 앱 클라우드 배포 명세](superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md) | 부분 구현 | SAS·Gateway 중계 업로드, 후보 ACA와 Table ETag 기반 연결 전환·롤백을 지원합니다. 앱별 Azure 권한 격리·ACA 단독 작성 보장은 없으며 영속 GUID 기반 식별은 향후 연구입니다. |
 | [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/specs/2026-12-13-member-directory-design.md) | 구현됨 | 파일/Table 영속 디렉터리·ETag·관리자 API·Graph 조회 신뢰 경계와 기존 멤버 보존 규칙. |
 | [2026-12-04 · BFF 게이트웨이 설계](superpowers/specs/2026-12-04-bff-gateway-design.md) | 대체됨 | 중앙 로그인과 토큰 처리는 유지합니다. 앱·API 프록시와 로컬 개발은 후속 설계를 따릅니다. |
 | [2026-12-07 · 앱 레지스트리·로컬 개발 페어링 설계](superpowers/specs/2026-12-07-gateway-app-registry-design.md) | 구현됨 | 파일·Azure Table Storage 레지스트리, 정적 앱·API 라우팅 분리, 로컬 페어링. |
@@ -45,6 +48,6 @@
 | [로컬 AI 코딩 도구의 Gateway 관리 API·MCP 인증](research/gateway-management-automation-mcp.md) | 부분 구현 | 1단계 로컬 CLI와 Entra 사용자 위임 인증을 구현했습니다. 최초 제안의 별도 관리 API·분리 scope·요청서는 후속 설계로 대체했습니다. stdio·원격 MCP는 제공하지 않습니다. |
 | [gwctl 로그인과 토큰 캐시](research/gwctl-token-cache.md) | 구현됨 | `auth login/logout`, OS 사용자별 보호된 캐시와 프로필별 계정 선택. 조회·변경 모두 단일 `Gateway.Management.ReadWrite` scope를 사용합니다. |
 | [스타터 ZIP 릴리즈 배포와 `gwctl apps create`](research/starter-template-release-distribution.md) | 구현됨 | GitHub Release의 공통 스타터 ZIP, 개발자 페이지 다운로드 링크, 템플릿 다운로드·앱 등록·설정 반영을 한 번에 하는 `apps create`(이미 있는 앱은 중단)의 코드 리뷰·공식 자료 리서치입니다. 공개 배포·단일 stable 릴리즈로 [설계](superpowers/specs/2026-12-12-starter-template-release-distribution-design.md)를 확정해 구현했고 `v0.1.0`을 게시했습니다. |
-| [gwctl 기반 클라우드 앱 빌드·배포](research/gwctl-cloud-app-deployment.md) | 부분 구현 | [선택적 Blob 컨테이너·Gateway 역할 할당](../infra/README.md#소스-업로드-스토리지)과 [운영자용 Bash 검증](../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증)을 제공합니다. 2026-12-13 운영자 절차로 커밋된 앱 소스 업로드부터 ACR 빌드, ACA 신규 배포, Gateway 연결과 브라우저 접근까지 확인했습니다. 배포 API·`gwctl apps deploy`·작업자는 미구현입니다. |
+| [gwctl 기반 클라우드 앱 빌드·배포](research/gwctl-cloud-app-deployment.md) | 부분 구현 | 2026-12-13 macOS/Bash 운영자 절차로 업로드부터 브라우저 접근까지 확인했습니다. [PowerShell 운영자 절차](../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증)와 후속 제품 구현의 상태는 위 명세·계획을 따릅니다. |
 
 **배포 자동화:** [CI](../.github/workflows/ci.yml)는 앱 매니저와 스타터를 검사하고, [배포 워크플로](../.github/workflows/deploy.yml)는 Azure OIDC로 기존 앱 매니저를 업데이트합니다. 최초 설치와 개별 클라이언트 앱 배포는 [배포 가이드](../manual/app-deployment-guide.md)를 따릅니다.

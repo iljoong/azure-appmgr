@@ -28,6 +28,28 @@ test('localhost origin disables secure cookies', () => {
   assert.equal(loadConfig({ ...base, GATEWAY_PUBLIC_ORIGIN: 'http://localhost:8080' }).secureCookies, false)
 })
 
+test('cloud deployments are opt-in and require a managed identity and private credential-free endpoint settings', () => {
+  assert.equal(loadConfig(base).deployments, undefined)
+  assert.throws(() => loadConfig({ ...base, DEPLOYMENTS_ENABLED: 'yes' }), /DEPLOYMENTS_ENABLED/)
+  const env = { ...base, REGISTRY_STORE: 'table', REGISTRY_TABLE_ENDPOINT: 'https://acct.table.core.windows.net',
+    AZURE_CLIENT_ID: '11111111-1111-1111-1111-111111111111', DEPLOYMENTS_ENABLED: 'true',
+    DEPLOYMENT_QUEUE_URL: 'https://acct.queue.core.windows.net/builds',
+    DEPLOYMENT_UPLOAD_CONTAINER_URL: 'https://acct.blob.core.windows.net/upload' }
+  assert.equal(loadConfig(env).deployments.queueUrl, env.DEPLOYMENT_QUEUE_URL)
+  assert.equal(loadConfig(env).deployments.tableName, 'deployments')
+  const isolated = { ...env, DEPLOYMENT_TABLE_NAME: 'relay012345abcdef',
+    DEPLOYMENT_QUEUE_URL: 'https://acct.queue.core.windows.net/relay-012345abcdef' }
+  assert.equal(loadConfig(isolated).deployments.tableName, 'relay012345abcdef')
+  for (const change of [{ DEPLOYMENT_TABLE_NAME: 'apps' }, { DEPLOYMENT_TABLE_NAME: undefined },
+    { DEPLOYMENT_QUEUE_URL: env.DEPLOYMENT_QUEUE_URL }, { DEPLOYMENT_TABLE_NAME: 'relay012345abcdee' }]) {
+    assert.throws(() => loadConfig({ ...isolated, ...change }), /DEPLOYMENT_TABLE_NAME/)
+  }
+  for (const [key, value] of [['AZURE_CLIENT_ID', ''], ['REGISTRY_STORE', 'file'], ['DEPLOYMENT_QUEUE_URL', 'http://localhost/queue'],
+    ['DEPLOYMENT_UPLOAD_CONTAINER_URL', `${env.DEPLOYMENT_UPLOAD_CONTAINER_URL}?sig=sensitive`]]) {
+    assert.throws(() => loadConfig({ ...env, [key]: value }), new RegExp(key))
+  }
+})
+
 test('Graph member lookup is opt-in and pins a GUID tenant', () => {
   assert.equal(loadConfig(base).memberGraphEnabled, false)
   assert.throws(() => loadConfig({ ...base, REGISTRY_MEMBER_GRAPH_ENABLED: 'yes' }), /REGISTRY_MEMBER_GRAPH_ENABLED/)

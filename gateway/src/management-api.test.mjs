@@ -19,7 +19,7 @@ const apps = '/gw/api/dev/apps'
 const headers = { authorization: 'Bearer good' }
 const origin = 'http://localhost:8080'
 
-async function setup(t, enabled = true, suppliedStore) {
+async function setup(t, enabled = true, suppliedStore, deployments) {
   const store = suppliedStore ?? createMemoryStore({ apps: [app, { ...app, app: 'live', stage: 'live' },
     { ...app, app: 'other', members: ['other-oid'] }, { ...app, app: 'legacy', members: ['user@example.org'] }],
     apis: [{ name: 'managed', auth: 'managed-identity', upstream: 'https://example.org', scopes: ['scope'] }] })
@@ -28,12 +28,12 @@ async function setup(t, enabled = true, suppliedStore) {
   const devSessions = createDevSessionStore()
   const cookie = `gw=${sessions.create({ user: { username: 'user@example.org', oid, roles: ['Gateway.Admin'] } }).id}`
   const logs = []
-  const server = createGatewayServer({ registry, sessions, devSessions, config: { management: { enabled }, publicOrigin: new URL(origin) },
+  const server = createGatewayServer({ registry, sessions, devSessions, deployments, config: { management: { enabled }, publicOrigin: new URL(origin) },
     auth: { logoutUrl: () => 'https://example.org' }, log: entry => logs.push(JSON.parse(entry)),
     verifyManagementToken: async token => {
-      if (!['good', 'reader', 'writer', 'visitor', 'named', 'admin'].includes(token)) throw new Error('invalid')
-      return { tenantId: 'tenant', oid, ...(token === 'named' && { username: 'user@example.org' }), clientId: 'cli',
-        roles: [token === 'visitor' ? 'Gateway.User' : token === 'admin' ? 'Gateway.Admin' : 'Gateway.Developer'],
+      if (!['good', 'reader', 'writer', 'visitor', 'named', 'admin', 'other-admin'].includes(token)) throw new Error('invalid')
+      return { tenantId: 'tenant', oid: token === 'other-admin' ? teammate.oid : oid, ...(token === 'named' && { username: 'user@example.org' }), clientId: 'cli',
+        roles: [token === 'visitor' ? 'Gateway.User' : token.endsWith('admin') ? 'Gateway.Admin' : 'Gateway.Developer'],
         scopes: [token === 'reader' ? 'DevApps.Read' : token === 'writer' ? 'DevApps.Write' : 'Gateway.Management.ReadWrite'] }
     } })
   server.listen(0, '127.0.0.1')
@@ -45,6 +45,60 @@ async function setup(t, enabled = true, suppliedStore) {
   return { call, cookie, store, logs, registry, devSessions }
 }
 
+test('deployment endpoints require current dev app access; completing also binds the requester', async t => {
+  const deploymentId = `own.${randomUUID()}`
+  const row = { deploymentId, app: 'own', requesterOid: oid, status: 'awaitingUpload', eventsJson: '[]' }
+  const deployments = {
+    trustedApps: true,
+    upload: async (_row, req) => {
+      let bytes = 0
+      for await (const chunk of req) bytes += chunk.length
+      assert.ok(bytes > 0)
+    },
+    start: async () => ({ deploymentId, expiresAt: '2026-01-01T00:00:00.000Z', uploadUrl: 'https://blob.invalid/?sig=private' }),
+    get: async (name, id) => name === row.app && id === deploymentId ? row : undefined,
+    complete: async () => ({ deploymentId, status: 'queued' }),
+  }
+  const { call, store, logs } = await setup(t, true, undefined, deployments)
+  const start = `${apps}/own/deployments`
+  assert.equal((await call(start, 'POST', {}, {})).status, 401)
+  for (const token of ['reader', 'visitor']) assert.equal((await call(start, 'POST', { authorization: `Bearer ${token}` }, {})).status, 403)
+  for (const name of ['legacy', 'other', 'live']) assert.equal((await call(`${apps}/${name}/deployments`, 'POST', headers, {})).status, 404)
+  const created = await call(start, 'POST', headers, { commit: 'a'.repeat(40) })
+  assert.equal(created.status, 201)
+  assert.equal(created.headers.get('cache-control'), 'no-store')
+  const complete = `${start}/${deploymentId}/complete`
+  const source = `${start}/${deploymentId}/source`
+  const gzip = { ...headers, 'content-type': 'application/gzip' }
+  assert.equal((await call(source, 'PUT', { ...gzip, authorization: 'Bearer other-admin' }, 'abc')).status, 404)
+  assert.equal((await call(source, 'PUT', headers, 'abc')).status, 415)
+  assert.equal((await call(source, 'PUT', gzip, 'abc')).status, 201)
+  assert.equal((await call(`${apps}/other/deployments/${deploymentId}/complete`, 'POST', { authorization: 'Bearer admin' }, {})).status, 404)
+  assert.equal((await call(complete, 'POST', { authorization: 'Bearer other-admin' }, {})).status, 404)
+  assert.equal((await call(complete, 'POST', headers, {})).status, 202)
+  const status = `/gw/api/dev/deployments/${deploymentId}`
+  assert.deepEqual(await (await call(status)).json(), { deploymentId, status: 'awaitingUpload' })
+  assert.equal((await call(`${status}/logs`)).status, 200)
+  assert.equal((await call(`${status}/logs?cursor=-1`)).status, 400)
+  row.status = 'failed'
+  row.errorCode = 'https://blob.invalid/?sig=private'
+  row.eventsJson = JSON.stringify([{ status: 'failed', at: '2026-01-01T01:00:00.000Z', raw: row.errorCode }])
+  assert.deepEqual(await (await call(status)).json(), { deploymentId, status: 'failed', error: 'DEPLOYMENT_FAILED' })
+  assert.deepEqual(await (await call(`${status}/logs`)).json(), {
+    events: [{ status: 'failed', at: '2026-01-01T01:00:00.000Z' }], nextCursor: '1',
+  })
+  await store.putApp({ ...app, stage: 'live' })
+  for (const path of [status, `${status}/logs`]) assert.equal((await call(path)).status, 404)
+  assert.equal((await call(complete, 'POST', headers, {})).status, 404)
+  assert.doesNotMatch(JSON.stringify(logs), /sig=private/)
+})
+
+test('default disabled deployment service never issues uploads, even to administrators', async t => {
+  const { call, cookie } = await setup(t)
+  for (const auth of [{ authorization: 'Bearer admin' }, { cookie, origin }]) {
+    assert.equal((await call(`${apps}/own/deployments`, 'POST', auth, {})).status, 404)
+  }
+})
 for (const enabled of [false, true]) {
   test(`auth selection never falls back to cookies; cookie CRUD works with Bearer ${enabled ? 'on' : 'off'}`, async t => {
     const { call, cookie } = await setup(t, enabled)

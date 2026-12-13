@@ -1,0 +1,14 @@
+version: v1.1.0
+steps:
+  - id: prepare
+    cmd: >-
+      {{.Values.helper_image}} python /opt/appmgr/prepare.py
+      {{.Values.upload_container}} {{.Values.blob_name}} {{.Values.source_etag}} {{.Values.image_name}}
+    timeout: 180
+  - id: build
+    build: >-
+      -f context/Dockerfile -t {{.Run.Registry}}/{{.Values.image_name}}:{{.Run.ID}} context
+    timeout: 1200
+    when: ["prepare"]
+  - push: ["{{.Run.Registry}}/{{.Values.image_name}}:{{.Run.ID}}"]
+    when: ["build"]

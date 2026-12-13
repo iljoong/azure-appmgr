@@ -153,6 +153,25 @@ test('table deleteApp conditional', async () => {
       if (status) throw rejecting(status)
     },
   })
+
+  test('a normal app edit invalidates the worker-only deployment marker without exposing it', async () => {
+    let entity = { partitionKey: 'v1', rowKey: 'todos', data: '{"app":"todos","staticUpstream":"https://candidate"}',
+      candidateDeploymentId: 'private-marker', etag: 'e1' }
+    const client = {
+      getEntity: async () => entity,
+      updateEntity: async (input, mode, { etag }) => {
+        assert.equal(mode, 'Replace')
+        assert.equal(etag, entity.etag)
+        return (entity = { ...input, etag: 'e2' })
+      },
+    }
+    const store = createTableStore({ createClient: () => client })
+    const app = await store.getApp('todos')
+    assert.equal(app.candidateDeploymentId, undefined)
+    await store.updateApp({ ...app, displayName: 'new' }, app.etag)
+    assert.equal(entity.candidateDeploymentId, undefined)
+    assert.equal(JSON.parse(entity.data).staticUpstream, app.staticUpstream)
+  })
   const store = createTableStore({ endpoint: 'https://x', credential: {}, createClient })
   await store.deleteApp('abc', 'e1')
   assert.deepEqual(calls[0], ['v1', 'abc', { etag: 'e1' }])

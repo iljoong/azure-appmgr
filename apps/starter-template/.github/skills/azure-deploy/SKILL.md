@@ -7,7 +7,11 @@ description: 앱을 Azure Container Apps에 배포하고 게이트웨이에 연�
 
 `.github\skills\azure-deploy\scripts\deploy.ps1`이 `az acr build` → 이미지 digest → 이 스킬의 [assets/app.bicep](assets/app.bicep) 배포 → FQDN을 `app.config.json`의 `deploy.fqdn`에 기록합니다. ACR 저장소 이름 = 앱 이름 = Container App 이름입니다. 배포 스크립트와 Bicep은 로컬 배포 도구가 읽으므로 이미지 빌드 컨텍스트에 포함할 필요가 없습니다. 공통 설정 도구 `scripts\app-config.mjs`는 저장소 루트 기준 경로를 유지합니다. 아래 명령은 저장소 루트에서 실행합니다.
 
-## 절차
+## 플랫폼 배포가 활성화된 개발 앱
+
+운영자가 Gateway의 클라우드 배포 기능을 활성화한 경우 이 경로를 우선합니다. Azure 구독·`az login`·`deploy.ps1`은 필요하지 않습니다. 앱 폴더에서 `npm run verify` 후 배포할 변경을 커밋하고 `gwctl apps deploy <app>`으로 접수합니다. 자동화에서는 `gwctl apps deploy <app> --no-wait`로 받은 ID를 보관하고 `gwctl deployments wait <id>`로 최종 결과를 확인합니다. 접수 성공은 배포 성공이 아닙니다. Gateway가 연결을 관리하므로 아래의 수동 `staticUpstream` 변경을 이어서 실행하지 않습니다. 기능 미활성·권한 오류를 로컬 Azure 배포로 자동 우회하지 않습니다.
+
+## 운영자 로컬 배포 절차
 
 게이트웨이 연결만 갱신하는 요청이면 1~2번에서 앱·주소 및 로그인·구독·gwctl 접근에 필요한 항목만 확인합니다. 기존 Container App이 정상 실행 중이고 `deploy.fqdn`이 실제 FQDN과 일치하면 3~4번을 건너뛰고 5번부터 진행합니다. 이미지 빌드와 Azure 재배포를 반복하지 않습니다. 스킬 수정·검토 요청만으로 실제 배포나 레지스트리 변경을 실행하지 않습니다.
 

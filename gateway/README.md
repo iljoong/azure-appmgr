@@ -48,6 +48,28 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 쿠키 인증의 미인증 탐색 요청은 로그인으로 302, API 요청은 401 `{ code: 'AUTH_REQUIRED', loginUrl }`을 받습니다. 브라우저의 `Cookie`와 `Authorization`은 업스트림에 전달되지 않고, 업스트림 `Set-Cookie`는 제거됩니다. 쿠키 인증의 상태 변경 요청은 `Origin`이 게이트웨이 출처와 같아야 합니다(`Origin`이 없거나 `null`이면 `Sec-Fetch-Site: same-origin`이어야 함). 프록시 요청 본문은 1MB까지입니다.
 
+### 선택적 개발 앱 배포 API
+
+개발자 페이지의 **편집 → ▶ 미리보기**는 `/app/<app-id>/`를 새 탭에서 엽니다. 관리자 승인이나 게시 요청은 하지 않습니다. 아직 앱이 배포되지 않았다면 이 주소에서는 앱을 볼 수 없습니다. 관리자가 앱을 게시(`dev` → `live`)하면 랜딩 페이지에 표시될 수 있습니다. 미리보기와 게시 모두 기존 로그인·앱 접근 검사를 우회하지 않습니다.
+
+**TODO — 미리보기 접근 정책:** 나중에 개발 앱 링크로 접근할 수 있는 대상을 별도로 제한할지 결정합니다. 현재는 미리보기 전용 권한이나 승인 단계를 추가하지 않습니다.
+
+기본은 **꺼짐**입니다. 비활성 설치는 배포용 Azure 권한이나 리소스가 필요 없습니다. 활성 시 위임 Bearer(`MANAGEMENT_API_ENABLED=true`) 또는 기존 Web 쿠키를 사용합니다. 모든 요청은 캐시 없이 현재 레지스트리의 개발 단계와 OID 멤버십(관리자는 개발 앱 전체)을 확인합니다. 개발 세션 토큰은 허용하지 않습니다.
+
+| `/gw/api/dev` 아래 경로 | 결과 |
+|---|---|
+| `POST /apps/{app}/deployments` | `commit`(전체 Git SHA)과 `uploadMode`는 선택값입니다. 기본 `sas`는 기존 `201 {deploymentId,uploadUrl,expiresAt}`을 반환합니다. `gateway`는 SAS 없이 `201 {deploymentId,uploadMode:"gateway",expiresAt}`을 반환합니다. 두 티켓 모두 10분간 유효합니다. |
+| `PUT /apps/{app}/deployments/{id}/source` | 중계 티켓의 요청자만 `Content-Type: application/gzip`으로 커밋 아카이브(1바이트~32 MiB)를 전송합니다. 201을 받은 후 별도로 완료를 요청하세요. 이미 게시된 Blob은 덮어쓰지 않습니다. 인스턴스당 동시 중계 4건을 초과하면 429입니다. |
+| `POST /apps/{app}/deployments/{id}/complete` | `{}`. 최초 요청자만 허용. Blob ETag와 크기를 고정한 뒤 `202 {deploymentId,status}`. 재호출은 같은 작업을 반환합니다. `202`는 성공 배포가 아니라 접수입니다. |
+| `GET /deployments/{id}` | `{deploymentId,status,error?,digest?,appPath?}`. 다른 앱·권한 철회·앱 승격은 404입니다. |
+| `GET /deployments/{id}/logs?cursor=0` | `{events:[{status,at}],nextCursor}`. 다음 조회에 숫자 문자열 커서를 사용합니다. 빈 배열이면 현재까지 모두 읽었습니다. 원본 Azure 로그·SAS는 반환하지 않습니다. |
+
+다른 활성 배포는 완료 시 409, 미업로드는 409, 만료는 410, 압축 32 MiB 초과는 413입니다. 배포 상태는 `deployments` Table(파티션=앱, 키=`{app}.{uuid}`)에 저장합니다. 완료 시 같은 파티션의 `active` 잠금 생성과 `queued` 전이를 트랜잭션으로 처리하고 Queue에는 평문 ID만 보냅니다.
+
+**복구·보존:** Gateway 조정기는 시작 시와 이후 5분마다 만료된 `awaitingUpload`를 `expired`로 바꾸고, 5분 이상 정체되고 유효한 작업 임대가 없는 `queued`~`linking` ID를 재전송합니다. 복제본 0개일 때는 조정기가 실행되지 않으므로 연속 복구가 필요하면 Gateway 최소 복제본을 1개 이상 유지하세요. 신뢰 팀 모드에서는 종료된 배포의 소스 Blob만 ETag 조건으로 삭제합니다(SAS 티켓은 만료 후, `needsOperator`는 하루 후). `needsOperator` 잠금과 `target`·`target-alt` 슬롯은 삭제하지 않습니다. 만료·실패·성공 메타데이터와 이벤트의 보존 기준은 30일입니다.
+
+Gateway 관리 ID는 직접 모드에서 Blob 위임 키를 발급하고, 중계 모드에서는 지정 컨테이너의 단일 Blob에 블록을 쓰고 조건부로 확정합니다. 두 모드 모두 완료 시 속성을 조회합니다. 신뢰 팀 모드에서는 Gateway가 현재 `dev` 단계·OID 멤버십·활성 잠금을 재확인하고 자신의 ID로 고정 ACR Task에 빌드를 **제출**합니다. 소스를 풀고 이미지를 빌드하는 곳은 Task이며, 후보 ACA를 검증하고 Gateway 연결을 바꾸는 곳은 작업자입니다. 접수 당시 관리자였어도 현재 앱 멤버가 아니면 이 경로로 배포를 완료할 수 없습니다. [작업자 계약](../deployment-worker/README.md) · [그룹 전환·폐기 절차](../infra/README.md#개발-앱-공용-그룹-전환)
+
 ## 설정
 
 | 변수 | 설명 |
@@ -57,6 +79,11 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 | `MANAGEMENT_API_ENABLED`, `MANAGEMENT_CLI_CLIENT_ID` | 선택 사항. `true`이면 기존 `ENTRA_CLIENT_ID`를 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 별도 공개 CLI 앱에서 허용합니다. 역할과 전환 절차는 [gwctl 매뉴얼](../manual/gateway-management-cli.md)을 참고하세요. |
 | `REGISTRY_STORE` | `table`(Azure Table Storage) 또는 `file`(로컬 실행) |
 | `REGISTRY_TABLE_ENDPOINT` | `table`일 때 필수. 예: `https://<account>.table.core.windows.net` |
+| `DEPLOYMENTS_ENABLED` | 기본 `false`. `true`이면 `REGISTRY_STORE=table`, `REGISTRY_TABLE_ENDPOINT`, 관리 ID GUID `AZURE_CLIENT_ID`, 아래 두 URL이 필요합니다. |
+| `DEPLOYMENT_QUEUE_URL`, `DEPLOYMENT_UPLOAD_CONTAINER_URL` | 운영자가 미리 만든 단일 Storage Queue 및 비공개 Blob 컨테이너의 HTTPS URL. SAS·쿼리 없이 입력합니다. |
+| `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOCATION` | Gateway가 빌드를 제출할 고정 Task ARM ID와 ACR 지역. Job도 같은 Task를 사용하고 `DEPLOYMENT_BUILD_SUBMITTER=gateway`로 설정합니다. |
+| `DEPLOYMENT_TRUSTED_APPS` | 기본 `false`(단일 앱 파일럿). `true`이면 고정 Task가 필요하며 Job도 공유 모드여야 합니다. 등록된 개발 앱의 소스·이미지는 앱 ID로 구분하되 Azure 권한으로 격리하지 않습니다. |
+| `DEPLOYMENT_TABLE_NAME` | 기본 `deployments`. 작업자 없는 중계 인수 시험에만 `relay` + 12자리 소문자 16진수로 지정합니다. 큐 이름은 `relay-` + 같은 값이어야 하며 한쪽만 바꾸면 기동을 거부합니다. 이 큐에 작업자를 연결하지 마세요. |
 | `AZURE_CLIENT_ID` | Table 접근용 user-assigned managed identity client ID(`DefaultAzureCredential`) |
 | `REGISTRY_FILE` | `file`일 때 필수. 저장소 JSON 경로 |
 | `REGISTRY_CACHE_TTL_SECONDS` | 레지스트리 캐시 TTL, 기본 30 |

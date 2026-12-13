@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createDeployments } from './deployments.mjs'
+
+const conflict = statusCode => Object.assign(new Error('storage error'), { statusCode })
+function fixture(cleanup = false) {
+  const removed = []
+  const rows = new Map(), messages = []
+  let time = Date.UTC(2026, 11, 13)
+  let available = false
+  const table = {
+    async createEntity(row) {
+      if (rows.has(row.rowKey)) throw conflict(409)
+      rows.set(row.rowKey, { ...row, etag: '"1"' })
+    },
+    async getEntity(app, id) {
+      const row = rows.get(id)
+      if (!row || row.partitionKey !== app) throw conflict(404)
+      return { ...row }
+    },
+    async updateEntity(patch, mode, { etag }) {
+      const current = rows.get(patch.rowKey)
+      if (!current || etag !== current.etag) throw conflict(412)
+      rows.set(patch.rowKey, { ...current, ...patch, etag: `"${Number(JSON.parse(etag)) + 1}"` })
+    },
+    async submitTransaction([lock, update]) {
+      const [, entity] = lock
+      if (rows.has(entity.rowKey)) throw conflict(409)
+      await this.updateEntity(...update.slice(1))
+      await this.createEntity(entity)
+    },
+    listEntities: () => [...rows.values()],
+    async deleteEntity(app, id, { etag }) {
+      if (rows.get(id)?.etag !== etag || rows.get(id).partitionKey !== app) throw conflict(412)
+      rows.delete(id)
+    },
+  }
+  const properties = { contentLength: 100, etag: '"blob"', blobType: 'BlockBlob' }
+  const service = createDeployments({ table, cleanup, blobs: {
+    remove: async (name, etag) => removed.push([name, etag]),
+    uploadUrl: async name => `https://account.blob.core.windows.net/uploads/${name}?sig=secret`,
+    properties: async () => { if (properties.missing) throw conflict(404); return { ...properties } },
+  }, enqueue: async id => { if (!available) throw Error('unavailable'); messages.push(id) }, now: () => time })
+  return { rows, messages, removed, service, properties, tick: ms => { time += ms }, online: () => { available = true } }
+}
+
+test('shared build inputs are removed by exact blob and ETag only after the deployment ends', async () => {
+  const { rows, removed, service, tick } = fixture(true)
+  const { deploymentId } = await service.start('orders', 'developer', false)
+  await service.complete(await service.get('orders', deploymentId))
+  await service.reconcile()
+  assert.deepEqual(removed, [])
+  rows.get(deploymentId).status = 'succeeded'
+  await service.reconcile()
+  assert.deepEqual(removed, [])
+  tick(11 * 60_000)
+  await service.reconcile()
+  await service.reconcile()
+  assert.deepEqual(removed, [[`${deploymentId}.tar.gz`, '"blob"']])
+})
+
+test('operator cases retain their record and lock but not their source after a day', async () => {
+  const { rows, removed, service, tick } = fixture(true)
+  const { deploymentId } = await service.start('orders', 'developer', false, undefined, 'gateway')
+  await service.complete(await service.get('orders', deploymentId))
+  rows.get(deploymentId).status = 'needsOperator'
+  await service.reconcile()
+  assert.deepEqual(removed, [])
+  tick(86400_001)
+  await service.reconcile()
+  assert.deepEqual(removed, [[`${deploymentId}.tar.gz`, '"blob"']])
+  assert.equal(rows.get(deploymentId).status, 'needsOperator')
+  assert.equal(rows.get('active').deploymentId, deploymentId)
+})
+
+test('complete atomically locks app and pins source; dropped queue sends reconcile, retries do not rebuild', async () => {
+  const { rows, messages, service, tick, online, properties } = fixture()
+  const start = () => service.start('own', 'developer', false)
+  const { deploymentId, uploadUrl } = await start()
+  assert.match(uploadUrl, /\?sig=/)
+  const row = await service.get('own', deploymentId)
+  assert.equal(row.blobName, `${deploymentId}.tar.gz`)
+  assert.doesNotMatch(JSON.stringify(row), /sig=|https:/)
+  assert.equal((await service.complete(row)).status, 'queued')
+  assert.equal(rows.get('active').deploymentId, deploymentId)
+  const queued = rows.get(deploymentId)
+  assert.deepEqual([queued.sourceSize, queued.sourceEtag], [100, '"blob"'])
+  const second = await start()
+  await assert.rejects(service.complete(await service.get('own', second.deploymentId)), { status: 409 })
+  online()
+  tick(6 * 60_000)
+  await service.reconcile()
+  assert.deepEqual(messages, [deploymentId])
+  properties.etag = '"another"'
+  assert.equal((await service.complete(row)).status, 'queued')
+  assert.deepEqual(messages, [deploymentId])
+  assert.equal(rows.get(deploymentId).sourceEtag, '"blob"')
+})
+
+test('expired, empty, missing, non-block and oversized uploads never enter the queue', async () => {
+  const { rows, service, tick, properties } = fixture()
+  const { deploymentId } = await service.start('own', 'developer', false)
+  const row = await service.get('own', deploymentId)
+  properties.missing = true
+  await assert.rejects(service.complete(row), { status: 409, code: 'UPLOAD_MISSING' })
+  delete properties.missing
+  for (const [changes, status] of [[{ contentLength: 32 * 1024 ** 2 + 1 }, 413],
+    [{ contentLength: 0 }, 400], [{ contentLength: 1, etag: '' }, 400], [{ etag: '"1"', blobType: 'PageBlob' }, 400]]) {
+    Object.assign(properties, changes)
+    await assert.rejects(service.complete(row), { status })
+  }
+  tick(600_000)
+  await assert.rejects(service.complete(row), { status: 410 })
+  assert.equal(rows.get(deploymentId).status, 'expired')
+  assert.equal(rows.has('active'), false)
+})
+
+test('relay ticket skips SAS; old and expired tickets cannot upload through Gateway', async () => {
+  const { service, tick } = fixture()
+  const sas = await service.start('own', 'developer', false)
+  const relay = await service.start('own', 'developer', false, undefined, 'gateway')
+  assert.equal(relay.uploadMode, 'gateway')
+  assert.equal(relay.uploadUrl, undefined)
+  await assert.rejects(service.upload(await service.get('own', sas.deploymentId), []), { status: 409 })
+  tick(600_001)
+  await assert.rejects(service.upload(await service.get('own', relay.deploymentId), []), { status: 410 })
+})
+
+test('reconciliation ignores live leases and operator holds, expires idle uploads and retains outcomes 30 days', async () => {
+  const { rows, messages, service, tick, online } = fixture()
+  const start = () => service.start('own', 'developer', false)
+  const idle = (await start()).deploymentId
+  const working = (await start()).deploymentId
+  const operator = (await start()).deploymentId
+  Object.assign(rows.get(working), { status: 'building', leaseUntil: '2026-12-13T01:00:00.000Z' })
+  Object.assign(rows.get(operator), { status: 'needsOperator' })
+  rows.set('target', { partitionKey: 'own', rowKey: 'target', resourceId: 'approved' })
+  rows.set('active', { partitionKey: 'own', rowKey: 'active', deploymentId: operator })
+  online()
+  tick(600_001)
+  await service.reconcile()
+  assert.equal(rows.get(idle).status, 'expired')
+  assert.deepEqual(messages, [])
+  tick(30 * 24 * 60 * 60 * 1000)
+  await service.reconcile()
+  assert.deepEqual(messages, [working])
+  assert.equal(rows.has(idle), false)
+  assert.deepEqual([rows.get('active').deploymentId, rows.has(operator), rows.get('target').resourceId], [operator, true, 'approved'])
+})

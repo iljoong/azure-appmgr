@@ -141,6 +141,12 @@ function displayTable(group) {
     edit.addEventListener('click', () => openEditor(record, edit))
     actions.append(edit)
     if (developer) {
+      const preview = document.createElement('a')
+      preview.href = `/app/${encodeURIComponent(key)}/`
+      preview.target = '_blank'
+      preview.rel = 'noopener noreferrer'
+      setActionIcon(preview, 'play', '미리보기', title)
+      actions.append(preview)
       const download = document.createElement('a')
       download.href = `/gw/api/${apiPath(group, key)}/app.config.json`
       download.download = 'app.config.json'

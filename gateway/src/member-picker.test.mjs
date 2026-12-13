@@ -45,6 +45,16 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
   return { window, document: window.document, requests, app }
 }
 
+test('developer edit column opens the app preview in a separate tab without publishing', async t => {
+  const { document } = await setup(t, { developer: true })
+  const link = document.querySelector('#apps .row-actions a[title="미리보기"]')
+  assert.ok(link)
+  assert.equal(link.getAttribute('href'), '/app/sample/')
+  assert.equal(link.target, '_blank')
+  assert.ok(link.relList.contains('noopener'))
+  assert.equal(link.getAttribute('aria-label'), 'Sample 미리보기')
+})
+
 test('administrator directory tab follows API catalog and supports registering and deleting verified pairs', async t => {
   const { document, window, requests } = await setup(t)
   const tabs = [...document.querySelectorAll('.section-tabs button')].map(button => button.textContent)

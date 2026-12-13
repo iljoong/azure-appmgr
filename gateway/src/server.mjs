@@ -67,7 +67,7 @@ export function resolveCaller(req, { sessions, devSessions, cookieName }) {
   return session ? { kind: 'cookie', session } : undefined
 }
 
-export function createGatewayServer({ config, auth, sessions, devSessions, registry, releaseId, verifyManagementToken, lookupMember, now = Date.now, log = message => console.warn(message) }) {
+export function createGatewayServer({ config, auth, sessions, devSessions, registry, deployments, releaseId, verifyManagementToken, lookupMember, now = Date.now, log = message => console.warn(message) }) {
   const cookie = cookieName(config.secureCookies)
   // Browsers apply form-action to redirects after a form POST, so the logout
   // form must be allowed to follow /auth/logout's 303 to the Entra sign-out page.
@@ -186,12 +186,12 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
       setTarget(route?.name)
       res.once('finish', () => log(JSON.stringify({ ...audit, result: res.statusCode })))
       if (!permitsDelegated(principal, route?.id)) return json(res, 403, { code: 'MANAGEMENT_FORBIDDEN' })
-      return handleDeveloper(req, res, route, { caller: { kind: 'bearer', principal }, registry, devSessions, config, setTarget })
+      return handleDeveloper(req, res, route, { caller: { kind: 'bearer', principal }, registry, deployments, devSessions, config, setTarget })
     }
     const who = caller(req)
-    if (!who) return loginResponse(req, res, pathname + search)
+    if (!who) return route?.deployment ? json(res, 401, { code: 'AUTH_REQUIRED' }) : loginResponse(req, res, pathname + search)
     if (!safeMethods.has(req.method) && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
-    const context = { caller: who, registry, devSessions, config, formAction, log, lookupMember }
+    const context = { caller: who, registry, deployments, devSessions, config, formAction, log, lookupMember }
     if (pathname === '/gw/api/member-directory' || pathname.startsWith('/gw/api/member-directory/')) {
       return handleMemberDirectory(req, res, pathname, context)
     }

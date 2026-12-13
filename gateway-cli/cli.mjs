@@ -7,6 +7,7 @@ import { openAuth } from './auth.mjs'
 import { changeApp, parseChange } from './change.mjs'
 import { CliError, createClient, validateConfig } from './client.mjs'
 import { createProject } from './create.mjs'
+import { parseDeployment, runDeployment } from './deployment.mjs'
 import { getHelp, usage } from './help.mjs'
 
 async function load(file, message) {
@@ -33,10 +34,12 @@ async function main(args) {
   const [group, action, arg] = args
   const commands = { list: 2, show: 3, config: 3 }
   const change = group === 'apps' && ['add', 'set', 'create'].includes(action) ? await parseChange(args.slice(2), action) : null
-  const writing = change && !change.dryRun
+  const deployment = parseDeployment(group, action, args.slice(2))
+  const writeOptions = change || (deployment?.action === 'deploy' && deployment)
+  const writing = writeOptions && !writeOptions.dryRun
   const authCommand = group === 'auth' && ['login', 'logout'].includes(action) && args.length === 2
-  if (!change && !authCommand && (group !== 'apps' || !Object.hasOwn(commands, action) || args.length !== commands[action])) throw new CliError(usage)
-  if (writing && !change.noConfirm && !(process.stdin.isTTY && process.stderr.isTTY)) throw new CliError('변경에는 사람이 제어하는 TTY가 필요합니다.')
+  if (!change && !deployment && !authCommand && (group !== 'apps' || !Object.hasOwn(commands, action) || args.length !== commands[action])) throw new CliError(usage)
+  if (writing && !writeOptions.noConfirm && !(process.stdin.isTTY && process.stderr.isTTY)) throw new CliError('변경에는 사람이 제어하는 TTY가 필요합니다.')
   const config = validateConfig(await load(join(homedir(), '.gwctl', 'config.json'), '~/.gwctl/config.json 파일을 읽을 수 없습니다.'))
   if (writing && !config.allowApply) throw new CliError('로컬 설정에서 쓰기가 비활성화되어 있습니다 (allowApply).')
   const auth = await openAuth(config)
@@ -46,7 +49,12 @@ async function main(args) {
     return
   }
   const client = createClient(config, auth.getToken)
-  if (change) {
+  if (deployment) {
+    const result = await runDeployment(deployment, { client, cwd: process.cwd(), log: console.error,
+      confirm: deployment.noConfirm ? preview => { console.error(format(preview)); return true } : approve })
+    console.log(format(result))
+    if ((action === 'wait' || (action === 'deploy' && !deployment.noWait && !deployment.dryRun)) && result.status !== 'succeeded') process.exitCode = 1
+  } else if (change) {
     const confirm = change.noConfirm ? () => true : approve
     const result = action === 'create'
       ? await createProject({ client, app: change.app, fields: change.fields, dryRun: change.dryRun, confirm, cwd: process.cwd() })

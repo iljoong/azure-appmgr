@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { developerPage } from './developer-page.mjs'
+import { deploymentRoute, handleDeployment } from './deployment-api.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { developerPolicy } from './management-policy.mjs'
 import { memberForUser } from './registry/members.mjs'
@@ -21,6 +22,8 @@ export function developerRoute(method, pathname) {
     return { id: ['GET', 'HEAD'].includes(method) ? (pathname === '/gw/dev' ? 'page' : 'script') : 'method-not-allowed', allow: 'GET, HEAD' }
   }
   if (!pathname.startsWith('/gw/api/dev/')) return undefined
+  const deployment = deploymentRoute(method, pathname)
+  if (deployment) return deployment
   const match = apiPattern.exec(pathname)
   if (!match || (match[1] === 'apis' && match[2])) return { id: 'not-found' }
   let name
@@ -54,12 +57,14 @@ async function checkApiAdditions(registry, apis, current, { attachManaged }, req
   }
 }
 
-export async function handleDeveloper(req, res, { id, name, allow }, { caller, registry, devSessions, config, formAction, log, setTarget }) {
+export async function handleDeveloper(req, res, route, { caller, registry, devSessions, config, formAction, log, setTarget, deployments }) {
+  const { id, name, allow } = route
   const policy = developerPolicy(caller)
   const { actor, user, delegated } = policy
   const reads = delegated ? registry.authoritative : registry
   const self = memberForUser(user)
   if (!delegated && !isDeveloper(user)) return fail(res, 403, 'DEVELOPER_REQUIRED')
+  if (route.deployment) return handleDeployment(req, res, route, { user, registry, deployments })
   const audit = target => {
     if (!delegated) log(JSON.stringify({ audit: 'registry', actor, action: id, target }))
   }

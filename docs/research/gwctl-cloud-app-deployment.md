@@ -2,7 +2,9 @@
 
 검토 기간: 2026-12-12~2026-12-13.
 
-**상태: 부분 구현(인프라와 운영자 검증 도구).** [선택적 `upload` 컨테이너와 Gateway 관리 ID 권한](../../infra/README.md#소스-업로드-스토리지)을 Bicep으로 구성할 수 있습니다. 2026-12-13 [Bash 검증 절차](../../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증)로 커밋된 소스의 Blob 업로드, ACR Task 빌드, ACA 신규 배포, Gateway 연결과 브라우저 접근을 확인했습니다. 이 문서는 승인된 설계 명세나 구현 계획이 아니며, 배포 API·`gwctl apps deploy`·작업자는 미구현입니다.
+후속 구현은 [승인된 설계 명세](../superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md)와 [계획·인수 조건](../superpowers/plans/2026-12-13-gwctl-cloud-app-deployment.md)을 참고하세요. 아래의 “현재”는 이 리서치 시점을 가리킵니다.
+
+**리서치 당시 상태: 부분 구현(인프라와 운영자 검증 도구).** [선택적 `upload` 컨테이너와 Gateway 관리 ID 권한](../../infra/README.md#소스-업로드-스토리지)을 Bicep으로 구성할 수 있습니다. 2026-12-13 [Bash 검증 절차](../../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증)로 커밋된 소스의 Blob 업로드, ACR Task 빌드, ACA 신규 배포, Gateway 연결과 브라우저 접근을 확인했습니다. 이 문서는 승인된 설계 명세나 구현 계획이 아니며, 배포 API·`gwctl apps deploy`·작업자는 미구현입니다.
 
 **권고:** `gwctl`은 앱 폴더를 `tar.gz`로 묶어 Gateway가 발급한 업로드 전용 SAS로 Blob에 직접 전송합니다. 전용 작업자가 큐에서 요청을 받아 **사전 등록한 ACR Task**를 실행합니다. Task는 SAS가 아니라 자체 관리 ID로 소스를 읽어 빌드하며, 작업자는 결과 이미지 digest로 ACA를 배포합니다. 이 방식은 Azure 권한이 없는 개발자에게 적합하지만, 개발자 PC의 Blob 업로드 네트워크 경로가 먼저 검증되어야 합니다. 게이트웨이 컨테이너에는 Azure CLI를 추가하지 않습니다.
 

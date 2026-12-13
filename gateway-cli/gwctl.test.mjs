@@ -23,6 +23,12 @@ const apiClientId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 const cliClientId = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
 const oid = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
 const config = { gatewayOrigin: 'https://gw.example', tenantId, apiClientId, cliClientId }
+test('deployment creation 404 distinguishes feature availability from app lookup', async () => {
+  const client = createClient(config, async () => ({ oid, token: 'test-token' }),
+    async () => Response.json({ code: 'NOT_FOUND' }, { status: 404 }))
+  await assert.rejects(client.startDeployment('test-starter', 'f'.repeat(40)), /배포 API.*활성화/)
+  await assert.rejects(client.read('test-starter'), /앱이 없거나 접근할 수 없습니다/)
+})
 const account = { tenantId, localAccountId: oid, homeAccountId: 'home', username: 'developer@example.org' }
 const registration = { app: 'todo-x', displayName: 'Todo', description: '', apis: [], staticUpstream: null, members: ['someone'], access: 'all', enabled: true }
 function fixture({ statuses = [200, 200], current = {}, etag = '"v1"', writeAccount = account } = {}) {

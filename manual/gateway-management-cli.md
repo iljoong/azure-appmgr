@@ -54,6 +54,29 @@ ACA의 트래픽이 0%인 리비전도 운영 레지스트리를 참조할 수 �
 
 ## 개발자: 설치와 설정
 
+### 선택 기능: 클라우드 배포
+
+신뢰 팀 공유 모드에서는 새 개발 앱을 등록한 뒤 별도 Azure 설정 없이 `gwctl apps deploy <앱 ID> --upload-mode gateway`로 첫 배포를 요청합니다. 앱 ID는 영문 소문자로 시작하는 2~31자이며 숫자와 하이픈을 사용할 수 있습니다(연속·마지막 하이픈 및 `ikgw-build-input` 제외). 같은 ACR에 앱별 이름으로 이미지를 저장하며, 앱별 Azure 권한 분리는 하지 않습니다. 배포가 끝나면 개발자 페이지의 ▶로 미리봅니다. 등록이나 배포만으로 랜딩 페이지에 게시되지는 않습니다.
+
+운영자가 [공용 그룹 설정](../infra/README.md#개발-앱-공용-그룹-전환)을 적용하면 모든 개발 앱의 새 ACA는 `test-app-rg`에 `gwc-…` 이름으로 생성됩니다. CLI 명령이나 `/app/<앱 ID>/` 주소는 바뀌지 않습니다. 이미 서비스 중인 앱은 다음 배포의 후보 검증이 끝나야 새 그룹으로 연결됩니다.
+
+운영자가 클라우드 배포를 활성화한 환경에서는 개발 앱의 Git 폴더에서 `gwctl apps deploy <app>`을 사용합니다. 현재 앱의 미커밋 변경은 배포하지 않으므로 먼저 검토·커밋합니다. CLI는 계정과 대상을 확인한 뒤 Blob으로 소스를 직접 전송합니다. Azure 구독 로그인은 사용하지 않습니다.
+
+```powershell
+gwctl apps deploy my-app --no-wait
+gwctl deployments status <deploymentId>
+gwctl deployments logs <deploymentId>
+gwctl deployments wait <deploymentId>
+```
+
+`gwctl apps deploy <app> --dry-run`은 업로드하지 않고 계정·Gateway·커밋을 미리 확인합니다. `--no-wait`는 승인을 생략하지 않습니다. 대화형 입력이 없는 자동화에서 실제 배포가 사전 승인된 경우에만 `--no-confirm`을 별도로 사용하며, 이때도 `allowApply: true`가 필요합니다.
+
+`--no-wait`도 업로드·완료 접수까지 수행합니다. 대기 중 단절·Ctrl+C는 서버 배포를 취소하지 않습니다. 먼저 같은 ID를 조회하고, 모호한 실행·충돌은 운영자에게 ID만 전달합니다. SAS URL을 공유하지 마세요. 운영자가 기존에 수동 배포한 같은 이름의 ACA를 이 명령으로 인수할 수 없습니다.
+
+비동기 작업자는 사용자의 Entra 토큰을 저장하지 않습니다. 앱 멤버가 아닌 관리자는 Gateway에서 앱을 관리할 수 있어도, 작업자가 실행 시점의 관리자 역할을 확인할 수 없는 구성에서는 배포를 완료할 수 없습니다.
+
+### 로컬 CLI 설치
+
 Node.js 22.18 이상에서 저장소 루트를 기준으로 실행하세요.
 
 ```powershell

@@ -23,26 +23,41 @@ const problems = {
   400: '요청 필드와 카탈로그 연결을 확인하세요.', 401: '로그인 및 Gateway Bearer 설정을 확인하세요.',
   403: '위임 scope와 사용자 역할을 확인하세요.', 404: '앱이 없거나 접근할 수 없습니다.',
   409: '같은 ID가 이미 있습니다. 변경을 다시 비교하세요.', 412: '버전이 변경되었습니다. 다시 비교하고 승인하세요.',
+  410: '업로드가 만료되었습니다. 새 배포를 시작하세요.', 413: '소스 크기 한도를 초과했습니다.',
   428: '구체적인 ETag가 필요합니다.',
+}
+
+export function checkDeploymentId(id, app) {
+  const parts = typeof id === 'string' ? id.split('.') : []
+  if (parts.length !== 2 || !guid.test(parts[1]) || (app && parts[0] !== app)) throw new CliError('배포 ID가 올바르지 않습니다.')
+  checkApp(parts[0])
+  return id
 }
 
 export function createClient(settings, login, fetcher = fetch) {
   const { gatewayOrigin, tenantId } = validateConfig(settings)
   let account
-  async function request(method, path, body, etag) {
+  async function request(method, path, body, etag, expectedStatus) {
     const auth = await login(method === 'GET' ? 'Read' : 'Write')
+    if (account && account !== auth.oid) throw new CliError('조회 시점과 로그인 계정이 다릅니다. 명령을 다시 실행하세요.')
     account = auth.oid
     const headers = { Authorization: `Bearer ${auth.token}`, Accept: 'application/json' }
     if (etag !== undefined) headers['If-Match'] = etag
-    if (body !== undefined) headers['Content-Type'] = 'application/json'
+    const binary = Buffer.isBuffer(body)
+    if (body !== undefined) headers['Content-Type'] = binary ? 'application/gzip' : 'application/json'
     let response
     try {
-      response = await fetcher(`${gatewayOrigin}/gw/api/dev/apps${path}`, {
-        method, headers, body: JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(30_000),
+      response = await fetcher(`${gatewayOrigin}/gw/api/dev${path}`, {
+        method, headers, body: binary ? body : JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(binary ? 600_000 : 30_000),
       })
     } catch { throw new CliError('Gateway에 연결할 수 없습니다.') }
-    if (!response.ok) {
+    if (!response.ok || (expectedStatus && response.status !== expectedStatus)) {
       let problem = problems[response.status] ?? '요청이 거부되었습니다.'
+      if (response.status === 404 && method === 'POST' && /^\/apps\/[^/]+\/deployments$/.test(path)) {
+        problem = '배포가 접수되지 않았습니다. Gateway의 배포 API 활성화 여부와 개발 앱 접근 권한을 확인하세요.'
+      }
+      if (response.status === 409 && path.includes('/deployments')) problem = '이 앱에 다른 활성 배포가 있습니다.'
+      if (response.status === 409 && binary) problem = '이미 업로드했거나 중계할 수 없는 배포입니다.'
       if (response.status === 403 && (await response.json().catch(() => null))?.code === 'API_REQUIRES_ADMIN') {
         problem = 'API_REQUIRES_ADMIN: 관리 ID API의 개발 앱 연결이 허용되지 않았습니다. Gateway 관리자에게 /gw/admin의 API 카탈로그에서 개발 앱 연결을 허용해 달라고 요청하세요.'
       }
@@ -52,8 +67,13 @@ export function createClient(settings, login, fetcher = fetch) {
   }
   return {
     get target() { return { gatewayOrigin, tenantId, account } },
-    read: async (app, configFile = false) => request('GET', app === undefined ? '' : `/${checkApp(app)}${configFile ? '/app.config.json' : ''}`),
-    create: body => request('POST', '', body),
-    patch: (app, body, etag) => request('PATCH', `/${checkApp(app)}`, body, etag),
+    read: async (app, configFile = false) => request('GET', app === undefined ? '/apps' : `/apps/${checkApp(app)}${configFile ? '/app.config.json' : ''}`),
+    create: body => request('POST', '/apps', body),
+    patch: (app, body, etag) => request('PATCH', `/apps/${checkApp(app)}`, body, etag),
+    startDeployment: (app, commit, mode) => request('POST', `/apps/${checkApp(app)}/deployments`, { commit, ...(mode === 'gateway' && { uploadMode: mode }) }, undefined, 201),
+    uploadSource: (app, id, bytes) => request('PUT', `/apps/${checkApp(app)}/deployments/${checkDeploymentId(id, app)}/source`, bytes, undefined, 201),
+    completeDeployment: (app, id) => request('POST', `/apps/${checkApp(app)}/deployments/${checkDeploymentId(id, app)}/complete`, {}, undefined, 202),
+    deployment: id => request('GET', `/deployments/${checkDeploymentId(id)}`),
+    deploymentLogs: (id, cursor) => request('GET', `/deployments/${checkDeploymentId(id)}/logs${cursor === undefined ? '' : `?${new URLSearchParams({ cursor })}`}`),
   }
 }

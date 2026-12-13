@@ -1,0 +1,14 @@
+{
+  "name": "appmgr-deployment-worker",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node job.mjs", "test": "node --test" },
+  "engines": { "node": ">=22.18.0" },
+  "dependencies": {
+    "@azure/container-registry": "^1.1.2",
+    "@azure/data-tables": "^13.3.2",
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-queue": "^12.27.0",
+    "parse5": "^8.0.0"
+  }
+}

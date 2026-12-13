@@ -1,0 +1,92 @@
+import { fail, handleError, json, methodNotAllowed, readJson } from './http.mjs'
+import { guid } from './registry/members.mjs'
+import { canManageDevApp, isAdmin } from './registry/registry.mjs'
+import { isRegistryName } from './registry/validate.mjs'
+
+const knownStates = new Set(['awaitingUpload', 'expired', 'queued', 'building', 'deploying', 'verifying', 'linking', 'succeeded', 'failed', 'needsOperator'])
+const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
+
+export function appFromDeploymentId(id) {
+  const [app, uuid, extra] = id.split('.')
+  return isRegistryName(app) && guid.test(uuid) && extra === undefined ? app : undefined
+}
+
+export function deploymentRoute(method, pathname) {
+  const write = /^\/gw\/api\/dev\/apps\/([^/]+)\/deployments(?:\/([^/]+)\/(complete|source))?$/.exec(pathname)
+  const read = /^\/gw\/api\/dev\/deployments\/([^/]+)(\/logs)?$/.exec(pathname)
+  if (!write && !read) return
+  const deploymentId = write ? write[2] : read[1]
+  const name = write ? write[1] : appFromDeploymentId(deploymentId)
+  const valid = isRegistryName(name) && (!deploymentId || appFromDeploymentId(deploymentId) === name)
+  const allow = write?.[3] === 'source' ? 'PUT' : write ? 'POST' : 'GET'
+  const id = write ? (allow === 'PUT' ? 'upload-source' : deploymentId ? 'complete-deployment' : 'start-deployment') : (read[2] ? 'deployment-logs' : 'get-deployment')
+  return { deployment: true, id: method === allow ? id : 'method-not-allowed', name: valid ? name : undefined, deploymentId, allow }
+}
+
+function publicStatus(row) {
+  const { deploymentId, status } = row
+  if (!knownStates.has(status)) throw new Error('Invalid stored status')
+  const result = { deploymentId, status }
+  if (/^sha256:[0-9a-f]{64}$/.test(row.digest)) result.digest = row.digest
+  if (status === 'succeeded') result.appPath = `/app/${row.app}/`
+  if (status === 'failed' || status === 'needsOperator') {
+    result.error = /^[A-Z][A-Z0-9_]{1,63}$/.test(row.errorCode) ? row.errorCode : (status === 'failed' ? 'DEPLOYMENT_FAILED' : 'OPERATOR_REQUIRED')
+  }
+  return result
+}
+
+export async function handleDeployment(req, res, route, { user, registry, deployments }) {
+  const { name, id, deploymentId } = route
+  if (!deployments || !name || !guid.test(user.oid)) return fail(res, 404, 'NOT_FOUND')
+  if (['start-deployment', 'complete-deployment', 'upload-source'].includes(id) &&
+      !deployments.trustedApps && name !== 'test-starter') return fail(res, 404, 'NOT_FOUND')
+  try {
+    const app = await registry.authoritative.getApp(name)
+    if (!app || !canManageDevApp(app, user, { oidOnly: true })) return fail(res, 404, 'NOT_FOUND')
+    if (id === 'method-not-allowed') return methodNotAllowed(res, route.allow)
+    const oid = user.oid.toLowerCase()
+    const body = async () => req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0 ? readJson(req) : {}
+    if (id === 'start-deployment') {
+      if (!/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) || name === 'ikgw-build-input')
+        return fail(res, 400, 'UNSUPPORTED_APP_NAME')
+      const input = await body()
+      if (Object.keys(input).some(k => !['commit', 'uploadMode'].includes(k)) ||
+          ('uploadMode' in input && !['sas', 'gateway'].includes(input.uploadMode)) ||
+          ('commit' in input && !(typeof input.commit === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(input.commit)))) {
+        return fail(res, 400, 'INVALID_DEPLOYMENT')
+      }
+      return json(res, 201, await deployments.start(name, oid, isAdmin(user), input.commit, input.uploadMode))
+    }
+
+    const row = await deployments.get(name, deploymentId)
+    if (!row || row.app !== name || row.deploymentId !== deploymentId) return fail(res, 404, 'NOT_FOUND')
+    if (id === 'upload-source') {
+      if (row.requesterOid !== oid) return fail(res, 404, 'NOT_FOUND')
+      if (req.headers['content-type'] !== 'application/gzip' || req.headers['content-encoding']) return fail(res, 415, 'INVALID_SOURCE_TYPE')
+      const abort = new AbortController()
+      const disconnected = () => { if (!res.writableEnded) abort.abort() }
+      res.once('close', disconnected)
+      try {
+        await deployments.upload(row, req, req.headers['content-length'], abort.signal)
+      } finally { res.off('close', disconnected) }
+      return json(res, 201, { deploymentId })
+    }
+    if (id === 'complete-deployment') {
+      if (row.requesterOid !== oid) return fail(res, 404, 'NOT_FOUND')
+      if (Object.keys(await body()).length) return fail(res, 400, 'INVALID_DEPLOYMENT')
+      const { status } = await deployments.complete(row)
+      return json(res, 202, { deploymentId, status })
+    }
+    if (id === 'get-deployment') return json(res, 200, publicStatus(row))
+    const cursors = new URL(req.url, 'http://localhost').searchParams.getAll('cursor')
+    if (cursors.length > 1 || (cursors.length && !/^(?:0|[1-9]\d{0,7})$/.test(cursors[0]))) return fail(res, 400, 'INVALID_CURSOR')
+    const offset = Number(cursors[0] ?? 0)
+    // Whitelist fields, not just event types: Azure error payloads and URLs may contain credentials.
+    const events = JSON.parse(row.eventsJson ?? '[]').filter(e => knownStates.has(e?.status) && iso.test(e.at))
+      .slice(offset, offset + 50).map(({ at, status }) => ({ at, status }))
+    return json(res, 200, { events, nextCursor: String(offset + events.length) })
+  } catch (error) {
+    if (error?.expose || error?.code === 'REGISTRY_UNAVAILABLE') return handleError(res, error)
+    return fail(res, 503, 'DEPLOYMENT_UNAVAILABLE')
+  }
+}
