@@ -2,7 +2,7 @@
 
 검토 기간: 2026-12-12~2026-12-13.
 
-**상태: 부분 구현(인프라와 운영자 검증 도구).** [선택적 `upload` 컨테이너와 Gateway 관리 ID 권한](../../infra/README.md#소스-업로드-스토리지)을 Bicep으로 구성할 수 있습니다. [Bash 검증 절차](../../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증)는 업로드 후의 ACR Task 실행·ACA 신규 배포·Gateway 연결을 분리해 확인합니다. 별도 PoC에서 ACR Task의 Blob 다운로드·빌드·push는 검증됐으나, 새 스크립트를 사용한 Azure 종단 간 실행은 아직 하지 않았습니다. 이 문서는 승인된 설계 명세나 구현 계획이 아니며, 배포 API·`gwctl apps deploy`·작업자는 미구현입니다.
+**상태: 부분 구현(인프라와 운영자 검증 도구).** [선택적 `upload` 컨테이너와 Gateway 관리 ID 권한](../../infra/README.md#소스-업로드-스토리지)을 Bicep으로 구성할 수 있습니다. 2026-12-13 [Bash 검증 절차](../../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증)로 커밋된 소스의 Blob 업로드, ACR Task 빌드, ACA 신규 배포, Gateway 연결과 브라우저 접근을 확인했습니다. 이 문서는 승인된 설계 명세나 구현 계획이 아니며, 배포 API·`gwctl apps deploy`·작업자는 미구현입니다.
 
 **권고:** `gwctl`은 앱 폴더를 `tar.gz`로 묶어 Gateway가 발급한 업로드 전용 SAS로 Blob에 직접 전송합니다. 전용 작업자가 큐에서 요청을 받아 **사전 등록한 ACR Task**를 실행합니다. Task는 SAS가 아니라 자체 관리 ID로 소스를 읽어 빌드하며, 작업자는 결과 이미지 digest로 ACA를 배포합니다. 이 방식은 Azure 권한이 없는 개발자에게 적합하지만, 개발자 PC의 Blob 업로드 네트워크 경로가 먼저 검증되어야 합니다. 게이트웨이 컨테이너에는 Azure CLI를 추가하지 않습니다.
 
@@ -31,14 +31,14 @@
 
 ### Blob 소스 빌드 PoC의 검증 범위
 
-별도 검증 기록 `acr-build-blob-source-context.md`(2026-12-12)의 결과를 기준으로 구분합니다.
+별도 검증 기록 `acr-build-blob-source-context.md`(2026-12-12)의 PoC와 2026-12-13 운영자 Bash 검증 결과를 구분합니다.
 
 | 구간 | 검증 결과 |
 | --- | --- |
-| 소스 업로드 | 최초 PoC는 운영자 Azure CLI의 Entra 로그인으로 업로드. 이후 단일 Blob 대상 수동 SAS `PUT`을 확인했다는 운영자 보고가 있었으며, Gateway의 SAS 발급과 `gwctl` 연동은 미검증 |
+| 소스 업로드 | 운영자 Bash로 Git `HEAD`를 패키징해 Azure CLI의 Entra 로그인으로 업로드 확인. 별도 수동 SAS `PUT` 보고와 달리 Gateway의 SAS 발급과 `gwctl` 연동은 미검증 |
 | SAS URL을 `az acr build`에 직접 전달 | CLI의 사전 검사와 ACR 에이전트의 소스 다운로드는 별개. SAS로 사전 검사를 통과해도 검증 환경의 네트워크 정책에서 에이전트 다운로드 실패 |
 | 사전 등록한 다단계 ACR Task | Task 관리 ID의 OAuth Blob 다운로드, 파라미터 전달, 압축 해제·Docker 빌드·push, 실행 상태·로그 조회 성공 |
-| ACA 배포·Gateway 연결 | 기존 Bicep과 `gwctl`을 호출하는 Bash 스크립트로 새 테스트 앱을 검증할 수 있습니다. **실제 Azure 실행과 인증된 브라우저 확인은 미검증** |
+| ACA 배포·Gateway 연결 | Bash에서 실행별 이미지 digest로 신규 내부 ACA 앱을 배포하고, 개발 앱을 Gateway에 연결한 뒤 인증된 브라우저에서 앱 화면과 JS·CSS 응답 확인 |
 
 직접 URL 빌드 실패는 해당 환경의 결과이지 모든 원격 tarball 빌드에 대한 결론은 아닙니다. 레지스트리 자체에 관리 ID를 연결한다고 직접 URL 다운로더가 그 ID를 쓰지는 않습니다. Task 단계가 명시적으로 관리 ID를 사용해 Blob을 다운로드하는 검증된 경로를 채택하고, OAuth를 허용한 정확한 NSP 규칙은 당시 진단 로그가 없어 단정하지 않습니다([ACR 빌드 컨텍스트][acr-context], [ACR Task 관리 ID][acr-task-mi]).
 

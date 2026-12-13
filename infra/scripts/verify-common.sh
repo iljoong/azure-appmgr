@@ -3,7 +3,9 @@
 # Git Bash must pass Azure resource IDs unchanged to native az and jq.
 export MSYS2_ARG_CONV_EXCL='*'
 
-fail() { printf '%s\n' "$*" >&2; exit 1; }
+log() { printf '[%s] [%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${0##*/}" "$*" >&2; }
+
+fail() { log "오류: $*"; exit 1; }
 
 require_commands() {
   local command
@@ -27,6 +29,12 @@ poll_settings() {
   poll_interval=${VERIFY_POLL_INTERVAL_SECONDS:-10}
   [[ $verify_timeout =~ ^[1-9][0-9]{0,4}$ && $poll_interval =~ ^[1-9][0-9]{0,2}$ ]] ||
     fail '폴링 시간 제한과 간격은 양의 정수(초)여야 합니다.'
+}
+
+log_poll() {
+  local started=$1
+  shift
+  log "$* ($(( SECONDS - started ))/${verify_timeout}초)"
 }
 
 wait_for_poll() {

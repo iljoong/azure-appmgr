@@ -7,7 +7,7 @@
 | 새 앱 매니저 인스턴스 구축 | [아래 사전 확인](#신규-앱-매니저-배포) 후 [최초 플랫폼 구성](../manual/app-deployment-guide.md#4-최초-플랫폼-구성) |
 | 기존 앱 매니저에 클라이언트 앱 추가 | [스타터 README](../apps/starter-template/README.md)와 [새 앱 배포](../manual/app-deployment-guide.md#7-새-앱-배포). 앱 매니저 재배포 불필요 |
 | 앱 소스 업로드 검증용 Blob 준비 | [소스 업로드 스토리지](#소스-업로드-스토리지). 기존 Storage 계정 또는 Gateway 재배포 불필요 |
-| 업로드 이후 클라우드 배포 경로 검증 | [Blob 소스 클라우드 배포 검증](../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증). 운영자가 Bash로 ACR Task, 새 ACA 앱, Gateway 연결을 순서대로 확인 |
+| Blob 업로드와 클라우드 배포 경로 검증 | [Blob 소스 클라우드 배포 검증](../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증). 앱 Git 저장소와 커밋을 준비하고 Bash로 업로드, ACR Task, 새 ACA 앱, Gateway 연결을 순서대로 확인 |
 | 기존 배포의 업데이트·롤백 | [정적 앱 업데이트](../manual/app-deployment-guide.md#5-정적-앱-업데이트), [앱 매니저 업데이트](../manual/app-deployment-guide.md#6-게이트웨이-업데이트), [리비전 고정](#리비전-고정과-롤백) |
 
 ## 배포 구성
@@ -73,7 +73,7 @@ $upload = Invoke-Bicep infra\registry-upload.bicep $uploadArgs
 $upload.uploadContainerUrl.value
 ```
 
-출력은 SAS가 없는 컨테이너 URL입니다. Table 전용 private endpoint는 Blob에 적용되지 않습니다. SAS 업로드는 개발자 PC에 허용된 NSP IP 경로나 Blob private endpoint를 사용해 별도로 검증합니다. [클라우드 배포 검토안](../docs/research/gwctl-cloud-app-deployment.md)을 참고하세요.
+출력은 SAS가 없는 컨테이너 URL입니다. Table 전용 private endpoint는 Blob에 적용되지 않습니다. [운영자용 업로드](../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증)는 Azure CLI 로그인 계정의 Blob 쓰기 권한과 네트워크 경로를 사용합니다. 개발자용 SAS 업로드 경로는 별도 검토 대상입니다([클라우드 배포 검토안](../docs/research/gwctl-cloud-app-deployment.md)).
 
 ## Entra 앱 등록과 역할
 

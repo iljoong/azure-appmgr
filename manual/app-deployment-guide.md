@@ -392,44 +392,112 @@ $gwOut.fqdn.value
 
 ### 7.1 Blob 소스 클라우드 배포 검증
 
-다음 Bash 절차는 **운영자 검증용**입니다. 이미 업로드한 `tar.gz`로 ACR Task 빌드 → ACA 신규 배포 → Gateway 연결을 확인합니다. 업로드·SAS 발급을 반복하거나 배포 API·작업자를 설치하지 않습니다.
+다음 Bash 절차는 **운영자 검증용**입니다. 앱 소스 `tar.gz`를 Blob에 업로드한 뒤 ACR Task 빌드 → ACA 신규 배포 → Gateway 연결을 확인합니다. 이미 업로드한 소스가 있으면 Blob 파일명을 직접 지정해 빌드부터 시작할 수 있습니다. SAS를 발급하거나 배포 API·작업자를 설치하지 않습니다.
 
-- Bash(Windows는 Git Bash), Azure CLI와 Bicep, `jq`, [`apps set --if-match`를 지원하는 로그인된 gwctl](gateway-management-cli.md#사람이-변경을-적용할-때)이 필요합니다. Azure 운영자 계정은 대상 Task 실행·조회, ACR 이미지 목록과 메타데이터 조회, ACA 배포 및 pull ID 연결 권한이 있어야 합니다. 스크립트는 Azure 로그인이나 기본 구독을 바꾸지 않습니다.
-- `ikgwreg/upload`에 Dockerfile이 아카이브 루트에 있는 신뢰할 수 있는 테스트 소스를 올립니다. 앱의 `app.config.json`에 설정된 앱 ID는 아래 `app`과 같아야 하며, 컨테이너는 `8080`과 `/healthz`, `/app/<앱 ID>/`를 제공해야 합니다.
-- 사전 등록한 전용 ACR Task는 `blob_url`과 `image_name`을 받고 `:<runId>` 태그를 push해야 합니다. Task 자체 관리 ID에 `ikgwreg/upload` 범위 `Storage Blob Data Reader`와 Storage 접근 경로가 있어야 합니다. Gateway에 부여한 Blob 역할은 Task에 공유되지 않습니다. Task가 `:latest`도 push한다면 반드시 새 검증 저장소를 사용합니다.
-- ACR 저장소와 ACA 앱에 아직 없는 고유한 검증 ID를 사용하고, 해당 ID를 **주소가 비어 있는 개발 앱**으로 Gateway에 미리 등록합니다. ACA는 대상 Gateway가 도달할 수 있는 환경에 배포합니다. 앱 pull 관리 ID에는 해당 ACR 저장소에 대한 pull 권한이 필요합니다. 같은 ID로 다른 배포나 레지스트리 변경을 동시에 진행하지 마세요.
+- macOS 기본 Bash(`/bin/bash`, 3.2) 또는 Windows Git Bash, Azure CLI와 Bicep, `jq`, [`apps set --if-match`를 지원하는 로그인된 gwctl](gateway-management-cli.md#사람이-변경을-적용할-때)이 필요합니다. 소스를 직접 묶으려면 Git과 `tar`도 필요합니다. Azure 운영자 계정은 대상 Task 실행·조회, ACR 이미지 메타데이터 조회, ACA 배포 및 pull ID 연결 권한이 있어야 합니다. 스크립트는 Azure 로그인이나 기본 구독을 바꾸지 않습니다.
+- 운영자 PC에서 Blob 엔드포인트에 도달할 수 있어야 하며, 업로드에는 로그인 계정의 `upload` 컨테이너 Blob 쓰기 권한(예: `Storage Blob Data Contributor`)이 필요합니다. 스크립트는 SAS 없이 Entra 로그인으로 새 Blob을 만들고 기존 Blob을 덮어쓰지 않습니다.
+- 사전 등록한 전용 ACR Task는 `blob_url`과 `image_name`을 받고 `:<runId>` 태그를 push해야 합니다. Task 자체 관리 ID에 `$STORAGE_ACCOUNT`의 `upload` 컨테이너 범위 `Storage Blob Data Reader`와 Storage 접근 경로가 있어야 합니다. Gateway에 부여한 Blob 역할은 Task에 공유되지 않습니다. 재빌드에는 같은 ACR 저장소를 사용할 수 있습니다. Task가 `:latest`도 push하면 그 태그가 갱신되므로 운영 이미지 저장소는 검증에 사용하지 마세요.
+- 전체 경로를 검증할 때는 아직 ACA 앱이 없는 검증 ID를 사용하고, 해당 ID를 **주소가 비어 있는 개발 앱**으로 Gateway에 미리 등록합니다. ACA는 대상 Gateway가 도달할 수 있는 환경에 배포합니다. 앱 pull 관리 ID에는 해당 ACR 저장소에 대한 pull 권한이 필요합니다. 같은 ID로 다른 배포나 레지스트리 변경을 동시에 진행하지 마세요.
 
-저장소 루트의 Bash에서 실제 값으로 바꾸어 실행합니다. JSON은 각 단계가 성공했을 때만 다음 단계에 사용하세요.
+#### 앱 Git 저장소와 커밋 준비
+
+`app_repo`에는 `Dockerfile`과 `app.config.json`이 있는 **실제 앱 디렉터리**를 지정합니다. 홈 아래 경로는 `"$HOME/..."`로 지정하세요. `'~/...'`는 Bash가 `~`를 확장하지 않으므로 디렉터리를 찾지 못합니다.
+
+```bash
+app='verify-spa-01'
+app_repo="$HOME/projects/verify-spa-01"
+git -C "$app_repo" rev-parse --show-toplevel
+```
+
+ZIP을 풀었거나 `gwctl apps create`로 만든 독립 앱 폴더에 Git 저장소가 없다면 `git -C "$app_repo" init`으로 `.git`을 만듭니다. 이미 기존 저장소의 일부라면 다시 초기화하지 않습니다. 커밋 작성자 정보가 없는 경우에만 아래 예시를 실제 값으로 바꿔 설정하세요. 원격 저장소를 만들거나 `git push`할 필요는 없습니다.
+
+```bash
+git -C "$app_repo" config --local user.name 'Your Name'
+git -C "$app_repo" config --local user.email 'you@example.com'
+```
+
+`app.config.json`의 `app` 값을 위 `app`과 일치시키세요. `.gitignore`를 확인하고, 아래 예시처럼 필요한 경로를 지정해서 스테이징합니다. `Dockerfile`과 `app.config.json`뿐 아니라 앱 소스, 빌드 스크립트, 설정 및 잠금 파일도 포함하세요. 스타터에서 로컬에 설정한 `gatewayUrl`과 `deploy.*`는 커밋 시 빈 문자열로 둡니다.
+
+```bash
+git -C "$app_repo" status --short --untracked-files=all
+git -C "$app_repo" add -- Dockerfile app.config.json
+# 나머지 빌드 입력과 .gitignore도 검토한 경로를 지정해 추가합니다.
+git --no-pager -C "$app_repo" diff --cached
+```
+
+커밋은 저장소 전체의 스테이징 내용을 포함합니다. 앱 디렉터리 밖의 다른 작업, 자격 증명, 로컬 산출물이 들어 있지 않은지 확인한 뒤 커밋합니다. 필요한 파일이 이미 `HEAD`에 있으면 다시 커밋하지 않아도 됩니다.
+
+```bash
+git -C "$app_repo" commit -m "Prepare app source for Blob build"
+```
+
+업로드 전에 작업 트리가 아닌 **커밋된** 파일을 점검합니다. 첫 명령으로 앱 디렉터리의 추적 파일을 확인하고, `Dockerfile`과 앱 ID 검사까지 성공한 뒤 진행하세요.
+
+```bash
+git -C "$app_repo" ls-tree -r --name-only HEAD -- .
+git -C "$app_repo" cat-file -e 'HEAD:./Dockerfile' &&
+  git -C "$app_repo" show 'HEAD:./app.config.json' | jq -e --arg app "$app" '.app == $app'
+```
+
+[업로드 스크립트](../infra/scripts/verify-blob-upload.sh)는 Git `HEAD`의 앱 디렉터리만 아카이브 루트로 묶습니다. `.git`, 미커밋 변경 및 추적되지 않은 파일은 포함하지 않습니다. `.env*`, `node_modules/`, `dist/`, `.vite/`, `registration/`, `_test.md`도 제외하지만, `.gitignore`에 추가한 것만으로 이미 추적 중인 다른 비밀 파일이 제외되지는 않습니다. 컨테이너는 포트 `8080`에서 `/healthz`와 `/app/<앱 ID>/`를 제공해야 합니다.
+
+#### 업로드·빌드·배포 실행
+
+앱 매니저 저장소 루트에서 실행합니다. 먼저 `az bicep build --file infra/app.bicep --stdout > /dev/null`과 `gwctl apps set --help`로 도구를 확인하세요. 오래된 Bicep이 사용자 정의 타입을 컴파일하지 못하면 `az bicep upgrade` 후 다시 확인합니다. `gwctl`이 없으면 [설치·설정 절차](gateway-management-cli.md#개발자-설치와-설정)를 따릅니다.
+
+아래 값은 실제 환경에 맞게 바꾸세요. Git 준비를 건너뛰고 기존 Blob을 사용한다면 `app`도 지정합니다. 진행 로그(UTC)와 ACA `what-if` 결과는 표준 오류로 출력되며, JSON은 해당 단계가 성공한 경우에만 다음 단계에 사용합니다.
 
 ```bash
 export AZURE_SUBSCRIPTION_ID='<subscription-guid>'
 export ACR_NAME='<acr-name>'
 export ACR_TASK_NAME='build-private-blob'
-export STORAGE_ACCOUNT='ikgwreg'
+export STORAGE_ACCOUNT='<storage-account>'
 export ACA_RESOURCE_GROUP='<aca-resource-group>'
 export ACA_ENVIRONMENT='<aca-environment>'
 export APP_PULL_IDENTITY_ID='/subscriptions/<guid>/resourceGroups/<rg>/providers/Microsoft.ManagedIdentity/userAssignedIdentities/<name>'
 export GATEWAY_ORIGIN='https://<gateway-host>'
-app='verify-spa-01'
-blob='verify-spa-01.tar.gz'
 results=$(mktemp -d)
 printf '검증 결과 경로: %s\n' "$results"
-
-# 1. ACR Task를 실행하고, 실행별 태그의 실제 게시 digest를 확인합니다.
-bash infra/scripts/verify-acr-blob-build.sh --apply "$app" "$blob" > "$results/build.json"
-
-# 2. what-if에서 테스트 앱 1개만 Create인지 확인한 뒤 적용합니다.
-bash infra/scripts/verify-aca-deploy.sh "$results/build.json"
-bash infra/scripts/verify-aca-deploy.sh --apply "$results/build.json" > "$results/aca.json"
-
-# 3. 빈 staticUpstream에 대한 PATCH를 미리 보고 대화형으로 승인합니다.
-bash infra/scripts/verify-gateway-link.sh "$results/aca.json"
-bash infra/scripts/verify-gateway-link.sh --apply "$results/aca.json"
 ```
+
+1. **업로드와 ACR 빌드.** 업로드가 성공하면 반환된 Blob 파일명으로 빌드를 요청합니다. 이미 올린 아카이브를 쓸 때는 아카이브 안의 앱 ID와 `app`이 일치하는지 확인하고 `blob`에 기존 파일명만 지정한 뒤 빌드 명령만 실행하세요.
+
+   ```bash
+   blob=$(bash infra/scripts/verify-blob-upload.sh --apply "$app_repo" "$app") &&
+     bash infra/scripts/verify-acr-blob-build.sh --apply "$app" "$blob" > "$results/build.json"
+   ```
+
+2. **ACA 신규 배포.** 먼저 `what-if`에서 변경이 대상 테스트 앱 한 개의 `Create`뿐인지 확인합니다. 이미 배포된 앱은 이 스크립트로 덮어쓰지 않고 [정적 앱 업데이트 절차](#5-정적-앱-업데이트)를 따릅니다.
+
+   ```bash
+   bash infra/scripts/verify-aca-deploy.sh "$results/build.json"
+   ```
+
+   미리 보기가 예상과 일치할 때만 적용합니다.
+
+   ```bash
+   bash infra/scripts/verify-aca-deploy.sh --apply "$results/build.json" > "$results/aca.json"
+   ```
+
+3. **Gateway 연결.** 개발 앱의 `staticUpstream`이 비어 있을 때만 설정합니다. 동일한 주소가 이미 연결돼 있으면 변경하지 않습니다.
+
+   ```bash
+   bash infra/scripts/verify-gateway-link.sh "$results/aca.json"
+   ```
+
+   이미 같은 주소가 연결되어 URL이 출력되면 적용을 생략합니다. 그 외에는 미리 보기에서 대상 Gateway와 `before.staticUpstream: null`을 확인한 뒤 대화형 터미널에서 실행하고 승인합니다.
+
+   ```bash
+   bash infra/scripts/verify-gateway-link.sh --apply "$results/aca.json"
+   ```
 
 ACA에 워크로드 프로필이 필요하면 `ACA_WORKLOAD_PROFILE`을 지정합니다. 상태 조회는 기본 10초 간격이며, ACR 실행 접수와 ARM 배포 반환 이후 각각 최대 30분과 8분간 상태를 확인합니다(`VERIFY_POLL_INTERVAL_SECONDS`, `VERIFY_TIMEOUT_SECONDS`로 조정). 폴링이 종료되어도 Azure 작업을 자동 취소하거나 이미 만든 리소스를 삭제하지 않습니다. 재실행하기 전에 출력된 run ID와 Azure 리소스 상태를 확인하세요.
 
-Gateway 적용에는 `allowApply: true`와 대화형 터미널이 필요합니다. 스크립트 내부 미리 보기의 ETag와 적용할 앱 버전이 다르면 중단합니다. 승인 화면에서 Gateway와 `before.staticUpstream: null`을 확인합니다. 적용 후 출력된 `/app/<앱 ID>/`를 로그인한 브라우저에서 열어 화면과 JS·CSS 요청까지 확인합니다. 레지스트리에 주소가 저장됐다는 것만으로 브라우저 검증을 통과한 것은 아닙니다. 실제 배포·연결 및 브라우저 확인 결과는 Git에 포함하지 않는 `infra/deployments.md`에 기록하고, 검증용 앱·이미지·Blob은 확인을 마친 뒤 정리합니다.
+ACR 실행 ID를 받지 못했어도 빌드가 이미 접수됐을 수 있습니다. 다시 실행하기 전에 `az acr task list-runs --subscription "$AZURE_SUBSCRIPTION_ID" --registry "$ACR_NAME" --name "$ACR_TASK_NAME" --top 5 --output table`로 해당 시각의 실행을 확인하세요.
+
+Gateway 적용에는 `allowApply: true`가 필요합니다. 승인 프롬프트를 위해 표준 오류는 리디렉션하지 마세요. 미리 보기의 ETag와 적용할 앱 버전이 다르면 중단합니다. 출력된 `/app/<앱 ID>/`를 로그인한 브라우저에서 열어 화면과 JS·CSS 요청까지 확인합니다.
+
+실제 배포·연결 및 브라우저 확인 결과는 Git에 포함하지 않는 `infra/deployments.md`에 기록합니다. 검증을 마치면 [Gateway의 검증 앱 등록](registry-app-api-registration-guide.md#9-활성화비활성화삭제와-접근-제어)을 먼저 정리하고, 다른 배포에서 사용하지 않는 검증용 ACA 앱·실행별 이미지·Blob만 정리합니다.
 
 ## 8. GitHub Actions로 릴리스
 
@@ -450,6 +518,7 @@ Gateway 적용에는 `allowApply: true`와 대화형 터미널이 필요합니�
 | 로그인 후 400 `{"code":"LOGIN_FAILED"}` | 게이트웨이 로그에서 원인을 봅니다. 리디렉션 URI가 `https://<gateway-fqdn>/auth/callback`인지, `GATEWAY_PUBLIC_ORIGIN`(=`publicOrigin`)과 같은 주소로 게이트웨이를 열었는지, 10분 안에 로그인을 마쳤는지 확인 |
 | 홈 로그아웃이나 페어링 **연결 승인**이 403 `ORIGIN_NOT_ALLOWED` | 공개 주소(`GATEWAY_PUBLIC_ORIGIN`)로 다시 시도합니다. `Origin`이 없거나 `null`이면 게이트웨이는 `Sec-Fetch-Site: same-origin`을 요구하므로 프록시가 해당 헤더를 제거하는지 확인 |
 | API 403 `CONSENT_REQUIRED` | 게이트웨이 앱 등록의 API 위임 권한·관리자 동의(4.1 2단계)와 레지스트리 `scopes` 확인 |
+| 내부 리비전이 준비됐고 `staticUpstream`도 맞지만 `/app/<앱 ID>/`가 404 | 스타터가 빌드한 경로가 다를 수 있습니다. [커밋된 앱 설정](#앱-git-저장소와-커밋-준비)의 `app`을 대상 ID와 맞춰 업로드·빌드하세요. 이미 배포된 앱은 [정적 앱 업데이트 절차](#5-정적-앱-업데이트)로 새 digest를 적용합니다. |
 | 앱 503 `APP_NOT_DEPLOYED` | 레지스트리 앱의 `staticUpstream`이 비어 있음. internal FQDN 입력 |
 | 앱 502 `UPSTREAM_UNAVAILABLE` | internal 앱 revision 상태와 `staticUpstream` 주소 확인 |
 | what-if에 `-` 항목이 많이 보임 | Container App 서버 기본값(`maxInactiveRevisions`, `cooldownPeriod` 등)은 무시. 그 밖의 삭제는 적용 전에 원인 확인 |
