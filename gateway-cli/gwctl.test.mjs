@@ -204,6 +204,11 @@ test('executable shows topic-specific help without a Gateway profile', async t =
     ['apps add', /<앱 ID>/, /기본값/, /409/],
     ['apps set', /<앱 ID>/, /지정한 필드만/, /412/],
     ['apps create', /<앱 ID>/, /스타터 ZIP/, /이미 있으면/, /gwctl apps config/],
+    ['apps deploy', /^처리 순서:$/m, /^인수:$/m, /^옵션:$/m, /^  --upload-mode <sas\|gateway>/m,
+      /^  gwctl apps deploy todo-x --dry-run$/m, /gwctl deployments status <배포 ID>/],
+    ['deployments', /^명령:$/m, /^인수:$/m, /^옵션:$/m, /^  --cursor <커서>/m, /nextCursor/,
+      /^  gwctl deployments status <배포 ID>$/m, /^  gwctl deployments logs <배포 ID> --cursor 3$/m,
+      /^  gwctl deployments wait <배포 ID>$/m],
   ]) {
     const args = command ? command.split(' ') : []
     const result = run(...args, '--help')

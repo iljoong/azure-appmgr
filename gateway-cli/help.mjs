@@ -25,9 +25,34 @@ Gateway의 위임 관리 API가 활성화되어 있어야 하며, 앱 명령 전
   gwctl apps set --help`
 
 const groupUsage = {
-  deployments: `사용법: gwctl deployments status|logs|wait <배포 ID> [--json]
-재로그인 또는 Ctrl+C 이후에도 같은 Gateway 프로필에서 배포 ID로 조회합니다.
-예제: gwctl deployments logs <배포 ID> --cursor 3`,
+  deployments: `개발 앱 배포의 현재 상태와 이벤트를 조회하거나 완료까지 기다립니다.
+
+사용법: gwctl deployments <status|logs|wait> <배포 ID> [옵션]
+
+명령:
+  gwctl deployments status <배포 ID>  현재 배포 상태를 한 번 조회합니다.
+  gwctl deployments logs <배포 ID>    Gateway가 기록한 상태 이벤트를 한 페이지 조회합니다.
+                                      Azure 원본 로그는 포함되지 않습니다.
+  gwctl deployments wait <배포 ID>    최종 상태까지 기다립니다. succeeded일 때만 종료 코드가 0입니다.
+
+인수:
+  <배포 ID>           필수. gwctl apps deploy가 출력한 전체 배포 ID를 사용합니다.
+
+옵션:
+  --cursor <커서>    logs 전용. 생략하면 첫 페이지부터 읽습니다.
+                      이어서 읽으려면 이전 응답의 nextCursor를 사용합니다.
+  --json             결과는 JSON으로 stdout에 출력합니다(옵션 생략 시에도 동일).
+                      wait의 진행 상태는 stderr로 출력합니다.
+  -h, --help         그룹 또는 개별 명령의 도움말을 출력합니다.
+
+재로그인 후에도 같은 Gateway 프로필에서 배포 ID로 조회할 수 있습니다.
+Ctrl+C 또는 로컬 대기 시간 초과는 서버 배포를 취소하지 않습니다.
+
+예제:
+  gwctl deployments status <배포 ID>
+  gwctl deployments logs <배포 ID>
+  gwctl deployments logs <배포 ID> --cursor 3
+  gwctl deployments wait <배포 ID>`,
   auth: `Entra 계정과 gwctl의 로컬 인증 캐시를 관리합니다.
 
 사용법: gwctl auth <login|logout> [--help]
@@ -88,16 +113,44 @@ const changeOptions = `인수:
 --no-confirm을 지정하면 확인 없이 조회에 사용한 계정으로 반영합니다.`
 
 const commandUsage = {
-  'apps deploy': `사용법: gwctl apps deploy <앱 ID> [--upload-mode sas|gateway] [--json] [--dry-run] [--no-confirm] [--no-wait]
-  기본값 sas는 Blob에 직접 업로드합니다. 개발망에서 Blob 접근이 막히면 gateway를 지정하세요.
-앱 폴더의 app.config.json에서 앱 ID를 확인합니다. gatewayUrl이 비어 있으면 로그인 프로필의
-Gateway에서 앱 설정을 읽어 ID와 주소를 대조하고, 승인 화면에 verifiedProfile과 대상 주소를 표시합니다.
-비어 있지 않은 gatewayUrl은 프로필의 HTTPS 주소와 일치해야 합니다.
-커밋되지 않은 변경이 있으면 중단합니다. --dry-run은 대상·계정·커밋만 표시합니다.
-실제 배포는 allowApply: true와 TTY 승인이 필요합니다(--no-confirm으로 승인 생략).
-기본은 완료 대기입니다. --no-wait는 업로드와 접수 후 반환하며 성공적인 배포를 뜻하지 않습니다.
-서버의 배포 기능은 기본 비활성입니다. 결과는 stdout의 JSON, 진행과 배포 ID는 stderr로 출력합니다.
-예제: gwctl apps deploy todo-x --no-wait --json`,
+  'apps deploy': `현재 앱 폴더의 Git HEAD 커밋을 등록된 Gateway 개발 앱에 배포합니다.
+
+사용법: gwctl apps deploy <앱 ID> [옵션]
+
+처리 순서:
+  1. 앱 폴더의 app.config.json과 Git HEAD를 확인합니다. 커밋하지 않은 변경이 있으면 중단합니다.
+  2. Gateway의 개발 앱과 로그인 계정을 확인하고 대상·계정·커밋을 미리 보여 줍니다.
+  3. 승인 후 커밋된 소스를 업로드하고 배포를 접수합니다.
+  4. 기본적으로 배포 완료까지 기다립니다. --no-wait를 지정하면 접수 후 바로 반환합니다.
+
+Gateway의 클라우드 배포 기능은 기본 비활성입니다. 기능이 활성화된 환경에서 먼저 gwctl auth login을 실행하세요.
+app.config.json의 app은 <앱 ID>와 일치해야 합니다. gatewayUrl이 비어 있지 않으면 프로필의 HTTPS 주소와 일치해야 합니다.
+gatewayUrl이 비어 있으면 Gateway에서 앱 설정을 읽어 ID와 주소를 확인하고, 미리 보기에 verifiedProfile을 표시합니다.
+배포해도 개발 앱이 운영(live)으로 승격되지는 않습니다.
+
+인수:
+  <앱 ID>                      필수. app.config.json에 지정된 개발 앱 ID입니다.
+
+옵션:
+  --upload-mode <sas|gateway>  기본값 sas는 Blob에 직접 업로드합니다.
+                               Blob에 직접 접근할 수 없으면 gateway로 중계합니다.
+  --dry-run                    대상·계정·커밋 등 미리 보기만 JSON으로 출력합니다.
+                               소스를 업로드하거나 배포를 접수하지 않습니다.
+  --no-confirm                 앱 ID 입력과 대화형 터미널 요구를 생략합니다.
+                               실제 배포에는 allowApply: true가 필요합니다.
+  --no-wait                    업로드와 접수 후 배포 ID와 현재 상태를 반환합니다.
+                               배포 성공을 뜻하지 않습니다.
+  --json                       결과는 JSON으로 stdout에 출력합니다(옵션 생략 시에도 동일).
+                               진행 상태와 배포 ID 안내는 stderr로 출력합니다.
+
+실제 배포: ~/.gwctl/config.json의 allowApply: true가 필요합니다.
+기본적으로 대화형 터미널에서 미리 보기를 확인하고 앱 ID를 입력해 승인합니다.
+접수한 배포는 gwctl deployments status <배포 ID>로 다시 조회할 수 있습니다.
+
+예제:
+  gwctl apps deploy todo-x --dry-run
+  gwctl apps deploy todo-x
+  gwctl apps deploy todo-x --upload-mode gateway --no-wait`,
   'deployments status': `사용법: gwctl deployments status <배포 ID> [--json]
 현재 단계를 JSON으로 조회합니다.
 예제: gwctl deployments status <배포 ID>`,

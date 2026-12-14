@@ -371,6 +371,8 @@ $gwOut.fqdn.value
 
 클라우드 배포가 활성화된 환경에서 **개발자**는 앱 폴더에서 [`gwctl apps deploy <app>`](gateway-management-cli.md#선택-기능-클라우드-배포)를 사용합니다. 이 경로에는 개발자의 Azure 구독 로그인이나 `infra/scripts` 실행이 필요하지 않습니다.
 
+이 경로를 활성화하거나 ACA Job을 업데이트·복구하는 **플랫폼 운영자**는 [gateway-worker 개발·운영 가이드](gateway-worker-guide.md)를 따르세요. 아래 직접 배포나 7.1의 수동 검증은 Job을 설치하거나 테스트하는 절차가 아닙니다.
+
 개발 PC에서 Blob에 직접 접근할 수 있으면 기본 SAS 방식을 사용합니다. 방화벽으로 직접 접근이 막히고 Gateway에서는 Blob에 접근할 수 있는 경우 `gwctl apps deploy <앱 ID> --upload-mode gateway`를 사용하세요. 이 모드는 SAS URL을 발급하지 않으며 실패 시 다른 방식으로 자동 재시도하지 않습니다.
 
 신뢰 팀 모드의 배포 대상은 아래 레거시 절차의 `app.config.json` 설정이 아니라 **서버가 지정한 공용 `test-app-rg`**입니다. 배포마다 내부 ACA 이름(`gwc-…`)은 달라지지만 미리보기 주소 `/app/<앱 ID>/`는 유지됩니다. 앱 등록 삭제가 Azure 리소스까지 삭제하지는 않습니다. 운영자는 [이전 후보 그룹 폐기](../infra/README.md#이전-후보-그룹-폐기) 절차를 따르세요.

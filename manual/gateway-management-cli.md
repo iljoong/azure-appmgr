@@ -1,14 +1,15 @@
 # gwctl로 개발 앱 조회·변경하기
 
-`gwctl`은 개발자 페이지와 같은 `/gw/api/dev/apps`를 호출하는 로컬 도구입니다. Gateway의 client secret, Azure CLI 로그인 캐시, Vite 페어링 키를 사용하지 않습니다. 앱 삭제·승격은 기존 Web 화면에서 수행하세요.
+[`gateway-cli`](../gateway-cli/cli.mjs)가 제공하는 `gwctl`은 개발자 페이지와 같은 `/gw/api/dev/apps`를 호출하는 로컬 도구입니다. Gateway의 client secret, Azure CLI 로그인 캐시, Vite 페어링 키를 사용하지 않습니다. 앱 삭제·승격은 기존 Web 화면에서 수행하세요. 처음 사용한다면 [로컬 CLI 설치](#로컬-cli-설치)부터 시작하세요.
 
 ## 운영자: Web과 CLI의 관리 권한 공유하기
 
 | Entra 앱 등록 (예) | 역할 | 설정에 사용하는 이름 |
 |---|---|---|
-| `ikgateway` | 기존 Web 로그인 앱이자 새 관리 API의 대상. 기존 Gateway 앱 역할과 사용자·그룹 할당을 재사용합니다. | Gateway `ENTRA_CLIENT_ID`, CLI `apiClientId` |
+| `ikgateway` | Web 로그인 앱이자 관리 API의 대상입니다. Gateway 앱 역할과 사용자·그룹 할당도 이 앱을 사용합니다. | Gateway `ENTRA_CLIENT_ID`, CLI `apiClientId` |
 | `ikgateway-gwctl` | 브라우저에서 사용자를 로그인시키고 관리 API 토큰을 요청하는 공개 네이티브 앱입니다. | Gateway `MANAGEMENT_CLI_CLIENT_ID`, CLI `cliClientId` |
-| `ikgateway-cli` | 이전 `DevApps.Read`·`DevApps.Write`의 독립 API 대상입니다. 이름과 달리 로그인 클라이언트가 아닙니다. | 이전 Gateway `MANAGEMENT_API_CLIENT_ID`, 이전 CLI `apiClientId` |
+
+별도 관리 API 앱은 필요하지 않습니다. 구 등록 `ikgateway-cli`와 분리 scope `DevApps.Read`·`DevApps.Write`는 폐기되었으며 새 설치나 롤백에서 사용하지 않습니다.
 
 ### 1. 기존 Web 앱에 관리 API 노출
 
@@ -16,11 +17,11 @@
 2. **범위 추가**에서 이름 `Gateway.Management.ReadWrite`, 동의할 수 있는 사용자 **관리자만**, 상태 **사용**으로 저장합니다. 관리자용 설명에는 “로그인한 사용자의 Gateway 역할 및 앱 멤버십 범위 내에서 개발 앱 읽기·변경”이라고 명시합니다. 읽기 전용 scope를 따로 만들지 않습니다. 자세한 화면은 [Microsoft Entra API 노출 가이드](https://learn.microsoft.com/entra/identity-platform/quickstart-configure-app-expose-web-apis)를 참고하세요.
 3. 같은 앱의 **매니페스트**에서 `api.requestedAccessTokenVersion`을 `2`로 설정합니다. 기존 Web 리디렉션 URI·client secret·백엔드 API 권한·앱 역할은 수정하지 않습니다. 역할 할당은 `ikgateway`의 **엔터프라이즈 애플리케이션 → 사용자 및 그룹**에서 확인합니다.
 
-### 2. 공개 CLI 앱에 새 위임 권한 추가 및 동의
+### 2. 공개 CLI 앱에 위임 권한 추가 및 동의
 
 1. **앱 등록 → `ikgateway-gwctl` → 인증**에서 **모바일 및 데스크톱 애플리케이션**의 `http://localhost` 리디렉션 URI를 확인합니다. MSAL이 로그인 때 임시 포트를 선택하므로 고정 포트나 Gateway URL을 여기에 등록하지 않습니다. CLI에 비밀이나 애플리케이션 권한을 추가하지 않습니다.
-2. **API 권한 → 권한 추가**에서 `ikgateway`를 앱 ID로 찾고, **위임 권한 → `Gateway.Management.ReadWrite`**를 추가합니다. `ikgateway-cli`의 기존 권한은 전환과 롤백을 위해 남겨 둡니다.
-3. **권한 추가는 동의와 별개**입니다. 테넌트 관리자가 아래처럼 새 대상과 scope만 지정해 동의한 뒤, API 권한 화면에서 새 항목이 테넌트에 대해 승인됐는지 확인합니다. 이 동의는 사용자의 `Gateway.Admin` 또는 `Gateway.Developer` 역할을 부여하지 않습니다.
+2. **API 권한 → 권한 추가**에서 `ikgateway`를 앱 ID로 찾고, **위임 권한 → `Gateway.Management.ReadWrite`**를 추가합니다. 구 API 대상 권한은 추가하지 않습니다.
+3. **권한 추가는 동의와 별개**입니다. 테넌트 관리자가 아래처럼 Web 앱과 해당 scope를 지정해 동의한 뒤, API 권한 화면에서 테넌트에 대해 승인됐는지 확인합니다. 이 동의는 사용자의 `Gateway.Admin` 또는 `Gateway.Developer` 역할을 부여하지 않습니다.
 
    ```powershell
    $webAppId = '<ikgateway Application (client) ID>'
@@ -30,9 +31,9 @@
 
 ### 3. Gateway 설정과 실제 권한 확인
 
-새 리비전에 `MANAGEMENT_API_ENABLED=true`와 기존 `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `MANAGEMENT_CLI_CLIENT_ID`를 지정합니다. 기존의 별도 `MANAGEMENT_API_CLIENT_ID`는 **새 리비전에서만** 제거합니다. Bicep 파라미터는 `entraTenantId`, `entraClientId`, `managementCliClientId`, `managementApiEnabled`이며 활성화 기본값은 `false`입니다.
+리비전에 `MANAGEMENT_API_ENABLED=true`와 `ENTRA_TENANT_ID`, Web 앱의 `ENTRA_CLIENT_ID`, 공개 CLI 앱의 `MANAGEMENT_CLI_CLIENT_ID`를 지정합니다. 별도 `MANAGEMENT_API_CLIENT_ID`는 설정하지 않습니다. Bicep 파라미터는 `entraTenantId`, `entraClientId`, `managementCliClientId`, `managementApiEnabled`이며 활성화 기본값은 `false`입니다.
 
-Web은 기존 세션 쿠키와 동일 origin 검사를 유지합니다. CLI는 위임 access token을 보내며, Gateway는 서명과 테넌트, Web 앱 대상(`aud`), 허용된 CLI 앱(`azp`), scope(`scp`)를 확인합니다. **`gwctl auth login` 성공은 토큰 발급만 확인하며, 운영 Gateway가 새 토큰을 받는다는 뜻은 아닙니다.** 권한은 CLI 앱이 아니라 Web 앱에 할당된 사용자 역할과 개발 앱 멤버십으로 결정됩니다.
+Web은 기존 세션 쿠키와 동일 origin 검사를 유지합니다. CLI는 위임 access token을 보내며, Gateway는 서명과 테넌트, Web 앱 대상(`aud`), 허용된 CLI 앱(`azp`), scope(`scp`)를 확인합니다. **`gwctl auth login` 성공은 토큰 발급만 확인하며, 운영 Gateway가 해당 토큰을 수락하는지는 API 호출로 확인해야 합니다.** 권한은 CLI 앱이 아니라 Web 앱에 할당된 사용자 역할과 개발 앱 멤버십으로 결정됩니다.
 
 | 사용자 역할 | `gwctl`에서 가능한 작업 |
 |---|---|
@@ -42,38 +43,17 @@ Web은 기존 세션 쿠키와 동일 origin 검사를 유지합니다. CLI는 �
 
 CLI는 멤버십을 해당 테넌트의 **사용자 Object ID**로 확인합니다. Web에서만 보이는 UPN 전용 레코드는 운영자가 [검증 후 이관](registry-member-migration.md)해야 합니다. 운영 앱·카탈로그 관리·삭제·승격은 관리자라도 CLI 범위에 포함되지 않습니다.
 
-### 기존 관리 API 등록에서 전환하기
+### 배포 검증과 롤백
 
-새 scope와 동의를 준비한 뒤, **운영 레지스트리와 격리된 환경**에서 테스트합니다. 관리자는 비멤버 개발 앱도 조회·변경할 수 있는지, 개발자는 멤버 개발 앱만 조회·변경할 수 있는지 확인합니다. 개발자의 미허용 관리 ID API 연결이 거부되는지와 Web 로그인·관리 화면이 이전처럼 동작하는지도 확인합니다. `--dry-run`만으로는 쓰기 권한을 검증할 수 없습니다.
+위임 scope와 동의를 준비한 뒤, **운영 레지스트리와 격리된 환경**에서 테스트합니다. 관리자는 비멤버 개발 앱도 조회·변경할 수 있는지, 개발자는 멤버 개발 앱만 조회·변경할 수 있는지 확인합니다. 개발자의 미허용 관리 ID API 연결이 거부되는지와 Web 로그인·관리 화면이 동작하는지도 확인합니다. `--dry-run`만으로는 쓰기 권한을 검증할 수 없습니다.
 
 ACA의 트래픽이 0%인 리비전도 운영 레지스트리를 참조할 수 있으므로 그 리비전에서 시험 변경을 하지 마세요. 운영 후보 리비전을 올릴 때는 기존 리비전에 트래픽을 고정하고(Bicep에서는 `pinnedTraffic`), 후보 상태를 확인한 후 전환합니다.
 
-트래픽 전환에 맞춰 CLI를 업데이트하고, 프로필의 `apiClientId`만 기존 Web 앱 ID로 바꾼 뒤 `gwctl auth login`을 다시 실행하세요. 이어서 `gwctl apps list`와 `gwctl apps show <개발 앱 ID>`로 실제 운영 API를 확인합니다. 이 버전은 이전 `DevApps.Read`·`DevApps.Write`를 사용하지 않으므로, 롤백 시 현재 멤버 레코드 형식을 지원하는 이전 리비전과 이에 맞는 CLI 버전 및 프로필을 함께 사용합니다.
+프로필의 `apiClientId`가 Web 앱 ID이고 `cliClientId`가 공개 CLI 앱 ID인지 확인하고 `gwctl auth login`을 실행합니다. 배포 후에는 `gwctl apps list`와 `gwctl apps show <개발 앱 ID>`로 실제 운영 API를 확인합니다.
 
-기존 독립 **관리 API 등록**(예: `ikgateway-cli`)은 모든 CLI 프로필과 다른 소비자가 전환되고 이전 리비전으로 돌아갈 필요가 없어질 때까지 남겨 둡니다. 그 뒤 공개 CLI 등록의 기존 API 권한과 동의를 정리하고, 다른 참조가 없는지 확인한 후 삭제할 수 있습니다. **Web 등록과 공개 CLI 등록**(예: `ikgateway`, `ikgateway-gwctl`)은 삭제하지 않습니다.
+CLI까지 유지해야 하는 롤백에서는 현재 멤버 레코드 형식, Web 앱 대상, `Gateway.Management.ReadWrite`를 모두 지원하는 리비전을 선택합니다. `MANAGEMENT_API_CLIENT_ID`가 폐기된 앱을 가리키는 리비전은 CLI 롤백 대상으로 사용하지 않습니다.
 
 ## 개발자: 설치와 설정
-
-### 선택 기능: 클라우드 배포
-
-신뢰 팀 공유 모드에서는 새 개발 앱을 등록한 뒤 별도 Azure 설정 없이 `gwctl apps deploy <앱 ID> --upload-mode gateway`로 첫 배포를 요청합니다. 앱 ID는 영문 소문자로 시작하는 2~31자이며 숫자와 하이픈을 사용할 수 있습니다(연속·마지막 하이픈 및 `ikgw-build-input` 제외). 같은 ACR에 앱별 이름으로 이미지를 저장하며, 앱별 Azure 권한 분리는 하지 않습니다. 배포가 끝나면 개발자 페이지의 ▶로 미리봅니다. 등록이나 배포만으로 랜딩 페이지에 게시되지는 않습니다.
-
-운영자가 [공용 그룹 설정](../infra/README.md#개발-앱-공용-그룹-전환)을 적용하면 모든 개발 앱의 새 ACA는 `test-app-rg`에 `gwc-…` 이름으로 생성됩니다. CLI 명령이나 `/app/<앱 ID>/` 주소는 바뀌지 않습니다. 이미 서비스 중인 앱은 다음 배포의 후보 검증이 끝나야 새 그룹으로 연결됩니다.
-
-운영자가 클라우드 배포를 활성화한 환경에서는 개발 앱의 Git 폴더에서 `gwctl apps deploy <app>`을 사용합니다. 현재 앱의 미커밋 변경은 배포하지 않으므로 먼저 검토·커밋합니다. CLI는 계정과 대상을 확인한 뒤 Blob으로 소스를 직접 전송합니다. Azure 구독 로그인은 사용하지 않습니다.
-
-```powershell
-gwctl apps deploy my-app --no-wait
-gwctl deployments status <deploymentId>
-gwctl deployments logs <deploymentId>
-gwctl deployments wait <deploymentId>
-```
-
-`gwctl apps deploy <app> --dry-run`은 업로드하지 않고 계정·Gateway·커밋을 미리 확인합니다. `--no-wait`는 승인을 생략하지 않습니다. 대화형 입력이 없는 자동화에서 실제 배포가 사전 승인된 경우에만 `--no-confirm`을 별도로 사용하며, 이때도 `allowApply: true`가 필요합니다.
-
-`--no-wait`도 업로드·완료 접수까지 수행합니다. 대기 중 단절·Ctrl+C는 서버 배포를 취소하지 않습니다. 먼저 같은 ID를 조회하고, 모호한 실행·충돌은 운영자에게 ID만 전달합니다. SAS URL을 공유하지 마세요. 운영자가 기존에 수동 배포한 같은 이름의 ACA를 이 명령으로 인수할 수 없습니다.
-
-비동기 작업자는 사용자의 Entra 토큰을 저장하지 않습니다. 앱 멤버가 아닌 관리자는 Gateway에서 앱을 관리할 수 있어도, 작업자가 실행 시점의 관리자 역할을 확인할 수 없는 구성에서는 배포를 완료할 수 없습니다.
 
 ### 로컬 CLI 설치
 
@@ -119,6 +99,36 @@ gwctl auth logout
 캐시는 현재 OS 사용자와 Gateway 프로필별로 분리합니다. Windows는 DPAPI, macOS는 Keychain, Linux는 잠금 해제된 Secret Service/libsecret이 필요합니다. 보호된 저장소를 쓸 수 없으면 평문 파일로 대체하지 않습니다. `auth logout`은 해당 프로필의 로컬 계정·토큰을 제거하며 브라우저의 Entra 세션이나 이전 권한 동의까지 철회하지 않습니다.
 
 `config`는 파일을 덮어쓰지 않고 JSON을 stdout에 출력합니다. 로그인 실패 시 기존 파일이 비워지는 것을 방지하려면 임시 파일에 출력하고 종료 코드가 0일 때만 대상 파일을 교체하세요.
+
+### 선택 기능: 클라우드 배포
+
+1. **배포 대상을 준비합니다.** 운영자가 클라우드 배포를 활성화한 Gateway에서 앱 멤버 계정으로 로그인합니다. 새 프로젝트라면 [`apps create`](#스타터로-새-앱-프로젝트-만들기)로 프로젝트와 개발 앱을 함께 만들고, 기존 프로젝트라면 `apps add` 또는 Web으로 등록한 뒤 `apps config`로 설정을 받습니다. 앱 ID는 영문 소문자로 시작하는 2~31자로, 숫자와 하이픈을 사용할 수 있습니다(연속·마지막 하이픈 및 `ikgw-build-input` 제외). Azure 구독 로그인은 필요하지 않습니다.
+2. **앱 폴더에서 소스와 대상을 확인합니다.** `npm run verify`로 스타터를 검사하고 배포할 소스와 `app.config.json`을 Git에 커밋합니다. 앱 폴더에 미커밋 변경이 있으면 중단합니다. CLI는 설정의 앱 ID와 프로필 주소를 대조합니다. `gatewayUrl`이 비어 있으면 Gateway에서 설정을 읽어 일치 여부를 확인합니다.
+3. **미리 보고 배포합니다.** `--dry-run`으로 Gateway 주소, 로그인 계정, 커밋과 업로드 방식을 확인합니다. 실제 실행에는 `allowApply: true`와 앱 ID 입력 승인이 필요합니다. 기본 `sas`는 개발 PC에서 Blob에 직접 연결합니다. PC에서 Blob 접근이 막혀 있고 Gateway는 접근할 수 있다면 `--upload-mode gateway`로 중계합니다. 두 방식 사이에 자동 폴백은 없습니다.
+
+   ```powershell
+   gwctl apps deploy my-app --dry-run
+   gwctl apps deploy my-app
+   ```
+
+   Gateway 중계를 선택했다면 위 기본 배포 대신 아래 두 명령으로 미리 본 뒤 접수합니다.
+
+   ```powershell
+   gwctl apps deploy my-app --upload-mode gateway --dry-run
+   gwctl apps deploy my-app --upload-mode gateway --no-wait
+   ```
+
+4. **접수와 배포 성공을 구분합니다.** 기본은 완료까지 기다리며, `--no-wait`는 업로드와 접수 후 반환할 뿐 성공을 뜻하지 않습니다. 승인도 생략하지 않습니다. 실제 배포를 사전 승인한 자동화에서만 `--no-confirm`을 별도로 사용하며, 이때도 `allowApply: true`가 필요합니다. 단절·Ctrl+C는 서버 작업을 취소하지 않으므로 재제출하기 전에 같은 프로필과 배포 ID로 확인하세요.
+
+   ```powershell
+   gwctl deployments status <배포 ID>
+   gwctl deployments logs <배포 ID>
+   gwctl deployments wait <배포 ID>
+   ```
+
+5. **인증된 화면에서 확인합니다.** `succeeded` 뒤 개발자 페이지의 ▶ 또는 `/app/<앱 ID>/`에서 앱과 정적 자산을 확인합니다. 배포는 기존 수동 ACA를 인수하지 않으며, 앱을 랜딩 페이지에 게시하거나 `live`로 승격하지 않습니다.
+
+신뢰 팀 모드에서는 배포마다 내부 후보 ACA 이름(`gwc-…`)이 달라져도 `/app/<앱 ID>/`는 유지됩니다. 공유 환경은 앱별 Azure 권한을 격리하지 않습니다. Worker는 실행 시 현재 앱 멤버를 다시 확인하므로 앱 멤버가 아닌 관리자의 요청은 완료되지 않습니다. `needsOperator` 등은 재접수하지 말고 운영자에게 배포 ID를 전달하세요. 토큰·SAS URL은 공유하지 않습니다. 기능 활성화와 복구는 [Worker 운영 가이드](gateway-worker-guide.md#운영-기능-활성화와-인수-검증)를 참고하세요.
 
 ## 로그인 및 권한 문제 확인
 
@@ -172,3 +182,7 @@ npm run dev
 - **이미 있는 앱·폴더:** 같은 ID의 앱이나 `<앱 ID>` 폴더(파일·링크 포함)가 있으면 아무것도 만들지 않고 중단합니다. 앱만 있으면 `gwctl apps config <앱 ID>`로 설정을 받으세요.
 - **등록 후 설정 조회 실패:** 앱은 Gateway에 남습니다. 템플릿 기본값으로 프로젝트를 만들고 종료 코드 1로 끝납니다. `gwctl apps config <앱 ID>`로 설정을 다시 받아 `app.config.json`에 반영하세요.
 - **등록 후 프로젝트 생성 실패:** 앱은 Gateway에 남고 종료 코드는 1입니다. Web에서 앱을 삭제한 뒤 다시 실행하거나, 다른 위치에서 스타터 ZIP과 `gwctl apps config <앱 ID>`로 직접 구성하세요. CLI에는 앱 삭제가 없습니다.
+
+## CLI 코드 개발과 검증
+
+저장소의 `gateway-cli` 폴더에서 Node.js 24로 `npm ci`, `npm test`를 실행합니다. 설치된 전역 명령 대신 `node .\cli.mjs apps deploy --help`로 작업 중인 코드를 실행할 수 있습니다. [`cli.mjs`](../gateway-cli/cli.mjs)는 명령·승인·출력을, [`auth.mjs`](../gateway-cli/auth.mjs)는 로그인과 캐시를, [`deployment.mjs`](../gateway-cli/deployment.mjs)와 [`source.mjs`](../gateway-cli/source.mjs)는 업로드·접수와 커밋 소스 패키징을 담당합니다. 로컬 테스트에는 실제 로그인이나 Azure 권한이 필요 없습니다. 전체 배포 흐름은 운영 레지스트리와 분리된 환경에서 검증하세요.

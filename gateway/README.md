@@ -68,7 +68,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 **복구·보존:** Gateway 조정기는 시작 시와 이후 5분마다 만료된 `awaitingUpload`를 `expired`로 바꾸고, 5분 이상 정체되고 유효한 작업 임대가 없는 `queued`~`linking` ID를 재전송합니다. 복제본 0개일 때는 조정기가 실행되지 않으므로 연속 복구가 필요하면 Gateway 최소 복제본을 1개 이상 유지하세요. 신뢰 팀 모드에서는 종료된 배포의 소스 Blob만 ETag 조건으로 삭제합니다(SAS 티켓은 만료 후, `needsOperator`는 하루 후). `needsOperator` 잠금과 `target`·`target-alt` 슬롯은 삭제하지 않습니다. 만료·실패·성공 메타데이터와 이벤트의 보존 기준은 30일입니다.
 
-Gateway 관리 ID는 직접 모드에서 Blob 위임 키를 발급하고, 중계 모드에서는 지정 컨테이너의 단일 Blob에 블록을 쓰고 조건부로 확정합니다. 두 모드 모두 완료 시 속성을 조회합니다. 신뢰 팀 모드에서는 Gateway가 현재 `dev` 단계·OID 멤버십·활성 잠금을 재확인하고 자신의 ID로 고정 ACR Task에 빌드를 **제출**합니다. 소스를 풀고 이미지를 빌드하는 곳은 Task이며, 후보 ACA를 검증하고 Gateway 연결을 바꾸는 곳은 작업자입니다. 접수 당시 관리자였어도 현재 앱 멤버가 아니면 이 경로로 배포를 완료할 수 없습니다. [작업자 계약](../deployment-worker/README.md) · [그룹 전환·폐기 절차](../infra/README.md#개발-앱-공용-그룹-전환)
+Gateway 관리 ID는 직접 모드에서 Blob 위임 키를 발급하고, 중계 모드에서는 지정 컨테이너의 단일 Blob에 블록을 쓰고 조건부로 확정합니다. 두 모드 모두 완료 시 속성을 조회합니다. 신뢰 팀 모드에서는 Gateway가 현재 `dev` 단계·OID 멤버십·활성 잠금을 재확인하고 자신의 ID로 고정 ACR Task에 빌드를 **제출**합니다. 소스를 풀고 이미지를 빌드하는 곳은 Task이며, 후보 ACA를 검증하고 Gateway 연결을 바꾸는 곳은 작업자입니다. 접수 당시 관리자였어도 현재 앱 멤버가 아니면 이 경로로 배포를 완료할 수 없습니다. [작업자 계약](../gateway-worker/README.md) · [그룹 전환·폐기 절차](../infra/README.md#개발-앱-공용-그룹-전환)
 
 ## 설정
 
@@ -76,7 +76,7 @@ Gateway 관리 ID는 직접 모드에서 Blob 위임 키를 발급하고, 중계
 |---|---|
 | `GATEWAY_PUBLIC_ORIGIN` | 공개 출처. 리디렉션 URI = `<origin>/auth/callback`. HTTPS면 쿠키 `__Host-gw`(Secure) |
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | 게이트웨이 앱 등록. ACA에서는 secret을 Key Vault 참조로 주입 |
-| `MANAGEMENT_API_ENABLED`, `MANAGEMENT_CLI_CLIENT_ID` | 선택 사항. `true`이면 기존 `ENTRA_CLIENT_ID`를 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 별도 공개 CLI 앱에서 허용합니다. 역할과 전환 절차는 [gwctl 매뉴얼](../manual/gateway-management-cli.md)을 참고하세요. |
+| `MANAGEMENT_API_ENABLED`, `MANAGEMENT_CLI_CLIENT_ID` | 선택 사항. `true`이면 기존 `ENTRA_CLIENT_ID`를 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 지정된 공개 CLI 앱에서 허용합니다. 별도 관리 API 앱은 사용하지 않습니다. 설정과 롤백 기준은 [gwctl 매뉴얼](../manual/gateway-management-cli.md)을 참고하세요. |
 | `REGISTRY_STORE` | `table`(Azure Table Storage) 또는 `file`(로컬 실행) |
 | `REGISTRY_TABLE_ENDPOINT` | `table`일 때 필수. 예: `https://<account>.table.core.windows.net` |
 | `DEPLOYMENTS_ENABLED` | 기본 `false`. `true`이면 `REGISTRY_STORE=table`, `REGISTRY_TABLE_ENDPOINT`, 관리 ID GUID `AZURE_CLIENT_ID`, 아래 두 URL이 필요합니다. |

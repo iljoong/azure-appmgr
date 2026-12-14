@@ -38,7 +38,7 @@ jobs:
             apps/starter-openai/package-lock.json
             gateway/package-lock.json
             gateway-cli/package-lock.json
-            deployment-worker/package-lock.json
+            gateway-worker/package-lock.json
       - name: Verify the starter app and its development plugin
         working-directory: apps/starter-template
         run: |
@@ -60,13 +60,13 @@ jobs:
         working-directory: gateway-cli
         run: npm ci && npm test
       - name: Verify the deployment worker
-        working-directory: deployment-worker
+        working-directory: gateway-worker
         run: npm ci && npm test
       - name: Build cloud deployment images without Azure credentials
         run: |
           docker build --tag appmgr-build-input:ci infra/build-input
           docker run --rm appmgr-build-input:ci python -c "from azure.identity import ManagedIdentityCredential; from azure.storage.blob import BlobClient"
-          docker build --tag appmgr-deployment-worker:ci deployment-worker
+          docker build --tag appmgr-deployment-worker:ci gateway-worker
       - name: Compile Bicep without Azure login
         run: |
           az bicep install --only-show-errors
