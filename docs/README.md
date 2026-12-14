@@ -41,6 +41,8 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [ACA 이름 고정과 리비전 자동 배포](research/aca-fixed-app-name-revision-rollout.md) | 미구현 · 선행 검증 대기 | 앱 ID 이름 고정과 ACA 리비전 전환을 위한 동시 수정 방안, 검증 조건, 구현 후보 백로그입니다. 현행 `gwc-…` 경로는 유지합니다. |
+| [Gateway·gwctl·Worker의 TypeScript 도입 검토](research/typescript-adoption-analysis.md) | 미구현 | 스타터는 이미 TypeScript를 사용합니다. Gateway·gwctl·Worker는 `.mjs`를 유지하면서 핵심 계약부터 정적 타입 검사를 추가하고, 효과를 확인한 뒤 부분 전환을 검토하는 방안입니다. |
 | [공통 셸과 로컬 클라이언트 연동](research/gateway-common-shell-local-client.md) | 미채택 | iframe·`postMessage` 브리지와 HTML 셸 주입 대신 개발 페어링·Vite 프록시를 선택했습니다. |
 | [단일 Gateway BFF와 독립 앱 개발·배포](research/single-gateway-bff-local-dev-design.md) | 부분 구현 | 독립 앱 호스팅·페어링·개발 앱 관리는 구현되었습니다. 네 단계 수명주기, 별도 승인 워크플로, Redis 세션은 미구현입니다. |
 | [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 구현됨 | 관리 ID 인증 카탈로그 항목(`auth`·`operations`)과 SDK 샘플(`apps/starter-openai`)을 ACA에 배포하고 Azure 환경에서 Responses API·SDK·SSE 호환성 검증을 완료했습니다. |
