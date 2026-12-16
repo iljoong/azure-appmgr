@@ -13,7 +13,10 @@ flowchart LR
     CLI["로컬 gwctl<br/>개발 앱 관리·배포 요청"]
     Manager["ACA 앱 매니저<br/>Node.js 게이트웨이"]
     Entra["Microsoft Entra ID<br/>로그인과 토큰 발급"]
-    Registry["앱 레지스트리<br/>앱 목록과 API 카탈로그"]
+    Registry["앱 레지스트리<br/>앱·API·멤버 디렉터리"]
+    subgraph Deployment["개발 앱 클라우드 배포 (선택)"]
+        Queue["Storage Queue"] -->|"배포 ID"| Worker["ACA Job<br/>gateway-worker"]
+    end
     ClientA["클라이언트 앱 A<br/>HTML, JS, CSS"]
     ClientB["클라이언트 앱 B<br/>HTML, JS, CSS"]
     Api["연결한 백엔드 API<br/>선택 사항"]
@@ -27,7 +30,9 @@ flowchart LR
     Manager <-->|"주소와 권한 조회, 설정 저장"| Registry
     Manager -->|"정적 화면 요청, 토큰 없음"| ClientA
     Manager -->|"정적 화면 요청, 토큰 없음"| ClientB
-    Manager -->|"업무 요청, 사용자 위임 토큰"| Api
+    Manager -->|"사용자 위임 또는 관리 ID 토큰"| Api
+    Manager -->|"배포 ID 등록"| Queue
+    Worker -->|"검증한 후보 앱 연결"| Registry
 ```
 
 | 구성 | 하는 일 | 저장소 위치 |
@@ -37,7 +42,7 @@ flowchart LR
 | 배포 작업자 (선택) | Storage Queue를 소비하는 별도 ACA Job입니다. 빌드 결과와 내부 후보를 검증한 뒤 Gateway가 사용하는 앱 연결을 갱신합니다. 일반 웹 요청은 받지 않습니다. | [`gateway-worker/`](../gateway-worker/README.md) |
 | 클라이언트 앱 | React·TypeScript로 화면과 업무 기능을 작성합니다. 배포하면 nginx가 빌드된 파일을 제공합니다. 앱에 별도 로그인 서버가 필요하지 않습니다. | [`apps/starter-template/`](../apps/starter-template/README.md) |
 | 레지스트리 | 어떤 앱을 누가 열 수 있고 어떤 주소·API에 연결할지 기록합니다. Azure에서는 Table Storage, 로컬 게이트웨이에서는 JSON 파일을 사용할 수 있습니다. | [`gateway/src/registry/`](../gateway/src/registry) |
-| 백엔드 API | 필요한 앱만 연결합니다. API는 전달받은 토큰을 검증하고, 사용자가 요청한 데이터나 작업에 대한 권한을 판단합니다. | [API·앱 등록 가이드](registry-app-api-registration-guide.md#4-api-등록) |
+| 백엔드 API | 필요한 앱만 연결합니다. API는 토큰을 검증하고 호출 주체(사용자 또는 게이트웨이)의 권한을 확인합니다. | [API·앱 등록 가이드](registry-app-api-registration-guide.md#4-api-등록) |
 | Azure 배포 구성 | 앱과 이미지, 네트워크, 비밀 저장소, Azure 리소스에 접근할 수 있는 권한을 연결합니다. | [`infra/`](../infra/README.md) |
 
 이 구조를 **BFF(Backend for Frontend) / 게이트웨이 패턴**이라고 부릅니다. 브라우저가 여러 API의 주소와 인증을 각각 알아야 하는 대신, 앱 매니저가 브라우저 앞에서 공통 처리를 합니다. 예를 들어 기본 스타터는 화면·프로필·카운터만으로 동작하고, 재고 조회 같은 업무 기능이 필요할 때만 API를 추가합니다.
@@ -87,7 +92,8 @@ flowchart TD
     Type{"요청이 앱의 API 경로인가?"}
     Address{"내부 앱 주소가 있는가?"}
     Registered{"앱에서 허용한 API이며<br/>카탈로그에 등록됐는가?"}
-    Token["카탈로그에 지정된 권한으로<br/>사용자 위임 토큰 취득"]
+    Operation{"HTTP 메서드와 경로가<br/>허용된 작업인가?"}
+    Token["카탈로그의 auth에 따라<br/>사용자 위임 또는 관리 ID 토큰 취득"]
     Static["내부 nginx에 파일 요청 전달<br/>앱 경로 유지, 토큰과 쿠키 제거"]
     Backend["백엔드 API에 전달<br/>앱과 API 접두사 제거, Bearer 토큰 추가"]
     Login["페이지는 로그인으로 이동<br/>API 호출은 401"]
@@ -105,7 +111,9 @@ flowchart TD
     Address -->|"아니요"| Unavailable
     Type -->|"API"| Registered
     Registered -->|"아니요"| UnknownApi
-    Registered -->|"예"| Token --> Backend
+    Registered -->|"예"| Operation
+    Operation -->|"아니요"| Forbidden["403 OPERATION_NOT_ALLOWED"]
+    Operation -->|"예"| Token --> Backend
 ```
 
 | 브라우저 요청 예시 | 실제 전달 대상 |
@@ -113,7 +121,10 @@ flowchart TD
 | `/app/starter/` 또는 `/app/starter/assets/main.js` | 앱의 `staticUpstream`에 같은 경로를 전달합니다. nginx는 파일을 제공하고, 화면 내 딥링크에는 SPA의 진입 페이지를 제공합니다. |
 | `/app/starter/api/inventory/v1/items?limit=10` | `inventory`의 API 주소에 `/v1/items?limit=10`을 붙입니다. 앱 매니저가 `Authorization: Bearer`를 추가하고, API는 토큰과 업무 권한을 검사합니다. |
 
-로그인할 때는 기본 로그인 권한(`openid profile offline_access`)만 요청합니다. API 토큰은 호출이 들어왔을 때 해당 API의 권한으로 얻으므로, API를 추가할 때는 별도로 [위임 권한과 필요한 동의](registry-app-api-registration-guide.md#8-새-api의-entra-위임-권한과-동의)를 설정합니다. 동의가 없으면 `403 CONSENT_REQUIRED`입니다. 이는 앱 매니저가 사용자 세션으로 API를 직접 호출하는 방식이며, 다른 서비스에서 받은 토큰을 교환하는 **OBO**나 사용자 없이 호출하는 **app-only** 방식과 다릅니다. 또한 앱 매니저는 쿠키로 인증된 쓰기 요청이 같은 게이트웨이 주소에서 시작했는지 확인합니다.
+앱 매니저는 두 인증 방식 모두에서 로그인과 앱 접근 권한을 확인합니다. 쿠키로 인증된 쓰기 요청은 같은 게이트웨이 주소에서 시작해야 합니다. 카탈로그의 `operations`가 없거나 `null`이면 모든 작업을 허용하고, 배열이면 `POST /responses`처럼 HTTP 메서드와 API 상대 경로가 정확히 일치해야 합니다.
+
+- **`user`(기본값):** 로그인할 때는 `openid profile offline_access`만 요청하고, API 호출 시 사용자 세션으로 위임 토큰을 얻습니다. [위임 권한과 필요한 동의](registry-app-api-registration-guide.md#8-새-api의-entra-위임-권한과-동의)가 없으면 `403 CONSENT_REQUIRED`입니다.
+- **`managed-identity`:** [Azure OpenAI 샘플](../apps/starter-openai/README.md)처럼 게이트웨이 관리 ID의 권한으로 호출합니다. 백엔드는 사용자 대신 게이트웨이를 호출 주체로 봅니다. 토큰 취득 실패 시 `502 UPSTREAM_AUTH_UNAVAILABLE`입니다. 관리자가 허용 작업을 명시하고 `allowDevAttach: true`로 설정한 경우에만 개발자가 이 API를 새로 연결할 수 있습니다.
 
 ## 3. 레지스트리와 앱 공개 범위
 
@@ -122,7 +133,10 @@ flowchart TD
 | 항목 | 어떤 정보를 담는가 |
 | --- | --- |
 | 앱 레코드(`apps`) | 앱 ID·표시 이름, 활성화 여부, `dev`/`live` 단계, 접근 대상과 멤버, 내부 정적 앱 주소(`staticUpstream`), 연결 가능한 API 이름(`apis`) |
-| API 레코드(`apis`) | API 이름, 실제 API 주소(`upstream`), 개발용 주소(`devUpstream`, 선택), 사용자 토큰에 필요한 권한 범위(`scopes`) |
+| API 레코드(`apis`) | API 이름, 실제 주소(`upstream`), 개발용 주소(`devUpstream`, 선택), 인증 방식(`auth`)과 권한 범위(`scopes`), 허용 작업(`operations`), 개발자 연결 허용 여부(`allowDevAttach`) |
+| 멤버 디렉터리(Azure에서는 `apps`의 별도 파티션) | 앱 멤버를 추가할 때 사용하는 사용자명(UPN)과 개체 ID(OID)의 대응 관계. 관리자가 직접 등록하거나 선택적으로 Microsoft Graph에서 OID를 조회합니다. |
+
+[멤버 디렉터리](registry-member-migration.md#신규-멤버-디렉터리-관리)를 수정하거나 항목을 삭제해도 기존 앱 멤버십은 바뀌지 않습니다. 기존 UPN만으로 웹 접근이 가능한 사용자도 개발자 자격으로 CLI를 사용하려면 앱에 OID가 등록되어야 합니다.
 
 - **사용자:** 홈(`/`)에서 접근 가능한 활성 `live` 앱만 봅니다. `live`라도 `access: members`이면 멤버와 관리자만 접근할 수 있습니다.
 - **개발자:** `Gateway.Developer`는 `/gw/dev`에서 자신이 멤버인 개발 앱을 관리합니다. 새 개발 앱은 `dev`, 활성화, 멤버 전용으로 저장되며 만든 사람이 멤버에 추가됩니다. 개발 앱은 홈에 표시되지 않습니다.
@@ -136,9 +150,12 @@ flowchart TD
 
 ## 4. Azure 배포 아키텍처
 
+브라우저 요청은 앱 매니저에서 내부 앱이나 API로 전달됩니다. **점선은 선택 사항인 개발 앱 클라우드 배포 경로**입니다. Queue와 ACA Job은 웹 요청을 처리하지 않습니다.
+
 ```mermaid
 flowchart LR
     Browser["브라우저"]
+    CLI["개발자 gwctl"]
     Entra["Microsoft Entra ID<br/>사용자 로그인과 API 토큰"]
     Api["업무 API<br/>카탈로그 주소 사용"]
 
@@ -148,38 +165,61 @@ flowchart LR
             GW["앱 매니저 컨테이너<br/>포트 3000, 실행 복제본 1개"]
             In["앱별 내부 HTTPS 진입점"]
             Apps["클라이언트 앱별 컨테이너<br/>nginx 포트 8080, 복제본 1~2개"]
+            Worker["이벤트 기반 ACA Job<br/>gateway-worker"]
+            Candidate["내부 후보 ACA<br/>gwc-…"]
             Ext --> GW
             GW -->|"정적 파일 요청"| In
             In --> Apps
+            In -.->|"연결 전환 후"| Candidate
+            Worker -.->|"생성·HTTPS 검증"| Candidate
         end
         Vault["Key Vault<br/>Entra 클라이언트 시크릿"]
-        Table["Azure Table Storage<br/>apps와 apis"]
-        ACR["기존 ACR<br/>이름별 이미지 저장소"]
-        GatewayID["앱 매니저 관리 ID"]
-        AppID["클라이언트 앱 이미지 pull 관리 ID"]
-
-        GW -.->|"사용"| GatewayID
-        Apps -.->|"사용"| AppID
-        GatewayID -->|"이미지 pull"| ACR
-        GatewayID -->|"시크릿 읽기"| Vault
-        GatewayID -->|"레지스트리 읽기와 쓰기"| Table
-        AppID -->|"이미지 pull"| ACR
+        subgraph Storage["Azure Storage"]
+            Table["Table: apps, apis<br/>레지스트리"]
+            State["Table: deployments<br/>상태·잠금·빌드 요청"]
+            Queue["Storage Queue: deployments<br/>배포 ID만 전달"]
+            Blob["비공개 Blob 컨테이너<br/>커밋 아카이브"]
+        end
+        subgraph ACR["Azure Container Registry"]
+            Task["고정 ACR Task"]
+            Images["이미지 저장소"]
+            Task -.->|"이미지 게시"| Images
+        end
+        GW -->|"시크릿 읽기"| Vault
+        GW <-->|"앱·API·멤버 관리"| Table
+        GW -->|"이미지 pull"| Images
+        Apps -->|"이미지 pull"| Images
+        GW -.->|"중계 업로드·속성 확인"| Blob
+        GW -.->|"접수·빌드 요청 확인"| State
+        GW -.->|"배포 ID 전송"| Queue
+        Queue -.->|"실행 트리거·ID 전달"| Worker
+        Worker -.->|"상태·빌드 요청 기록"| State
+        GW -.->|"빌드 제출"| Task
+        Task -.->|"소스 읽기"| Blob
+        Worker -.->|"빌드 결과 확인"| Task
+        Worker -.->|"digest 대조"| Images
+        Candidate -.->|"이미지 pull"| Images
+        Worker -.->|"apps 연결 갱신"| Table
     end
 
     Browser -->|"HTTPS"| Ext
+    CLI -.->|"배포 요청·상태 조회"| Ext
+    CLI -.->|"SAS 직접 업로드"| Blob
     Browser <-->|"로그인 화면과 콜백"| Entra
     GW <-->|"코드 교환과 API 토큰 취득"| Entra
-    GW -->|"사용자 위임 토큰으로 호출"| Api
+    GW -->|"사용자 위임 또는 관리 ID 토큰"| Api
 ```
 
 - **진입점(ingress)**은 네트워크에서 요청을 받는 입구입니다. 앱 매니저가 외부 HTTPS 요청을 받고, 클라이언트 앱의 내부 진입점은 브라우저에 직접 공개하지 않습니다. `staticUpstream`에는 앱의 내부 주소(기본 `https://<app>.internal.<defaultDomain>`)를 사용합니다. 백엔드 API는 같은 ACA 환경에 있을 필요는 없지만 앱 매니저에서 그 주소에 도달할 수 있어야 합니다.
-- **관리 ID**는 Azure 리소스에 접근하기 위한 서비스 신원입니다. 앱 매니저 ID에는 자기 이미지 당겨오기, Key Vault 시크릿 읽기, Table 레지스트리 읽기·쓰기 권한을 부여합니다. 클라이언트 앱용 ID는 이미지 당겨오기 용도로 분리합니다. 두 ID 모두 브라우저 사용자의 위임 토큰을 대신하지 않습니다.
+- **관리 ID**는 Azure 리소스에 접근하기 위한 서비스 신원입니다. 앱 매니저 ID에는 자기 이미지 당겨오기, Key Vault 시크릿 읽기, Table 레지스트리 읽기·쓰기 권한을 부여합니다. `managed-identity` API를 사용하면 해당 API 호출 권한도 필요합니다. 클라이언트 앱용 ID는 이미지 당겨오기 용도로 분리합니다.
 - **Key Vault와 Table Storage**는 정책에 따라 사설 연결(private endpoint)과 사설 DNS를 구성할 수 있습니다. 사설 연결 추가만으로 공용 접근이 꺼지는 것은 아닙니다. 현행 Bicep의 기본값과 조직 정책을 비교한 뒤 적용합니다. [Bicep 모듈과 네트워크 참고](../infra/README.md#bicep과-릴리스-도구)
 - **장애와 재시작:** Table의 앱·API 설정은 남지만 로그인 세션, 토큰 캐시, 개발 세션은 앱 매니저 메모리에만 있습니다. 현재 앱 매니저의 실행 복제본은 1개이며, 재시작이나 새 리비전 전환 후 다시 로그인·페어링해야 합니다. 공유 세션 저장소 없이 복제본을 늘리거나 앱 매니저 트래픽을 여러 리비전에 나누지 않습니다.
 
 ### 선택 경로: 개발 앱 클라우드 배포
 
-기본 Gateway 설치에는 배포 API와 Worker Job이 필요하지 않습니다. 배포를 활성화한 **신뢰 팀 공유 모드**에서는 아래 경로를 사용합니다. `gwctl`은 공개 Entra CLI 앱으로 로그인하고, 기존 Web 앱을 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 Gateway에 보냅니다. Gateway가 역할과 OID 멤버십을 확인하며, 사용자 토큰은 큐·작업자·빌드에 전달하지 않습니다.
+기본 설치에서는 배포 API가 꺼져 있으며 배포용 Blob·Queue·Table과 Worker Job이 필요하지 않습니다. 아래는 **신뢰 팀 공유 모드**의 흐름입니다. `gwctl`은 공개 Entra CLI 앱으로 로그인하고, 기존 Web 앱을 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 Gateway에 보냅니다. 사용자 토큰은 큐·작업자·빌드에 전달하지 않습니다. 관리자도 배포를 완료하려면 해당 개발 앱의 OID 멤버여야 합니다.
+
+`deployments`라는 이름을 **Queue와 Table이 각각 사용**합니다. Queue는 작업을 알리고 Table은 상태를 보존합니다. [배포 플랫폼 Bicep](../infra/deployment-platform.bicep)의 이벤트 규칙은 30초마다 큐를 확인하며 동시 실행은 최대 1개입니다. Job은 한 번 실행할 때 배포 ID 하나를 읽습니다.
 
 ```mermaid
 sequenceDiagram
@@ -219,7 +259,8 @@ sequenceDiagram
 
 - **권한 분리:** Gateway 관리 ID는 업로드 경로와 접수를 관리하고, 신뢰 팀 모드에서 고정 ACR Task를 제출합니다. Task는 별도 관리 ID로 소스를 읽고 이미지를 게시합니다. Worker 관리 ID는 큐·Table·빌드 결과와 후보 ACA를 다루지만 Blob을 읽지 않습니다. 후보 앱에는 이미지 pull 전용 ID만 연결합니다. 공용 `test-app-rg`와 공유 ACR은 앱별 Azure 권한 격리를 제공하지 않습니다.
 - **상태와 전환:** 앱별 `active` 잠금과 배포 상태·체크포인트는 `deployments` Table에 남습니다. 큐에는 배포 ID만 들어갑니다. 후보는 배포마다 다른 `gwc-…` 이름을 쓰지만 `/app/<앱 ID>/`는 그대로입니다. Worker는 검증한 후보만 연결하고, 전환 뒤 검증이 실패하면 자신이 쓴 ETag와 배포 표식이 남아 있을 때만 이전 주소를 복원합니다. 결과가 불명확하면 `needsOperator`와 잠금을 남깁니다.
-- **확인 범위:** HTTP 202는 접수입니다. `succeeded` 뒤 로그인한 브라우저에서도 확인해야 합니다. 작업자가 기존 ACA를 삭제하거나 개발 앱을 `live`로 승격하지는 않습니다. [개발자 CLI 절차](gateway-management-cli.md#선택-기능-클라우드-배포) · [Worker 개발·운영](gateway-worker-guide.md)
+- **복구:** Gateway는 시작 시와 이후 5분마다 배포 상태를 확인합니다. `queued`부터 `linking`까지 5분 이상 정체되고 유효한 작업 임대가 없는 배포는 ID를 큐에 다시 보냅니다. Worker는 Table의 체크포인트에서 작업을 재개합니다.
+- **확인 범위:** HTTP 202는 접수입니다. `succeeded` 뒤에도 Gateway의 레지스트리 캐시에 이전 주소가 남아 있을 수 있으므로 로그인한 브라우저에서 새 앱을 확인합니다. 작업자가 기존 ACA를 삭제하거나 개발 앱을 `live`로 승격하지는 않습니다. [개발자 CLI 절차](gateway-management-cli.md#선택-기능-클라우드-배포) · [Worker 개발·운영](gateway-worker-guide.md)
 
 ## 5. 앱 매니저를 새로 배포하기
 
@@ -338,7 +379,7 @@ sequenceDiagram
     B->>V: /auth/me 또는 현재 앱의 API 요청
     V->>G: 서버 간 요청에만 X-Gateway-Dev-Session 헤더 추가
     opt 등록된 API 요청
-        G->>A: 사용자 토큰으로 호출 (개발용 주소가 있으면 우선)
+        G->>A: 사용자 위임 또는 관리 ID 토큰으로 호출 (개발용 주소 우선)
         A-->>G: API 응답
     end
     G-->>V: 사용자 정보 또는 API 응답

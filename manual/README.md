@@ -11,6 +11,8 @@ ACA 앱 매니저는 로그인과 API 연결을 맡고, 각 클라이언트 앱�
 | 4. Azure 배포 | [Azure 배포 — 새 앱 배포](app-deployment-guide.md#7-새-앱-배포) | 클라우드 배포가 켜져 있으면 [`gwctl apps deploy`](gateway-management-cli.md#선택-기능-클라우드-배포)를 사용합니다. 직접 배포 환경에서는 운영자가 ACA를 배포하고 연결합니다. [운영 승격](registry-app-api-registration-guide.md#14-개발-앱과-승격)은 별도입니다. |
 | 5. 인증 진단·확장 | [게이트웨이 인증과 API 토큰](gateway-authentication-guide.md) | 로그인·세션·Bearer 토큰 흐름과 오류를 확인하고, 사용자 위임·OBO·app-only를 언제 구분해 쓰는지 알아봅니다. 이 단계는 필요할 때 참고하세요. |
 
+**보안 검토:** [아키텍처 보안 검토](architecture-security-review.md)에서 위험 등급별 개선 우선순위와 운영 확대 전 점검 항목을 확인하세요.
+
 **OpenAI(Responses API) 연결:** 스타터 앱에서 게이트웨이의 `openai` API를 openai SDK로 호출하려면 [스타터 앱에서 OpenAI API 사용하기](openai-api-client-guide.md)의 단계별 절차를 따르세요. AI 코딩 도구도 이 문서를 그대로 사용할 수 있습니다.
 
 **로컬 CLI:** [gwctl로 개발 앱 조회·변경하기](gateway-management-cli.md)는 CLI 설치, 브라우저 로그인, 앱 생성·부분 수정, 커밋 소스 배포와 CLI 코드 검증을 설명합니다.
