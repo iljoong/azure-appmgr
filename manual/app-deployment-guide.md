@@ -2,7 +2,7 @@
 
 게이트웨이(BFF)와 [스타터 기반 정적 앱](../apps/starter-template/README.md)을 Azure Container Apps(ACA)에 배포하고 업데이트·롤백하는 절차입니다. 게이트웨이 운영자는 1~6장을, 기존 게이트웨이에 앱만 추가하는 개발자는 [7장](#7-새-앱-배포)을 따릅니다.
 
-- 인프라 구성과 Bicep 모듈: [인프라 README](../infra/README.md). 실제 리비전·트래픽과 변경 이력은 로컬 `infra/deployments.md`에서만 관리합니다.
+- 인프라 구성과 Bicep 모듈: [인프라 README](../infra/README.md). 실제 리비전·트래픽과 변경 이력은 로컬 [환경별 `deployments.md`](../infra/environments/README.md)에서만 관리합니다.
 - 관련 문서: [매뉴얼 목차](README.md), [레지스트리 API·앱 등록](registry-app-api-registration-guide.md), [클라이언트 앱 개발과 페어링](client-app-development-guide.md)
 
 ## 1. 배포 구성
@@ -33,6 +33,8 @@
 
 ## 2. 사전 준비
 
+신규 환경은 [배포 전 결정표와 권한 기준](../infra/SETUP-GUIDE.md#1-배포-전에-결정할-사항)을 먼저 작성합니다. 기존 환경은 현재 트래픽을 받는 리비전을 기준으로 설정과 선택 기능을 대조합니다.
+
 | 항목 | 내용 |
 |---|---|
 | 도구 | Azure CLI(`az login` 완료, `az extension add --name containerapp`), Node.js 22.18 이상, Git, PowerShell 7(`pwsh`) |
@@ -44,7 +46,7 @@
 
 ## 3. 변수와 도우미 함수
 
-저장소 루트에서 PowerShell을 열고 자리표시자를 실제 값으로 바꿉니다.
+[환경 선택 규칙](../infra/environments/README.md)에 따라 대상 폴더의 `.env`와 이력을 대조합니다. 저장소 루트에서 PowerShell을 열고 아래 자리표시자를 해당 환경 값으로 바꿉니다. 자동 로드되지 않습니다. 기본 구성은 로그인용 Entra 앱과 Azure 구독의 테넌트가 같습니다.
 
 ```powershell
 $rg = '<resource-group>'
@@ -52,11 +54,26 @@ $environment = '<aca-environment>'
 $gatewayApp = '<gateway-container-app>'
 $registry = '<acr-name>'
 $prefix = '<resource-name-prefix>'
-$tenantId = '<entra-tenant-id>'
+$tenantId = '<tenant-id>'
+$subscriptionId = '<subscription-id>'
 $appPullIdentityId = "$prefix-acr-pull-mi" # 앱 배포용 ID 이름 또는 리소스 ID
 $mode = 'rbac'                            # RBAC + ABAC이면 abac
+$managementEnabled = 'true'              # MANAGEMENT_API_ENABLED
+$cliClientId = ''                        # MANAGEMENT_CLI_CLIENT_ID (gwctl 사용 시 필수)
+$deploymentsEnabled = 'true'             # DEPLOYMENTS_ENABLED (기본 신뢰 팀 구성)
+$graphEnabled = 'false'                  # REGISTRY_MEMBER_GRAPH_ENABLED
+$workloadProfile = ''                    # 지정 시 실제 프로필 이름 (예: Consumption)
+$peSubnetId = $null                      # PE를 사용할 때만 4.4에서 설정
+$tableZoneId = $null                     # Table PE를 사용할 때만 4.7에서 설정
 
-az account show --query '{subscription:id,tenant:tenantId}' -o table
+$account = az account show --query '{subscription:id,tenant:tenantId}' -o json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $account.tenant -ne $tenantId -or $account.subscription -ne $subscriptionId) {
+    throw 'Azure tenant or subscription mismatch'
+}
+$groupId = az group show --subscription $subscriptionId -n $rg --query id -o tsv
+if ($LASTEXITCODE -ne 0 -or $groupId -ne "/subscriptions/$subscriptionId/resourceGroups/$rg") {
+    throw 'Resource group lookup failed or target mismatch'
+}
 $aca = az containerapp env show -g $rg -n $environment | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or -not $aca.id) { throw 'ACA environment lookup failed' }
 $acr = az acr show -n $registry | ConvertFrom-Json
@@ -84,7 +101,7 @@ what-if 결과를 읽을 때: Container App 재적용 시 `maxInactiveRevisions`
 
 ### 4.1 Entra 게이트웨이 앱 등록
 
-운영과 로컬에 각각 콜백 URI와 로그아웃 후 돌아올 루트 URI(총 4개)를 등록하고, `Gateway.Admin` 앱 역할을 가진 Web 앱을 만듭니다. 포털에서 역할을 설정하려면 [Entra 앱 등록과 역할](../infra/README.md#entra-앱-등록과-역할)을 참고하세요.
+운영 콜백 URI와 로그아웃 후 돌아올 루트 URI를 등록합니다. 아래 신규 생성 예시는 로컬 개발도 포함합니다. 운영 전용이면 `localhost:8080` URI 두 개를 제외하세요. **재사용 시** `$entraClientId`를 `ENTRA_CLIENT_ID` 값으로 설정하고 신규 생성 대신 기존 Web 앱의 URI와 `Gateway.Admin` 역할을 확인·병합합니다. [Entra 앱 등록과 역할](../infra/README.md#entra-앱-등록과-역할)을 참고하세요.
 
 1. 앱 등록과 서비스 주체를 만듭니다.
 
@@ -101,7 +118,7 @@ what-if 결과를 읽을 때: Container App 재적용 시 `maxInactiveRevisions`
    $entraSp = az ad sp create --id $entraClientId | ConvertFrom-Json
    ```
 
-   **확인:** `az ad app show --id $entraClientId --query "{redirect:web.redirectUris,roles:appRoles[].value}" -o json`에 네 리디렉션 URI와 `Gateway.Admin`이 있습니다. 루트 주소(`/`)는 로그아웃 후 돌아올 `post_logout_redirect_uri`이며, 등록되어 있지 않으면 Entra가 게이트웨이로 돌려보내지 않고 자체 로그아웃 화면에 머뭅니다. 이미 앱 등록이 있으면 새로 만들지 말고 리디렉션 URI·역할을 **추가**합니다(`--app-roles`는 목록 전체를 교체하므로 기존 역할과 병합).
+   **확인:** `az ad app show --id $entraClientId --query "{redirect:web.redirectUris,roles:appRoles[].value}" -o json`에 운영 URI 2개(로컬 포함 시 4개)와 `Gateway.Admin`이 있습니다. 루트 주소(`/`)는 로그아웃 후 돌아올 `post_logout_redirect_uri`입니다. 기존 앱을 재사용하면 `--app-roles`가 목록 전체를 교체하므로 기존 역할과 병합하고, `$entraSp = az ad sp show --id $entraClientId | ConvertFrom-Json`으로 같은 테넌트의 서비스 주체를 조회합니다. 조회 실패 시 할당을 중단합니다.
 
    **개발자 역할(선택):** 개발자 페이지(`/gw/dev`)를 쓰려면 앱 역할 `Gateway.Developer`(`allowedMemberTypes`는 `["User"]`. 그룹에 할당하는 경우도 이 값으로 허용되며, 그룹 할당은 Entra ID 요금제에 따라 쓸 수 없을 수 있음)를 추가합니다. 위 `appRoles.json`에 같은 형식의 항목(`displayName`·`value` = `Gateway.Developer`, 새 GUID)을 **기존 역할과 병합**해 `az ad app update --id $entraClientId --app-roles '@appRoles.json'`을 실행합니다. 새로 만드는 경우에는 `$role`을 두 항목의 배열로 만듭니다. 할당은 아래 3번과 같은 `appRoleAssignedTo` 호출에서 `Gateway.Developer`의 역할 ID와 사용자·그룹 ID를 씁니다. 역할은 로그인 시 ID 토큰에서 읽으므로 **할당 후 다시 로그인**해야 합니다.
 
@@ -120,11 +137,12 @@ what-if 결과를 읽을 때: Container App 재적용 시 `maxInactiveRevisions`
 
    **확인:** 조직 동의를 부여했다면 `az ad app permission list-grants --id $entraClientId --query "[].scope" -o tsv`에 동의한 scope가 보입니다.
 
-3. 관리자에게 `Gateway.Admin`을 할당합니다.
+3. 운영자가 승인한 사용자에게 `Gateway.Admin`을 할당합니다. 기존 할당이 있으면 중복 생성하지 않습니다.
 
    ```powershell
-   $userId = az ad signed-in-user show --query id -o tsv   # 다른 사용자: az ad user show --id <UPN> --query id -o tsv
+   $userId = az ad user show --id '<승인된 관리자 UPN>' --query id -o tsv
    $roleId = az ad app show --id $entraClientId --query "appRoles[?value=='Gateway.Admin'].id | [0]" -o tsv
+   if (!$userId -or !$roleId -or !$entraSp.id -or $entraSp.appId -ne $entraClientId) { throw 'Check admin, role and enterprise application' }
    @{ principalId = $userId; resourceId = $entraSp.id; appRoleId = $roleId } | ConvertTo-Json -Compress |
      Set-Content -LiteralPath role-assignment.json -Encoding ascii
    az rest --method post --url "https://graph.microsoft.com/v1.0/servicePrincipals/$($entraSp.id)/appRoleAssignedTo" `
@@ -158,6 +176,8 @@ $gatewayPrincipalId = $gwId.gatewayPrincipalId.value
 
 **확인:** 세 값이 비어 있지 않습니다(`<prefix>-gateway-mi`).
 
+Graph 자동 조회를 선택한 경우 이 시점에 `$gatewayPrincipalId`에 [Graph 앱 역할](registry-member-migration.md)을 별도 승인·할당합니다. 앱 이미지 pull용 ID는 위 모듈이 만들지 않습니다. 기존 ID가 없으면 [7장](#7-새-앱-배포)의 `identity.bicep` 절차로 준비하세요.
+
 ### 4.4 공용 네트워크가 차단된 구독: Key Vault private endpoint
 
 Key Vault를 사설 경로로 연결할 때 실행합니다. VNet과 private endpoint 서브넷은 실제 리소스 이름을 사용합니다. Table에만 사설 경로가 필요하면 아래에서 `$vnetId`, `$peSubnetId`까지만 준비하고 Key Vault 배포는 건너뜁니다.
@@ -165,7 +185,8 @@ Key Vault를 사설 경로로 연결할 때 실행합니다. VNet과 private end
 ```powershell
 $vnetName = '<vnet-name>'
 $vnetId = az network vnet show -g $rg -n $vnetName --query id -o tsv
-$peSubnetId = az network vnet subnet show -g $rg --vnet-name $vnetName -n private-endpoints --query id -o tsv
+$peSubnetId = az network vnet subnet show -g $rg --vnet-name $vnetName -n '<PE 서브넷 이름>' --query id -o tsv
+if ($LASTEXITCODE -ne 0 -or !$peSubnetId) { throw 'PE subnet lookup failed' }
 
 # privatelink.vaultcore.azure.net 영역이 없을 때만
 $zone = Invoke-Bicep infra\private-dns-zone.bicep @('zoneName=privatelink.vaultcore.azure.net', "vnetId=$vnetId")
@@ -227,8 +248,8 @@ try {
 
 ```powershell
 $registryArgs = @("prefix=$prefix", "location=$location", "gatewayPrincipalId=$gatewayPrincipalId")
-# 소스 업로드 인프라가 필요한 신규 설치에서만 다음 줄의 주석 해제
-# $registryArgs += 'enableSourceUploads=true'
+# 기본 배포의 Blob·Queue·배포 Table은 다음 deployment.bicep 단계에서 구성합니다.
+# enableSourceUploads는 레거시 운영자 업로드 전용이며 여기서는 사용하지 않습니다.
 # Private endpoint가 필요할 때만 $peSubnetId와 VNet에 연결된 Table DNS 영역의 ID를 준비
 if ($peSubnetId -and $tableZoneId) {
   $registryArgs += @("privateEndpointSubnetId=$peSubnetId", "privateDnsZoneId=$tableZoneId")
@@ -244,16 +265,110 @@ $tableEndpoint = $reg.tableEndpoint.value
 
 소스 업로드 옵션을 사용했다면 `$reg.uploadContainerUrl.value`가 `https://<storage-account>.blob.core.windows.net/upload`인지 확인합니다. 이미 생성된 Storage 계정에 추가하려면 기존 계정 설정을 재적용하지 않는 [소스 업로드 스토리지 절차](../infra/README.md#소스-업로드-스토리지)를 사용하세요.
 
+### 4.7.1 기본 개발 앱 배포 플랫폼
+
+기본 설치에는 **ACA Worker Job, 고정 ACR Task, Storage Queue `deployments`, 비공개 Blob 컨테이너 `upload`, Table `deployments`와 필요한 관리 ID·RBAC**를 포함합니다. 기존 `apps`, `apis` Table과 ACA 환경·ACR은 재사용합니다. GitHub 연결이나 `test-starter` 파일럿 재실행은 필요하지 않습니다. 신뢰 팀의 개발 앱을 같은 구독의 `test-app-rg`에 배포하며 앱별 Azure 권한 격리를 제공하지 않습니다. 이 전제가 맞지 않는 설치만 `$deploymentsEnabled='false'`로 명시하고 이 단계를 건너뜁니다.
+
+1. `infra/build-input/`와 `gateway-worker/`를 **각각 커밋된 트리에서** 빌드합니다. 기존 승인된 digest가 있으면 재빌드 대신 `.env`의 `DEPLOYMENT_HELPER_IMAGE`, `DEPLOYMENT_WORKER_IMAGE`를 사용합니다. 두 값은 태그가 아닌 전체 `@sha256:...` 참조여야 합니다.
+
+   ```powershell
+   $images = @{}
+   $buildTag = "$(git rev-parse --short=12 HEAD)-$(Get-Date -Format yyyyMMddHHmmss)"
+   foreach ($build in @(
+     @{ key='helper'; tree='infra/build-input'; repository='ikgw-build-input' },
+     @{ key='worker'; tree='gateway-worker'; repository="$prefix-deployment-worker" }
+   )) {
+     $ctx = Join-Path ([IO.Path]::GetTempPath()) ("appmgr-build-" + [guid]::NewGuid())
+     try {
+       New-Item -ItemType Directory -Path $ctx | Out-Null
+       git archive --format=tar -o "$ctx.tar" "HEAD:$($build.tree)"
+       if ($LASTEXITCODE -ne 0) { throw 'Platform image archive failed' }
+       tar -xf "$ctx.tar" -C $ctx
+       if ($LASTEXITCODE -ne 0) { throw 'Platform image extraction failed' }
+       $tagged = "$($build.repository):$buildTag"
+       az acr build --subscription $subscriptionId --registry $registry --image $tagged `
+         --file (Join-Path $ctx 'Dockerfile') $ctx
+       if ($LASTEXITCODE -ne 0) { throw 'Platform image build failed' }
+       $digest = az acr repository show --subscription $subscriptionId -n $registry `
+         --image $tagged --query digest -o tsv
+       if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Platform digest lookup failed' }
+       $images[$build.key] = "$($acr.loginServer)/$($build.repository)@$digest"
+     } finally {
+       if (Test-Path -LiteralPath "$ctx.tar") { Remove-Item -LiteralPath "$ctx.tar" }
+       if (Test-Path -LiteralPath $ctx) { Remove-Item -Recurse -LiteralPath $ctx }
+     }
+   }
+   $helperImage = $images.helper
+   $workerImage = $images.worker
+   ```
+
+2. 앱 pull ID를 먼저 준비합니다(없으면 [7장](#7-새-앱-배포)의 `identity.bicep`). 후보 그룹이 없으면 `trusted-app-group.bicep`에 Worker principal ID를 생략해 **구독 배포**로 그룹과 전용 역할을 준비합니다. `what-if` 후 변경을 승인하고 `create`를 실행합니다. 기존 그룹은 위치·태그를 변경하지 않습니다.
+
+   ```powershell
+   az deployment sub what-if --subscription $subscriptionId --location $location `
+     --template-file infra\trusted-app-group.bicep --parameters "location=$location"
+   # 검토·승인 후
+   az deployment sub create --subscription $subscriptionId --location $location `
+     --template-file infra\trusted-app-group.bicep --parameters "location=$location"
+   if ($LASTEXITCODE -ne 0) { throw 'Candidate group preparation failed' }
+   ```
+
+3. 기본 플랫폼을 적용합니다. `DEPLOYMENT_WORKER_JOB_NAME`, `DEPLOYMENT_WORKER_IDENTITY_NAME`, `DEPLOYMENT_TASK_NAME`을 별도 지정했다면 아래 인수에 각각 `jobName`, `workerIdentityName`, `taskName`으로 추가합니다. 생략 시 `<prefix>-deployment-worker`, `<prefix>-worker-mi`, `<prefix>-app-build`입니다. 접두사가 14자 이상이면 Job 이름만 `<앞10자>-worker-<환경·접두사 hash13자>`로 생성해 31자 제한과 이름 충돌을 처리합니다. 명시적 Job 이름도 소문자 영문자로 시작하는 2~31자여야 합니다.
+
+   ```powershell
+   $storageAccountName = ([uri]$tableEndpoint).Host.Split('.')[0]
+   $pull = if ($appPullIdentityId.StartsWith('/subscriptions/')) {
+     az identity show --ids $appPullIdentityId -o json | ConvertFrom-Json
+   } else {
+     az identity show --subscription $subscriptionId -g $rg -n $appPullIdentityId -o json | ConvertFrom-Json
+   }
+   if ($LASTEXITCODE -ne 0 -or !$pull.id) { throw 'App pull identity lookup failed' }
+   $platform = Invoke-Bicep infra\deployment.bicep @(
+     "prefix=$prefix", "location=$location", "environmentName=$environment",
+     "storageAccountName=$storageAccountName", "registryName=$registry",
+     "registryResourceGroup=$($acr.resourceGroup)", "registryPermissionMode=$mode",
+     "gatewayPrincipalId=$gatewayPrincipalId", "pullIdentityId=$($pull.id)",
+     "helperImage=$helperImage", "workerImage=$workerImage")
+   ```
+
+   중첩 What-If가 관리 ID의 principal ID를 해석하지 못해 `Unsupported`를 표시하면 **적용을 중단**합니다. Worker ID와 `deployment-task.bicep`의 Task를 먼저 준비한 뒤 실제 principal ID로 `deployment-acr-access.bicep`, `deployment-pull-access.bicep`, `deployment-platform.bicep`을 개별 미리 보기합니다. 후보 그룹 역할도 남으면 `candidate-writer-assignment.bicep`에 실제 역할 ID·Worker principal ID를 전달해 별도 확인합니다. 확인한 범위만 통합 모듈로 적용합니다.
+
+4. Job의 이미지 digest, `DEPLOYMENT_TRUSTED_APPS=true`, `DEPLOYMENT_BUILD_SUBMITTER=gateway`, 후보 그룹과 큐·Table·Task를 대조합니다. 내부 호환 스위치 `DEPLOYMENT_PILOT_ENABLED=true`는 작업자 실행 조건이며 파일럿으로 앱을 제한한다는 뜻이 아닙니다. Gateway·Worker·Task의 Storage 및 ACR 접근 경로와 RBAC를 확인한 후 다음 단계에서 접수를 엽니다. Table PE는 Blob·Queue에 적용되지 않습니다. 사설 전용 Storage는 Blob·Queue DNS/PE 및 Task 실행 네트워크도 준비해야 합니다.
+
+`$platform.deploymentEndpoints.value`, `$platform.gatewayBuild.value`의 URL·Task ID·ACR 리전과 두 이미지 digest를 환경별 `.env`에 기록합니다. Task의 리전은 ACA 리전이 아니라 실제 ACR 리전입니다. 공유 ACR 모드에서 Worker·앱 pull ID에는 레지스트리 읽기, Task에는 이미지 읽기/쓰기, Gateway에는 지정 Task 제출에 필요한 관리 평면 권한만 부여합니다. 신규 환경의 ABAC 역할도 동적 앱 저장소를 위해 레지스트리 전체 데이터 범위이며 앱별 격리가 아닙니다.
+
 ### 4.8 게이트웨이
 
+아래 코드는 **최초 설치 전용**입니다. 3절의 네 변수에 환경별 선택을 반영합니다. `gwctl`은 [관리 API 권한과 동의](gateway-management-cli.md#운영자-web과-cli의-관리-권한-공유하기), Graph는 [관리 ID 역할 할당](registry-member-migration.md)이 각각 필요합니다. `.env`에만 기록하면 적용되지 않습니다.
+
 ```powershell
-$gwOut = Invoke-Bicep infra\gateway.bicep @(
+if ($managementEnabled -cnotin 'true','false' -or $graphEnabled -cnotin 'true','false') {
+  throw 'Feature flags must be lowercase true or false'
+}
+$gatewayArgs = @(
   "gatewayAppName=$gatewayApp", "environmentName=$environment", "location=$location",
   "registryName=$registry", "registryResourceGroup=$($acr.resourceGroup)", "gatewayIdentityId=$gatewayIdentityId",
   "imageDigest=$gatewayDigest", "publicOrigin=https://$gatewayFqdn", "entraTenantId=$tenantId",
   "entraClientId=$entraClientId", "clientSecretUri=$clientSecretUri",
   "registryTableEndpoint=$tableEndpoint", "gatewayIdentityClientId=$gatewayIdentityClientId",
-  "appPullIdentityId=$appPullIdentityId")
+  "appPullIdentityId=$appPullIdentityId", "managementApiEnabled=$managementEnabled",
+  "registryMemberGraphEnabled=$graphEnabled")
+if ($managementEnabled -ceq 'true') {
+  if (!$cliClientId -or $cliClientId -eq $entraClientId) { throw 'Separate CLI client ID required' }
+  $gatewayArgs += "managementCliClientId=$cliClientId"
+}
+if ($workloadProfile) { $gatewayArgs += "workloadProfileName=$workloadProfile" }
+if ($deploymentsEnabled -ceq 'true') {
+  if (!$platform.deploymentEndpoints.value -or !$platform.gatewayBuild.value) {
+    throw 'Prepare and validate the deployment platform before opening Gateway submissions'
+  }
+  $endpoints = ConvertTo-Json $platform.deploymentEndpoints.value -Compress
+  $build = ConvertTo-Json $platform.gatewayBuild.value -Compress
+  $gatewayArgs += @("deploymentEndpoints=$endpoints", "gatewayBuild=$build", 'trustedAppBuilds=true')
+} elseif ($deploymentsEnabled -cne 'false') {
+  throw 'DEPLOYMENTS_ENABLED must be lowercase true or false'
+}
+$gwOut = Invoke-Bicep infra\gateway.bicep $gatewayArgs
 $gwOut.fqdn.value
 ```
 
@@ -360,7 +475,7 @@ $gwOut.fqdn.value
 
 ## 6. 게이트웨이 업데이트
 
-4.6에서 게이트웨이 이미지를 빌드한 뒤, 5장 2~6단계를 게이트웨이 대상으로 진행합니다. `gateway.bicep`에 4.8의 매개변수와 새 `imageDigest`, 기존 `pinnedTraffic`을 전달합니다.
+소스가 변경된 경우에만 4.6에서 이미지를 빌드합니다. 설정만 바꾸면 운영 이미지 digest를 재사용합니다. 5장 2~6단계를 게이트웨이 대상으로 진행하되, `gateway.bicep`에 4.8의 매개변수와 대상 `imageDigest`, **기존 `pinnedTraffic` 전체**를 함께 전달합니다. 4.8의 최초 설치 명령을 그대로 실행하지 마세요. 기존 `managementApiEnabled`, `managementCliClientId`, `registryMemberGraphEnabled`, `workloadProfileName`과 Worker·디렉터리 등 선택 설정을 누락하면 기본값으로 돌아갈 수 있습니다.
 
 - 세션·MSAL 토큰 캐시·개발 세션은 게이트웨이 프로세스 메모리에만 있어 **트래픽이 새 revision으로 넘어가면 모든 사용자가 다시 로그인하고, 개발자는 다시 페어링**해야 합니다. 사용량이 적은 시간에 진행합니다.
 - 레지스트리 데이터(Table Storage)는 그대로 유지됩니다.
@@ -516,7 +631,7 @@ ACR 실행 ID를 받지 못했어도 빌드가 이미 접수됐을 수 있습니
 
 Gateway 적용에는 `allowApply: true`가 필요합니다. 승인 프롬프트를 위해 표준 오류는 리디렉션하지 마세요. 미리 보기의 ETag와 적용할 앱 버전이 다르면 중단합니다. 출력된 `/app/<앱 ID>/`를 로그인한 브라우저에서 열어 화면과 JS·CSS 요청까지 확인합니다.
 
-실제 배포·연결 및 브라우저 확인 결과는 Git에 포함하지 않는 `infra/deployments.md`에 기록합니다. 검증을 마치면 [Gateway의 검증 앱 등록](registry-app-api-registration-guide.md#9-활성화비활성화삭제와-접근-제어)을 먼저 정리하고, 다른 배포에서 사용하지 않는 검증용 ACA 앱·실행별 이미지·Blob만 정리합니다.
+실제 배포·연결 및 브라우저 확인 결과는 Git에 포함하지 않는 [환경별 `deployments.md`](../infra/environments/README.md)에 기록합니다. 검증을 마치면 [Gateway의 검증 앱 등록](registry-app-api-registration-guide.md#9-활성화비활성화삭제와-접근-제어)을 먼저 정리하고, 다른 배포에서 사용하지 않는 검증용 ACA 앱·실행별 이미지·Blob만 정리합니다.
 
 ### 7.2 개발자 네트워크의 업로드 전용 SAS 검증
 
@@ -549,7 +664,7 @@ Read-Host '일회용 SAS URL' -MaskInput | node infra/scripts/verify-upload-sas.
 
 1. GitHub에 `production` Environment를 만들고 배포 허용 브랜치를 기본 브랜치로 제한합니다. [`infra/github-oidc.bicep`](../infra/github-oidc.bicep)의 `githubSubject`는 [GitHub가 발급하는 `sub` 값](https://docs.github.com/actions/reference/security/oidc#example-subject-claims)과 정확히 일치해야 합니다. 새 저장소의 기본 형식은 `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:production`이며, 기존 저장소는 ID 없는 형식을 사용할 수 있습니다. `gh api repos/<owner>/<repo> --jq '{ownerId: .owner.id, repoId: .id}'`로 ID를 확인하고 `what-if` 후 적용합니다. 게이트웨이의 런타임 관리 ID나 사용자 로그인용 Entra 앱 등록을 재사용하지 않습니다.
 2. 배포 관리 ID에 앱 매니저 리소스의 `Container Apps Contributor`, 대상 ACA 환경과 ACR의 `Reader`, 일반 RBAC 모드 ACR의 `AcrPush`를 각 리소스 범위로 부여합니다. ABAC 모드 ACR이라면 레지스트리 권한 모델에 맞는 이미지 쓰기 권한을 사용합니다. GitHub CLI의 `gh secret set <이름> --env production --repo <owner>/<repo>`로 `AZURE_CLIENT_ID`(배포 관리 ID의 client ID), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `RESOURCE_GROUP_NAME`, `ACA_ENVIRONMENT_NAME`, `GATEWAY_APP_NAME`, `CONTAINER_REGISTRY_NAME`을 등록합니다. Azure 클라이언트 시크릿은 필요하지 않습니다.
-3. `gh workflow run deploy.yml -f deploy=false`로 OIDC 로그인과 대상 읽기 권한을 확인합니다. 운영 전환이 필요할 때만 `gh workflow run deploy.yml -f deploy=true`를 실행하세요. 기존 리비전에 트래픽이 고정되어 있어야 합니다. [`infra/release.mjs`](../infra/release.mjs)는 digest로 새 리비전을 만들어 상태를 확인한 뒤 트래픽을 전환하고, 스모크가 실패하면 이전 트래픽 비율을 복구합니다. 전환 후 로그인과 앱 접근을 브라우저에서 확인하고 로컬 `infra/deployments.md`를 갱신합니다.
+3. `gh workflow run deploy.yml -f deploy=false`로 OIDC 로그인과 대상 읽기 권한을 확인합니다. 운영 전환이 필요할 때만 `gh workflow run deploy.yml -f deploy=true`를 실행하세요. 기존 리비전에 트래픽이 고정되어 있어야 합니다. [`infra/release.mjs`](../infra/release.mjs)는 digest로 새 리비전을 만들어 상태를 확인한 뒤 트래픽을 전환하고, 스모크가 실패하면 이전 트래픽 비율을 복구합니다. 전환 후 로그인과 앱 접근을 브라우저에서 확인하고 로컬 [환경별 `deployments.md`](../infra/environments/README.md)를 갱신합니다.
 
 ## 9. 문제 해결
 

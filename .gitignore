@@ -15,6 +15,9 @@ dist-ssr
 .env.*
 !.env.example
 /infra/deployments.md
+/infra/environments/*
+!/infra/environments/README.md
+!/infra/environments/deployment-template.md
 
 # Editor directories and files
 .vscode/*

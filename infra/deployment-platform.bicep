@@ -1,6 +1,8 @@
 targetScope = 'resourceGroup'
 
 @description('Opt-in resources only. Deploy after publishing the worker and trusted build-input images and reviewing RBAC.')
+@minLength(2)
+@maxLength(31)
 param jobName string
 param environmentName string
 @description('Region of the existing Container Apps environment.')
@@ -15,7 +17,7 @@ param registryLoginServer string
 param taskResourceId string
 @description('Dedicated group for single-app pilots. For migration to trusted test-app-rg, pass the previous group ID to recognize existing slots only.')
 param candidateResourceGroupId string = ''
-@description('Enable the test-starter worker. Assumes no competing writes to candidate apps; does not enforce exclusive access.')
+@description('Enable candidate processing (legacy pilot flag). Trusted mode accepts registered development apps, not only test-starter.')
 param pilotEnabled bool = false
 param gatewaySubmitsBuild bool = false
 param trustedAppBuilds bool = false
@@ -99,10 +101,10 @@ resource inputReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
     principalId: taskPrincipalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: blobReader
-    ...(gatewaySubmitsBuild ? {
-      conditionVersion: '2.0'
-      condition: trustedAppBuilds ? '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'*.tar.gz\'' : '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'test-starter.*.tar.gz\''
-    } : {})
+    conditionVersion: gatewaySubmitsBuild ? '2.0' : null
+    condition: gatewaySubmitsBuild
+      ? (trustedAppBuilds ? '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'*.tar.gz\'' : '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'test-starter.*.tar.gz\'')
+      : null
   }
 }
 
@@ -181,7 +183,7 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             ...(useTrustedGroup && !empty(candidateResourceGroupId) ? [{ name: 'DEPLOYMENT_PREVIOUS_RESOURCE_GROUP_ID', value: candidateResourceGroupId }] : [])
             { name: 'DEPLOYMENT_PILOT_ENABLED', value: pilotEnabled ? 'true' : 'false' }
             ...(gatewaySubmitsBuild ? [{ name: 'DEPLOYMENT_BUILD_SUBMITTER', value: 'gateway' }] : [])
-            { name: 'DEPLOYMENT_TRUSTED_APPS', value: string(trustedAppBuilds) }
+            { name: 'DEPLOYMENT_TRUSTED_APPS', value: trustedAppBuilds ? 'true' : 'false' }
           ]
         }
       ]

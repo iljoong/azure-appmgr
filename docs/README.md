@@ -11,6 +11,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [2026-12-18 · 신규 테넌트 인프라 구축](superpowers/plans/2026-12-18-new-tenant-infra.md) | 수동 구축 절차·기본 개발 앱 배포 통합 구현 | [사전 결정표 및 직접 배포](../infra/SETUP-GUIDE.md), [기본 개발 앱 배포 모듈](../infra/deployment.bicep), [환경별 이력](../infra/environments/README.md), [공통 변경 목록](../infra/CHANGELOG.md). 신뢰 팀용 Worker·Task·Queue·Blob·배포 Table·RBAC를 기본 포함합니다. GitHub 미연동은 유지하며 빈 구독 기반 리소스 생성과 환경 선택 자동화는 후속 작업입니다. |
 | [2026-12-13 · gwctl Gateway 업로드 중계](superpowers/plans/2026-12-13-gwctl-gateway-upload.md) | 구현됨 | 개발 앱 소스를 인증된 Gateway를 통해 업로드할 수 있습니다. |
 | [2026-12-13 · gwctl 개발 앱 클라우드 배포](superpowers/plans/2026-12-13-gwctl-cloud-app-deployment.md) | 신뢰 팀 공유 모드 구현(선택) | Gateway가 고정 ACR Task에 빌드를 제출하고 작업자가 [공용 `test-app-rg`](../infra/README.md#개발-앱-공용-그룹-전환)의 후보를 검증한 뒤 연결합니다. 앱을 보존할 때와 [이전 그룹을 폐기할 때](../infra/README.md#이전-후보-그룹-폐기)의 절차를 구분합니다. 게시는 관리자 승격으로 유지합니다. |
 | [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/plans/2026-12-13-member-directory.md) | 구현됨 | 관리자 디렉터리 탭·영속 저장, 선택적 Graph UPN 조회와 앱 멤버 + 선택·× 삭제 UX. 코드·DOM 검증 완료, Azure 배포와 Graph 역할 부여는 별도입니다. |

@@ -1,6 +1,6 @@
 # gateway-worker 개발·운영 가이드
 
-[`gateway-worker`](../gateway-worker/README.md)는 선택적 개발 앱 클라우드 배포를 처리하는 ACA 이벤트 기반 Job입니다. Storage Queue에서 배포 ID 하나를 읽어 빌드 결과를 확인하고, 내부 후보 앱을 검증한 뒤 Gateway 연결을 갱신합니다. Gateway 본체와 별도 이미지로 배포되며 앱 등록·운영 승격은 하지 않습니다. 앱 개발자는 [gwctl 배포 절차](gateway-management-cli.md#선택-기능-클라우드-배포)를 따르세요.
+[`gateway-worker`](../gateway-worker/README.md)는 기본 개발 앱 배포 인프라에 포함되는 ACA 이벤트 기반 Job입니다. Storage Queue에서 배포 ID 하나를 읽어 빌드 결과를 확인하고, 내부 후보 앱을 검증한 뒤 Gateway 연결을 갱신합니다. Gateway 본체와 별도 이미지로 배포되며 앱 등록·운영 승격은 하지 않습니다. 앱 개발자는 [gwctl 배포 절차](gateway-management-cli.md#선택-기능-클라우드-배포)를 따르세요.
 
 ## 개발: 로컬 검증
 
@@ -18,7 +18,7 @@ docker build --tag appmgr-deployment-worker:local .\gateway-worker
 
 ## 운영: 기능 활성화와 인수 검증
 
-기존 설치에서는 기본 비활성입니다. 최초 검증은 **운영과 분리된 Gateway·Storage·테스트 앱**에서 진행하세요. 시험 큐와 배포 Table만 바꿔도 Worker가 갱신하는 `apps` Table은 격리되지 않습니다. 단일 앱 파일럿은 `test-starter`만 처리하며, 다른 등록 개발 앱을 배포하려면 신뢰 팀 모드를 양쪽에 설정해야 합니다.
+신규 기본 설치는 [`deployment.bicep`](../infra/deployment.bicep)으로 신뢰 팀 모드를 구성합니다. 기존 비활성 설치는 자동으로 켜지지 않습니다. 최초 검증은 **운영과 분리된 Gateway·Storage·테스트 앱**에서 진행하고, 이미 파일럿 검증을 완료한 환경은 파일럿 재실행 없이 신뢰 팀 구성을 적용할 수 있습니다. 시험 큐와 배포 Table만 바꿔도 Worker가 갱신하는 `apps` Table은 격리되지 않습니다. 저수준 단일 앱 파일럿은 `test-starter`만 처리하며, 다른 등록 개발 앱을 배포하려면 신뢰 팀 모드를 양쪽에 설정해야 합니다.
 
 1. **이미지와 고정 Task를 준비합니다.** `gateway-worker/`와 `infra/build-input/`를 별도 컨텍스트로 빌드·게시하고 digest를 기록합니다. [클라우드 배포 플랫폼 구성](../infra/README.md#개발-앱-클라우드-배포-플랫폼선택)에 따라 제품용 ACR Task와 Job을 구성합니다. 수동 검증용 Task를 제품 Task로 쓰지 않습니다.
 2. **권한과 설정을 맞춥니다.** Job의 `workerImage`에는 전체 digest 참조를 넣고, 작업자 관리 ID에는 큐 처리, Table 갱신, ACR 결과 조회·작업자 이미지 pull, 후보 ACA 관리에 필요한 권한만 부여합니다. 신뢰 팀 모드에서는 Gateway가 같은 고정 Task에 빌드를 제출하고, Task의 별도 관리 ID가 Blob을 읽습니다. 후보 앱에는 이미지 pull 전용 ID만 연결합니다. [공용 그룹 설정](../infra/README.md#개발-앱-공용-그룹-전환)의 `test-app-rg`는 앱별 Azure 권한을 격리하지 않습니다.
@@ -43,4 +43,4 @@ docker build --tag appmgr-deployment-worker:local .\gateway-worker
 
 [Gateway 배포 워크플로](../.github/workflows/deploy.yml)는 Worker Job 이미지를 업데이트하지 않습니다. Worker 변경 창에는 새 배포 제출을 중단하고, 대기·실행 중인 배포와 미해결 잠금이 없는지 대조합니다. 현재 Job 이름·관리 ID·이미지 digest·큐와 Table 설정을 기록하고, `what-if`를 검토한 뒤 같은 Job의 `workerImage`를 검증한 digest로 교체합니다. 이전 이미지로 돌아갈 때도 기존 상태와 설정이 호환되는지 확인합니다. **Job 이미지 롤백은 이미 연결된 앱 주소를 되돌리지 않습니다.**
 
-Worker는 이전 ACA를 삭제하지 않습니다. 두 슬롯이 모두 남아 있으면 새 빌드 전에 중단하므로, 인증된 Gateway에서 새 연결을 확인하고 캐시 갱신과 이전 요청 종료를 확인한 뒤에만 비활성 후보를 정리합니다. 실제 ACA가 제거된 것을 확인하고 이전 슬롯만 정확한 ETag로 해제하세요. 그룹을 바꿀 때는 [공용 그룹 전환 및 이전 그룹 폐기](../infra/README.md#개발-앱-공용-그룹-전환)를 따릅니다. 검증한 배포·전환·롤백은 Git에 포함하지 않는 로컬 `infra/deployments.md`에 기록합니다.
+Worker는 이전 ACA를 삭제하지 않습니다. 두 슬롯이 모두 남아 있으면 새 빌드 전에 중단하므로, 인증된 Gateway에서 새 연결을 확인하고 캐시 갱신과 이전 요청 종료를 확인한 뒤에만 비활성 후보를 정리합니다. 실제 ACA가 제거된 것을 확인하고 이전 슬롯만 정확한 ETag로 해제하세요. 그룹을 바꿀 때는 [공용 그룹 전환 및 이전 그룹 폐기](../infra/README.md#개발-앱-공용-그룹-전환)를 따릅니다. 검증한 배포·전환·롤백은 Git에 포함하지 않는 로컬 [환경별 `deployments.md`](../infra/environments/README.md)에 기록합니다.

@@ -50,7 +50,7 @@ jobs:
         run: |
           npm ci
           npm run verify
-      - run: node --test infra/*.test.mjs
+      - run: node --test infra/tests/*.test.mjs
       - name: Verify the trusted cloud build context
         run: python3 -B -m unittest discover -s infra/build-input -p test_prepare.py
       - name: Verify the gateway

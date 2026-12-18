@@ -14,7 +14,7 @@
 | `apps/starter-openai/` | 스타터 기반 샘플. `openai` SDK로 게이트웨이 경유 Azure OpenAI Responses API를 스트리밍 호출하는 챗봇입니다. [README](apps/starter-openai/README.md) |
 | `gateway/` | ACA 앱 매니저의 BFF/Gateway 서버. 앱 레지스트리와 관리 화면, Entra 로그인·세션, 앱 및 API 프록시를 담당합니다. [README](gateway/README.md) |
 | `gateway-cli/` | 개발 앱 조회·생성·부분 수정, 설정 다운로드를 위한 로컬 [gwctl 사용법](manual/gateway-management-cli.md) |
-| [`infra/`](infra/README.md) | 앱 매니저·레지스트리·정적 앱의 Bicep와 배포 참고 사항. 배포 현황은 로컬 `infra/deployments.md`에서만 관리합니다. |
+| [`infra/`](infra/README.md) | 앱 매니저·레지스트리·정적 앱의 Bicep와 배포 참고 사항. 배포 현황은 로컬 [환경별 `deployments.md`](infra/environments/README.md)에서만 관리합니다. |
 | [`manual/`](manual/README.md) | 앱 준비부터 등록·로컬 개발·배포까지 읽는 순서와 문서별 요약 |
 | [`docs/`](docs/README.md) | 구현 계획·설계 명세·리서치 목록과 구현 상태 |
 
@@ -35,7 +35,7 @@ npm test --prefix .\apps\starter-template\packages\gateway-dev
 npm ci --prefix .\gateway
 npm test --prefix .\gateway
 npm run lint --prefix .\gateway
-node --test .\infra\release.test.mjs
+node --test .\infra\tests\release.test.mjs
 ```
 
 GitHub Actions는 앱 매니저와 스타터를 검사합니다. 기존 앱 매니저는 [GitHub Actions와 Azure OIDC](manual/app-deployment-guide.md#8-github-actions로-릴리스)로 업데이트할 수 있고, 최초 설치와 클라이언트 앱 배포는 수동 절차를 따릅니다.

@@ -217,7 +217,7 @@ flowchart LR
 
 ### 선택 경로: 개발 앱 클라우드 배포
 
-기본 설치에서는 배포 API가 꺼져 있으며 배포용 Blob·Queue·Table과 Worker Job이 필요하지 않습니다. 아래는 **신뢰 팀 공유 모드**의 흐름입니다. `gwctl`은 공개 Entra CLI 앱으로 로그인하고, 기존 Web 앱을 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 Gateway에 보냅니다. 사용자 토큰은 큐·작업자·빌드에 전달하지 않습니다. 관리자도 배포를 완료하려면 해당 개발 앱의 OID 멤버여야 합니다.
+신규 기본 설치는 `deployment.bicep`으로 배포용 Blob·Queue·Table, 고정 ACR Task와 Worker Job을 준비한 뒤 Gateway 배포 API를 활성화합니다. 아래는 **신뢰 팀 공유 모드**의 흐름입니다. 기존 비활성 설치와 명시적 웹 전용 구성은 유지할 수 있습니다. `gwctl`은 공개 Entra CLI 앱으로 로그인하고, 기존 Web 앱을 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 Gateway에 보냅니다. 사용자 토큰은 큐·작업자·빌드에 전달하지 않습니다. 관리자도 배포를 완료하려면 해당 개발 앱의 OID 멤버여야 합니다.
 
 `deployments`라는 이름을 **Queue와 Table이 각각 사용**합니다. Queue는 작업을 알리고 Table은 상태를 보존합니다. [배포 플랫폼 Bicep](../infra/deployment-platform.bicep)의 이벤트 규칙은 30초마다 큐를 확인하며 동시 실행은 최대 1개입니다. Job은 한 번 실행할 때 배포 ID 하나를 읽습니다.
 
@@ -314,7 +314,7 @@ flowchart LR
     Check -->|"아니요"| Rollback
 ```
 
-`pinnedTraffic`을 비우면 준비된 최신 리비전으로 트래픽이 자동 전환됩니다. 이미 리비전을 고정한 앱에는 기존 비율 전체를 전달해야 합니다. 자세한 절차는 [앱 매니저 업데이트](app-deployment-guide.md#6-게이트웨이-업데이트)와 [리비전 고정과 롤백](../infra/README.md#리비전-고정과-롤백)을 참고하세요. 변경 이력은 Git에 포함하지 않는 로컬 `infra/deployments.md`에 기록합니다.
+`pinnedTraffic`을 비우면 준비된 최신 리비전으로 트래픽이 자동 전환됩니다. 이미 리비전을 고정한 앱에는 기존 비율 전체를 전달해야 합니다. 자세한 절차는 [앱 매니저 업데이트](app-deployment-guide.md#6-게이트웨이-업데이트)와 [리비전 고정과 롤백](../infra/README.md#리비전-고정과-롤백)을 참고하세요. 변경 이력은 Git에 포함하지 않는 로컬 [환경별 `deployments.md`](../infra/environments/README.md)에 기록합니다.
 
 ## 6. 클라이언트 앱을 개발하고 배포하기
 

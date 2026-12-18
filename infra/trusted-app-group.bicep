@@ -1,7 +1,8 @@
 targetScope = 'subscription'
 
 param location string
-param workerPrincipalId string
+@description('Leave empty when preparing the shared group before the platform What-If.')
+param workerPrincipalId string = ''
 
 @onlyIfNotExists()
 resource group 'Microsoft.Resources/resourceGroups@2024-03-01' = {
@@ -27,7 +28,7 @@ resource writer 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
   }
 }
 
-module assignment 'candidate-writer-assignment.bicep' = {
+module assignment 'candidate-writer-assignment.bicep' = if (!empty(workerPrincipalId)) {
   scope: group
   name: 'appmgr-candidate-${uniqueString(workerPrincipalId)}'
   params: {

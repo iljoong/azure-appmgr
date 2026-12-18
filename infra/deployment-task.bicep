@@ -23,6 +23,14 @@ resource task 'Microsoft.ContainerRegistry/registries/tasks@2025-03-01-preview' 
     status: 'Enabled'
     platform: { os: 'Linux', architecture: 'amd64' }
     timeout: 1800
+    credentials: {
+      customRegistries: {
+        '${registry.properties.loginServer}': {
+          // Avoid bracket-literal rewriting inside ARM's shallowMerge expression.
+          identity: uriComponentToString('%5Bsystem%5D')
+        }
+      }
+    }
     ...(empty(agentPoolName) ? {} : { agentPoolName: agentPoolName })
     trigger: {
       baseImageTrigger: { name: 'no-automatic-builds', status: 'Disabled', baseImageTriggerType: 'Runtime' }

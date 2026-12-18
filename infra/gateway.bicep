@@ -18,7 +18,7 @@ param entraClientId string
 @description('Enable delegated Bearer auth using the existing Entra Web app audience.')
 param managementApiEnabled bool = false
 param managementCliClientId string = ''
-@description('Leave null until the developer-network, isolated build and recovery acceptance checks pass.')
+@description('Default installs pass deployment.bicep outputs after platform validation. Null preserves explicitly disabled or legacy installs.')
 param deploymentEndpoints { queueUrl: string, uploadContainerUrl: string }?
 @description('Fixed build Task for Gateway-submitted pilot builds; use with the matching worker submission mode.')
 param gatewayBuild { taskId: string, location: string }?
@@ -115,11 +115,11 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
               ...(gatewayBuild != null ? [
                 { name: 'DEPLOYMENT_ACR_TASK_ID', value: gatewayBuild!.taskId }
                 { name: 'DEPLOYMENT_ACR_LOCATION', value: gatewayBuild!.location }
-                { name: 'DEPLOYMENT_TRUSTED_APPS', value: string(trustedAppBuilds) }
+                { name: 'DEPLOYMENT_TRUSTED_APPS', value: trustedAppBuilds ? 'true' : 'false' }
               ] : [])
             ] : [])
             { name: 'REGISTRY_STORE', value: 'table' }
-            { name: 'REGISTRY_MEMBER_GRAPH_ENABLED', value: string(registryMemberGraphEnabled) }
+            { name: 'REGISTRY_MEMBER_GRAPH_ENABLED', value: registryMemberGraphEnabled ? 'true' : 'false' }
             ...(!empty(registryMemberDirectory) ? [
               { name: 'REGISTRY_MEMBER_DIRECTORY', value: string(registryMemberDirectory) }
             ] : [])

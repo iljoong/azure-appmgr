@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { checkStarterPackage } from './starter-package.mjs'
+import { checkStarterPackage } from '../starter-package.mjs'
 
 async function archivedTemplate(t) {
   const root = await mkdtemp(join(tmpdir(), 'starter-package-'))

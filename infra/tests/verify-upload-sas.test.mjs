@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { verifyUploadSas } from './scripts/verify-upload-sas.mjs'
+import { verifyUploadSas } from '../scripts/verify-upload-sas.mjs'
 
 const endpoint = 'https://teststore.blob.core.windows.net/upload/probe-12345678'
 const query = 'sp=c&spr=https&sr=b&skoid=test&sig=private-test-value&se=' +

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-const releaseFile = new URL('./release.mjs', import.meta.url)
+const releaseFile = new URL('../release.mjs', import.meta.url)
 
 const config = {
   group: 'app-rg', environment: 'existing-env', app: 'dashboard',
