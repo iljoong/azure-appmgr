@@ -3,7 +3,11 @@ export const usage = `gwctl — Gateway 개발 앱 관리 CLI
 사용법: gwctl <그룹> <명령> [인수 및 옵션]
 
 명령:
+  gwctl profile list                       등록된 환경과 기본 프로필(*) 확인
+  gwctl profile show [이름]                 기본 또는 지정 프로필의 설정 조회
+  gwctl profile set <이름>                  기본 프로필 변경 및 저장
   gwctl auth login                         브라우저에서 Entra 계정 선택
+  gwctl auth status [--all]                현재 또는 모든 프로필의 인증 상태 확인
   gwctl auth logout                        현재 프로필의 로컬 인증 정보 삭제
   gwctl apps list                          접근 가능한 개발 앱 조회
   gwctl apps show <앱 ID>                   개발 앱 등록 정보 조회
@@ -17,14 +21,51 @@ export const usage = `gwctl — Gateway 개발 앱 관리 CLI
   -h, --help  전체, 그룹 또는 개별 명령의 도움말을 출력합니다.
 
 설정: ~/.gwctl/config.json에 Gateway HTTPS 주소와 Entra 앱 정보를 지정합니다.
+auth, apps, deployments 명령 끝에 --profile <이름>을 붙이면 기본값 대신 이번 명령에만 사용합니다.
 Gateway의 위임 관리 API가 활성화되어 있어야 하며, 앱 명령 전에는 로그인하세요.
 
 예제:
+  gwctl profile --help
+  gwctl profile set demo
+  gwctl auth login
+  gwctl apps list --profile test
   gwctl auth --help
   gwctl apps --help
   gwctl apps set --help`
 
 const groupUsage = {
+  profile: `~/.gwctl/config.json 하나에서 여러 Gateway 환경을 관리합니다.
+
+사용법: gwctl profile <list|show|set> [이름]
+  gwctl profile list         전체 환경과 기본값(*)을 표시합니다.
+  gwctl profile show [이름]   이름을 생략하면 기본 프로필을 표시합니다.
+  gwctl profile set <이름>    기본값을 저장합니다. 로그인이나 로그아웃은 하지 않습니다.
+
+설정 예시(주소와 GUID는 실제 값으로 교체):
+{
+  "defaultProfile": "demo",
+  "profiles": {
+    "demo": {
+      "gatewayOrigin": "https://demo.example.com",
+      "tenantId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "apiClientId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "cliClientId": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+      "allowApply": false
+    }
+  }
+}
+profiles에 환경마다 같은 형식의 항목을 추가합니다. 이름은 대소문자를 구분하며
+영문·숫자로 시작하고 영문·숫자·점·하이픈·밑줄만 허용합니다.
+apiClientId는 Web 앱, cliClientId는 공개 CLI 앱 ID입니다. 토큰과 비밀은 저장하지 마세요.
+기존 단일 설정은 default로 읽습니다. 여러 환경으로 전환하려면 파일을 백업하고
+각 환경의 기존 설정 객체를 profiles 아래에 넣으세요. 별도 환경 파일은 읽지 않습니다.
+
+예제:
+  gwctl profile list
+  gwctl profile set demo
+  gwctl auth login
+  gwctl apps list
+  gwctl apps list --profile test`,
   deployments: `개발 앱 배포의 현재 상태와 이벤트를 조회하거나 완료까지 기다립니다.
 
 사용법: gwctl deployments <status|logs|wait> <배포 ID> [옵션]
@@ -55,14 +96,17 @@ Ctrl+C 또는 로컬 대기 시간 초과는 서버 배포를 취소하지 않�
   gwctl deployments wait <배포 ID>`,
   auth: `Entra 계정과 gwctl의 로컬 인증 캐시를 관리합니다.
 
-사용법: gwctl auth <login|logout> [--help]
+사용법: gwctl auth <login|logout|status> [옵션]
 
 명령:
   gwctl auth login   브라우저에서 로그인하거나 계정을 바꿉니다.
   gwctl auth logout  현재 Gateway 프로필의 로컬 계정과 토큰을 지웁니다.
+  gwctl auth status  브라우저 없이 토큰을 받을 수 있는지 확인합니다. --all은 전체 환경을 확인합니다.
 
 예제:
   gwctl auth login
+  gwctl auth login --profile demo
+  gwctl auth status --all
   gwctl auth logout`,
   apps: `Gateway.Admin은 모든 개발 앱, Gateway.Developer는 자신이 멤버인 개발 앱을 관리합니다.
 운영(live) 앱은 대상이 아닙니다.
@@ -113,6 +157,33 @@ const changeOptions = `인수:
 --no-confirm을 지정하면 확인 없이 조회에 사용한 계정으로 반영합니다.`
 
 const commandUsage = {
+  'profile list': `사용법: gwctl profile list
+설정 파일의 이름, 테넌트 ID, Gateway 주소, 쓰기 허용 여부를 표시합니다.
+*는 기본 프로필이며 로그인 여부와 무관합니다. 인증은 gwctl auth status --all로 확인하세요.
+예제: gwctl profile list`,
+  'profile show': `사용법: gwctl profile show [이름]
+기본 또는 지정한 프로필의 Gateway 주소, 테넌트와 두 앱 ID, allowApply를 JSON으로 출력합니다.
+allowApply를 생략하면 false입니다. 프로필을 변경하거나 로그인하지 않습니다.
+예제:
+  gwctl profile show
+  gwctl profile show demo`,
+  'profile set': `사용법: gwctl profile set <이름>
+등록된 이름을 ~/.gwctl/config.json의 defaultProfile에 저장합니다. 다른 터미널의 다음 명령에도 적용됩니다.
+로그인 상태는 바뀌지 않습니다. 한 번만 다른 환경을 쓰려면 해당 명령 끝에 --profile <이름>을 붙이세요.
+예제:
+  gwctl profile set demo
+  gwctl auth status
+  gwctl apps list --profile test`,
+  'auth status': `사용법: gwctl auth status [--all | --profile <이름>]
+기본 프로필 또는 지정한 환경의 보호된 캐시에서 토큰을 가져오고 필요하면 자동 갱신합니다.
+--all은 모든 프로필을 확인하며 --profile과 함께 사용할 수 없습니다. *는 기본 프로필입니다.
+로그인됨: 토큰을 사용할 수 있습니다. Gateway 접근 권한은 apps list로 별도 확인하세요.
+로그인 필요 / 재로그인 필요: 해당 프로필로 auth login을 실행하세요.
+확인 실패: OS 인증 저장소와 네트워크를 확인하세요. 브라우저를 열거나 토큰을 출력하지 않습니다.
+예제:
+  gwctl auth status
+  gwctl auth status --profile demo
+  gwctl auth status --all`,
   'apps deploy': `현재 앱 폴더의 Git HEAD 커밋을 등록된 Gateway 개발 앱에 배포합니다.
 
 사용법: gwctl apps deploy <앱 ID> [옵션]
@@ -162,19 +233,22 @@ gatewayUrl이 비어 있으면 Gateway에서 앱 설정을 읽어 ID와 주소�
 예제: gwctl deployments wait <배포 ID>`,
   'auth login': `기본 브라우저에서 Entra 계정을 선택하고 Gateway.Management.ReadWrite를 요청합니다.
 
-사용법: gwctl auth login [--help]
+사용법: gwctl auth login [--profile <이름>] [--help]
 
-~/.gwctl/config.json에 지정된 테넌트에 로그인합니다. 성공하면 계정 OID를 출력하고
+선택한 프로필의 테넌트와 앱 ID를 사용합니다. 성공하면 계정 OID를 출력하고
 이후 조회·변경에 쓸 인증 정보를 OS의 보호된 캐시에 저장합니다. 실제 권한은 Gateway 역할이 결정합니다.
 계정을 바꾸거나 다시 인증하려면 이 명령을 다시 실행하세요.
 
 예제:
-  gwctl auth login`,
+  gwctl auth login
+  gwctl auth login --profile test
+  gwctl apps list --profile test`,
   'auth logout': `현재 Gateway 프로필의 계정과 토큰을 로컬 인증 캐시에서 제거합니다.
 
-사용법: gwctl auth logout [--help]
+사용법: gwctl auth logout [--profile <이름>] [--help]
 
-다른 프로필이나 브라우저의 Entra 로그인 세션에는 영향을 주지 않으며 권한 동의도 철회하지 않습니다.
+테넌트·두 앱 ID·Gateway 주소가 모두 같은 프로필은 캐시를 공유합니다.
+다른 환경이나 브라우저의 Entra 로그인 세션에는 영향을 주지 않으며 권한 동의도 철회하지 않습니다.
 이 프로필에서 앱 명령을 다시 사용하려면 gwctl auth login을 실행하세요.
 
 예제:
@@ -266,14 +340,19 @@ ${changeOptions}
 }
 
 const isHelp = arg => arg === '--help' || arg === '-h'
+const profileOption = `
+
+환경 선택: 명령 끝에 --profile <이름>을 한 번만 붙이세요. 생략하면 defaultProfile을 사용합니다.
+일회성 선택은 기본값을 바꾸지 않습니다. 저장하려면 gwctl profile set <이름>을 실행하세요.`
 
 export function getHelp(args) {
   const [group, action, ...rest] = args
   if (!args.length || (args.length === 1 && isHelp(group))) return usage
   if (!Object.hasOwn(groupUsage, group)) return
-  if (args.length === 2 && isHelp(action)) return groupUsage[group]
+  const suffix = group === 'profile' ? '' : profileOption
+  if (args.length === 2 && isHelp(action)) return groupUsage[group] + suffix
   const command = `${group} ${action}`
   if (Object.hasOwn(commandUsage, command) && isHelp(rest.find(arg => arg === '--' || isHelp(arg)))) {
-    return commandUsage[command]
+    return commandUsage[command] + suffix
   }
 }

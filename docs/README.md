@@ -49,7 +49,7 @@
 | [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 구현됨 | 관리 ID 인증 카탈로그 항목(`auth`·`operations`)과 SDK 샘플(`apps/starter-openai`)을 ACA에 배포하고 Azure 환경에서 Responses API·SDK·SSE 호환성 검증을 완료했습니다. |
 | [Gateway 로그인: client secret을 관리 ID 페더레이션으로 대체](research/gateway-managed-identity-federation.md) | 미구현 | 사용자 위임 흐름을 유지하면서 MSAL의 클라이언트 인증만 교체하는 방안입니다. 현재 코드와 배포 템플릿은 secret이 필수입니다. |
 | [로컬 AI 코딩 도구의 Gateway 관리 API·MCP 인증](research/gateway-management-automation-mcp.md) | 부분 구현 | 1단계 로컬 CLI와 Entra 사용자 위임 인증을 구현했습니다. 최초 제안의 별도 관리 API·분리 scope·요청서는 후속 설계로 대체했습니다. stdio·원격 MCP는 제공하지 않습니다. |
-| [gwctl 로그인과 토큰 캐시](research/gwctl-token-cache.md) | 구현됨 | `auth login/logout`, OS 사용자별 보호된 캐시와 프로필별 계정 선택. 조회·변경 모두 단일 `Gateway.Management.ReadWrite` scope를 사용합니다. |
+| [gwctl 로그인과 토큰 캐시](research/gwctl-token-cache.md) | 구현됨 | [단일 설정 파일의 프로필 전환과 인증 상태](../manual/gateway-management-cli.md#프로필-전환과-인증-상태), `auth login/logout/status`, OS 사용자별 보호된 캐시. 조회·변경 모두 단일 `Gateway.Management.ReadWrite` scope를 사용합니다. |
 | [스타터 ZIP 릴리즈 배포와 `gwctl apps create`](research/starter-template-release-distribution.md) | 구현됨 | GitHub Release의 공통 스타터 ZIP, 개발자 페이지 다운로드 링크, 템플릿 다운로드·앱 등록·설정 반영을 한 번에 하는 `apps create`(이미 있는 앱은 중단)의 코드 리뷰·공식 자료 리서치입니다. 공개 배포·단일 stable 릴리즈로 [설계](superpowers/specs/2026-12-12-starter-template-release-distribution-design.md)를 확정해 구현했고 `v0.1.0`을 게시했습니다. |
 | [gwctl 기반 클라우드 앱 빌드·배포](research/gwctl-cloud-app-deployment.md) | 부분 구현 | 2026-12-13 macOS/Bash 운영자 절차로 업로드부터 브라우저 접근까지 확인했습니다. [PowerShell 운영자 절차](../manual/app-deployment-guide.md#71-blob-소스-클라우드-배포-검증)와 후속 제품 구현의 상태는 위 명세·계획을 따릅니다. |
 

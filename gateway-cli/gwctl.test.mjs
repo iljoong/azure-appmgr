@@ -17,12 +17,60 @@ import { REQUIRED_TEMPLATE_FILES } from './extract.mjs'
 import { fallbackConfig } from './project.mjs'
 import { TEMPLATE_ASSET, TEMPLATE_REPOSITORY } from './template.mjs'
 import { makeZip } from './zip-fixture.mjs'
+import * as cli from './cli.mjs'
 
 const tenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const apiClientId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 const cliClientId = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
 const oid = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
 const config = { gatewayOrigin: 'https://gw.example', tenantId, apiClientId, cliClientId }
+test('profiles persist explicit switches but not one-off overrides or invalid selections', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gwctl-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'config.json')
+  const profiles = { test: config, demo: { ...config, gatewayOrigin: 'https://other.example', allowApply: true } }
+  await writeFile(file, JSON.stringify({ defaultProfile: 'test', profiles }))
+  const sessions = []
+  const open = settings => ({
+    login() { sessions.push(settings); return oid },
+    logout() { sessions.push(settings) },
+  })
+  const run = (...args) => cli.main(args, dir, open)
+  await run('auth', 'login', '--profile', 'demo')
+  await run('auth', 'logout')
+  await run('profile', 'set', 'demo')
+  await run('auth', 'login')
+  assert.deepEqual(sessions.map(s => s.gatewayOrigin), ['https://other.example', 'https://gw.example', 'https://other.example'])
+  for (const options of [['--tenant', tenantId], ['--tanant', tenantId], ['--profile'], ['--profile', 'unknown'],
+    ['--profile', 'test', '--profile', 'demo'], ['--all', '--profile', 'test']]) {
+    await assert.rejects(run('auth', 'status', ...options), CliError)
+  }
+  await assert.rejects(run('profile', 'set', 'constructor'), CliError)
+  assert.deepEqual(JSON.parse(await readFile(file)), { defaultProfile: 'demo', profiles })
+  await writeFile(file, JSON.stringify(config))
+  await run('auth', 'login')
+  assert.equal(sessions.at(-1).gatewayOrigin, config.gatewayOrigin)
+  assert.deepEqual(JSON.parse(await readFile(file)), config)
+})
+
+test('status checks all profiles silently even if one cache fails and never prints tokens', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gwctl-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const profiles = { test: config, demo: { ...config, gatewayOrigin: 'https://other.example' } }
+  await writeFile(join(dir, 'config.json'), JSON.stringify({ defaultProfile: 'test', profiles }))
+  const lines = []
+  t.mock.method(console, 'log', line => lines.push(line))
+  await cli.main(['auth', 'status', '--all'], dir, settings => {
+    if (settings.gatewayOrigin === config.gatewayOrigin) throw new Error('private details')
+    return createAuth(settings, {
+      getTokenCache: () => ({ getAllAccounts: async () => [account] }),
+      acquireTokenSilent: async () => ({ account, accessToken: 'cached-secret' }),
+    })
+  })
+  assert.match(lines.join('\n'), /test.*확인 실패/)
+  assert.match(lines.join('\n'), /demo.*developer@example.org.*로그인됨/)
+  assert.doesNotMatch(lines.join('\n'), /cached-secret|private details/)
+})
 test('deployment creation 404 distinguishes feature availability from app lookup', async () => {
   const client = createClient(config, async () => ({ oid, token: 'test-token' }),
     async () => Response.json({ code: 'NOT_FOUND' }, { status: 404 }))
@@ -195,6 +243,11 @@ test('executable shows topic-specific help without a Gateway profile', async t =
   for (const [command, ...details] of [
     ['', /gwctl apps list/, /config\.json/, /gwctl apps set --help/],
     ['auth', /gwctl auth login/, /gwctl auth logout/],
+    ['profile', /defaultProfile/, /profiles/, /gwctl profile set/],
+    ['profile list', /기본/],
+    ['profile show', /allowApply/],
+    ['profile set', /로그인/],
+    ['auth status', /--all/, /--profile/],
     ['apps', /gwctl apps list/, /gwctl apps show/, /gwctl apps config/, /gwctl apps add/, /gwctl apps set/, /gwctl apps create/],
     ['auth login', /브라우저/, /Gateway\.Management\.ReadWrite/],
     ['auth logout', /캐시/, /브라우저/],
@@ -216,6 +269,8 @@ test('executable shows topic-specific help without a Gateway profile', async t =
     assert.equal(result.stderr, '', command)
     assert.match(result.stdout, /사용법:/, command)
     assert.match(result.stdout, /예제:/, command)
+    assert.doesNotMatch(result.stdout, /--tenant|--tanant/)
+    if (!command.startsWith('profile')) assert.match(result.stdout, /--profile/)
     for (const detail of details) assert.match(result.stdout, detail, command)
 
     if (['apps add', 'apps set', 'apps create'].includes(command)) {
@@ -290,6 +345,7 @@ test('executable applies add and set without a TTY using --no-confirm, but prese
     const result = run(action)
     assert.equal(result.status, 0, result.stderr)
     assert.equal(JSON.parse(result.stdout).applied, true)
+    assert.equal(JSON.parse(result.stdout).profile, 'default')
     const requests = JSON.parse(result.stderr)
     assert.deepEqual(requests.map(r => r.method), ['GET', method])
     assert.deepEqual(JSON.parse(requests[1].body), body)
@@ -569,8 +625,10 @@ test('explicit login selects an account, subsequent process reads silently, logo
     },
   }
   const session = () => createAuth(config, pca)
+  assert.equal((await session().status()).state, '로그인 필요')
   await assert.rejects(session().getToken('Read'), /gwctl auth login/)
   assert.equal(await session().login(), oid)
+  assert.deepEqual(await session().status(), { state: '로그인됨', account: account.username })
   assert.deepEqual(await session().getToken('Read'), { oid, token: 'cached-secret' })
   await session().logout()
   await session().logout()

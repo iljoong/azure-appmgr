@@ -66,7 +66,7 @@ export function createClient(settings, login, fetcher = fetch) {
     return { data: await response.json(), etag: response.headers.get('etag') }
   }
   return {
-    get target() { return { gatewayOrigin, tenantId, account } },
+    get target() { return { profile: settings.profile, gatewayOrigin, tenantId, account } },
     read: async (app, configFile = false) => request('GET', app === undefined ? '/apps' : `/apps/${checkApp(app)}${configFile ? '/app.config.json' : ''}`),
     create: body => request('POST', '/apps', body),
     patch: (app, body, etag) => request('PATCH', `/apps/${checkApp(app)}`, body, etag),

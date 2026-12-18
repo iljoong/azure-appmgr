@@ -63,7 +63,7 @@
 | 권한과 기존 앱 보호 | 멤버십 철회·앱 승격·수동 연결 변경 및 이름 충돌 시 실패하며 기존 ACA·다른 앱의 트래픽과 레지스트리가 유지됩니다. B라면 외부 경로의 실제 쓰기 거부와 승인된 긴급 인계를 확인합니다. |
 | 브라우저와 운영 복구 | 내부 ACA의 HTTP 200만으로 성공 처리하지 않습니다. 로그인한 Gateway 주소에서 HTML·정적 자산·딥링크를 확인하고, 전환 경계에서 이전 HTML이 참조하는 자산도 확인합니다. 이전 리비전과 최초 이관 전의 `gwc-…`를 되돌릴 수 있는 동안 유지하고 복구 연습 뒤 정리합니다. |
 
-로컬에서는 [Worker 테스트](../../gateway-worker/test)에서 쓰기 순서·권한·복구를 회귀 검증할 수 있지만, 모의 응답을 ACA 조건부 쓰기나 실제 RBAC의 증거로 인정하지 않습니다. 운영 배포·전환·롤백 기록은 [Worker 운영 가이드](../../manual/gateway-worker-guide.md)에 따라 Git에 포함하지 않는 `infra/deployments.md`에 별도로 남깁니다. 이 문서 작성에서는 Azure 실험이나 배포를 수행하지 않았습니다.
+로컬에서는 [Worker 테스트](../../gateway-worker/test)에서 쓰기 순서·권한·복구를 회귀 검증할 수 있지만, 모의 응답을 ACA 조건부 쓰기나 실제 RBAC의 증거로 인정하지 않습니다. 운영 배포·전환·롤백 기록은 [Worker 운영 가이드](../../manual/gateway-worker-guide.md)에 따라 Git에 포함하지 않는 [환경별 `deployments.md`](../../infra/environments/README.md)에 별도로 남깁니다. 이 문서 작성에서는 Azure 실험이나 배포를 수행하지 않았습니다.
 
 [existing-design]: ../superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md#후보-aca와-gateway-연결-전환
 [aca-revisions]: https://learn.microsoft.com/en-us/azure/container-apps/revisions

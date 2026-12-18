@@ -74,6 +74,18 @@ export function createAuth(config, pca, browser = launchBrowser) {
     async logout() {
       for (const a of await cache.getAllAccounts()) await cache.removeAccount(a)
     },
+    async status() {
+      const accounts = await cache.getAllAccounts()
+      if (accounts.length !== 1 || accounts[0].tenantId?.toLowerCase() !== config.tenantId) return { state: '로그인 필요' }
+      const [account] = accounts
+      try {
+        const verified = checked(await pca.acquireTokenSilent({ account, scopes }), account)
+        return { state: '로그인됨', account: verified.username || verified.localAccountId }
+      } catch (error) {
+        if (error instanceof InteractionRequiredAuthError) return { state: '재로그인 필요' }
+        throw error
+      }
+    },
     async getToken(access) {
       const accounts = await cache.getAllAccounts()
       if (accounts.length !== 1 || accounts[0].tenantId?.toLowerCase() !== config.tenantId) throw new CliError('먼저 gwctl auth login으로 계정을 선택하세요.')

@@ -39,6 +39,8 @@ UPN으로 OID를 계산하는 기능은 없습니다. 자동 조회는 서버가
 
 - **권한 설정:** 운영자가 Gateway 사용자 할당 관리 ID의 서비스 주체에 Microsoft Graph **`User.Read.All` 애플리케이션 역할**을 부여해야 합니다. [공식 관리 ID 앱 역할 할당 절차](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/assign-app-role-managed-identity-powershell)를 따르세요. Gateway Web 앱의 위임 권한에 추가하거나 개발자에게 Graph 권한을 부여하는 방식이 아닙니다. `Gateway.Admin`과 Storage RBAC만으로는 조회할 수 없습니다.
 - **기능 활성화:** Gateway 환경변수 `REGISTRY_MEMBER_GRAPH_ENABLED=true`, 동일 테넌트의 GUID `ENTRA_TENANT_ID`, 관리 ID를 선택하는 `AZURE_CLIENT_ID`를 사용합니다. ACA Bicep에서는 `registryMemberGraphEnabled=true`로 Gateway를 업데이트합니다. 이 저장소는 Graph 역할을 자동 부여하지 않습니다.
+- **재배포:** [환경별 `.env`](../infra/environments/README.md)에 `REGISTRY_MEMBER_GRAPH_ENABLED=true`를 기록합니다. 자동 로드되지 않으므로 [Gateway 배포](app-deployment-guide.md#48-게이트웨이)의 매개변수에 `"registryMemberGraphEnabled=true"`를 명시하세요. 생략하면 기본값 `false`로 돌아갑니다. 기존 `pinnedTraffic`과 다른 선택 기능도 유지합니다.
+- **검증 및 전환:** 새 리비전의 설정과 `/healthz`를 확인하고 [트래픽 전환 절차](../infra/README.md#리비전-고정과-롤백)를 따릅니다. `Gateway.Admin`으로 다시 로그인해 디렉터리에서 확인된 UPN의 조회 결과를 Entra Object ID와 대조합니다. `/healthz`는 Graph 조회 자체를 검증하지 않습니다. 이전 리비전으로 복귀해도 관리 ID의 Graph 권한은 자동 회수되지 않습니다.
 - **사용:** 멤버 추가에서 UPN만 입력하고 Object ID를 비워 저장합니다. 게스트는 리소스 테넌트의 `#EXT#` UPN을 사용합니다. 사용자가 없거나 권한·네트워크·테넌트 검증이 실패하면 저장하지 않고 이유를 표시합니다. 확인한 OID를 직접 입력하는 수동 등록은 계속 가능합니다.
 
 Graph 역할 변경은 관리 ID 토큰 캐시 때문에 반영이 지연될 수 있습니다. 권한을 과도하게 넓히지 말고 역할·대상 관리 ID·테넌트와 전파 시간을 확인하세요. 디렉터리·백업에는 사용자 정보가 있으므로 Git이나 공개 로그에 넣지 마세요. 등록 UPN 목록은 개발자에게 선택용으로 공개되므로 등록 범위를 검토하세요.

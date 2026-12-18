@@ -89,4 +89,4 @@ Foundry의 Azure OpenAI v1 endpoint(`https://caldova-ikaifoundry.services.ai.azu
 
 - 게이트웨이: 검증기·레지스트리 round trip, 작업 허용 목록, 관리 ID 토큰 경로·오류, `api-key` 제거, SSE flush 단위 테스트. `npm test`, `npm run lint`.
 - 앱: 모의 SSE로 delta 누적·완료/미완료·중지·401 이동·오류 문구. `npm run verify`.
-- 실제 Azure: 게이트웨이 재배포 → `openai` 등록 → 로컬 페어링·ACA 양쪽 챗봇 스트리밍, 허용 외 경로 403 확인. 기록은 로컬 `infra/deployments.md`.
+- 실제 Azure: 게이트웨이 재배포 → `openai` 등록 → 로컬 페어링·ACA 양쪽 챗봇 스트리밍, 허용 외 경로 403 확인. 기록은 로컬 [환경별 `deployments.md`](../../../infra/environments/README.md).

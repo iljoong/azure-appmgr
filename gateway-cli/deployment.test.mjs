@@ -122,6 +122,7 @@ test('starter with an empty gatewayUrl resolves its target from the authorized p
   assert.equal(result.requests[1].auth, 'Bearer test-bearer')
   const preview = JSON.parse(result.stderr.slice(0, result.stderr.indexOf('\n배포 ID:')).trim())
   assert.equal(preview.gatewayOrigin, origin)
+  assert.equal(preview.profile, 'default')
   assert.equal(preview.gatewaySource, 'verifiedProfile')
   assert.equal(preview.account, oid)
   for (const opts of [{ configStatus: 404 }, { remoteConfig: { ...remoteConfig, app: 'other-app' } },

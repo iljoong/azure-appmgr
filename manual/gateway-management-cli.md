@@ -72,11 +72,23 @@ gwctl --help
 
 ```json
 {
-  "gatewayOrigin": "https://gateway.example.com",
-  "tenantId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-  "apiClientId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
-  "cliClientId": "cccccccc-cccc-cccc-cccc-cccccccccccc",
-  "allowApply": false
+  "defaultProfile": "demo",
+  "profiles": {
+    "demo": {
+      "gatewayOrigin": "https://demo.example.com",
+      "tenantId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "apiClientId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "cliClientId": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+      "allowApply": false
+    },
+    "test": {
+      "gatewayOrigin": "https://test.example.com",
+      "tenantId": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+      "apiClientId": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+      "cliClientId": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+      "allowApply": false
+    }
+  }
 }
 ```
 
@@ -93,6 +105,27 @@ gwctl apps set todo-x --json '{"apis":[],"staticUpstream":null}' --dry-run
 gwctl apps set todo-x --json '@changes.json' --dry-run
 gwctl auth logout
 ```
+
+### 프로필 전환과 인증 상태
+
+`gwctl profile set`은 `defaultProfile`을 저장합니다. 다른 터미널에서도 다음 명령부터 적용되며, 로그인이나 로그아웃은 하지 않습니다. 일회성 선택은 `auth`, `apps`, `deployments` 명령 **끝에** `--profile <이름>`을 붙입니다. 배포와 후속 조회에 같은 프로필을 사용하세요.
+
+```powershell
+gwctl profile list                    # *는 기본값
+gwctl profile show test               # 설정만 조회
+gwctl profile set demo
+gwctl profile show                    # 현재 기본값 확인
+gwctl auth login                      # demo 최초 로그인
+gwctl auth login --profile test       # 기본값은 demo 유지
+gwctl auth status --all
+gwctl apps list --profile test
+gwctl apps list                       # demo
+gwctl auth logout --profile test
+```
+
+`auth status`는 브라우저를 열지 않고 현재 환경의 캐시에서 토큰을 얻거나 갱신합니다. `--all`과 `--profile`은 함께 쓸 수 없습니다. 로그인 필요 또는 재로그인 필요라면 해당 프로필로 로그인하고, 확인 실패라면 OS 인증 저장소와 네트워크를 확인하세요. 로그인됨은 Gateway 권한을 보장하지 않습니다. 테넌트·두 앱 ID·Gateway 주소가 모두 같으면 이름이 달라도 로그인과 로그아웃에 같은 캐시를 사용합니다.
+
+**기존 설정 이관:** 단일 설정은 `default` 프로필로 계속 읽습니다. 여러 환경은 기존 파일을 백업한 뒤 각 설정 객체를 위 예시처럼 `profiles` 아래에 넣고 `defaultProfile`을 지정하세요. 테넌트별 파일은 자동으로 읽지 않습니다. 프로필 이름은 대소문자를 구분하며 영문·숫자로 시작하고 영문·숫자·점·하이픈·밑줄만 허용합니다. 실제 변경 전에 미리보기의 `profile`, `tenantId`, `gatewayOrigin`과 환경별 `allowApply`(기본 `false`)를 확인하세요.
 
 `auth login`에서 브라우저로 계정을 선택하고 `Gateway.Management.ReadWrite`를 요청합니다. 이후 조회와 변경 모두 같은 scope와 저장된 계정을 사용합니다. 계정을 바꾸거나 재인증 안내가 나오면 `gwctl auth login`을 다시 실행하세요. `--dry-run`은 변경 요청을 보내지 않지만 로그인한 토큰의 scope는 그대로입니다.
 

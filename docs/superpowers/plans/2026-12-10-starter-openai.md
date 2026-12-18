@@ -119,7 +119,7 @@
 - **V2** 관리 ID 토큰으로 `POST /responses`(JSON·SSE) 성공 확인(scope `https://ai.azure.com/.default`). 401이면 토큰 audience와 역할 할당 범위를 점검.
 - **V3** 403/네트워크 오류 시 역할 할당 범위와 Foundry 네트워크(private endpoint·DNS) 점검.
 - **V4** 로컬 페어링(`npm run dev`)과 ACA 배포 양쪽에서 챗봇 스트리밍·중지 확인. `GET /responses/x` 등 허용 외 경로가 403인지 확인.
-- 배포·전환 기록은 로컬 `infra/deployments.md`에만 남긴다.
+- 배포·전환 기록은 로컬 [환경별 `deployments.md`](../../../infra/environments/README.md)에만 남긴다.
 
 ## 6. 결정 사항(2026-12-10 사용자 확인)
 
