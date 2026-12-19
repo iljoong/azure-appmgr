@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { createClient } from './client.mjs'
 
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url))
 const authUrl = new URL('./auth.mjs', import.meta.url).href
@@ -15,6 +16,19 @@ const profile = {
   gatewayOrigin: origin, allowApply: true, tenantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
   apiClientId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', cliClientId: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
 }
+
+test('deployment admission gives fixed operator guidance without echoing server details', async () => {
+  for (const [status, code, text] of [
+    [503, 'ACA_PRECONDITIONS_UNVERIFIED', /ACA.*검증/],
+    [409, 'APP_NOT_AUTHORIZED', /허용 목록/],
+    [409, 'APP_MIGRATION_REQUIRED', /이관/],
+    [409, 'DEPLOYMENT_ACTIVE', /활성 배포/],
+  ]) {
+    const client = createClient(profile, async () => ({ oid }), async () => Response.json({ code, detail: 'private' }, { status }))
+    await assert.rejects(client.startDeployment(app, undefined, 'gateway'), error =>
+      error.status === status && text.test(error.message) && !error.message.includes('private'))
+  }
+})
 
 async function fixture(t) {
   const home = await mkdtemp(join(fileURLToPath(new URL('.', import.meta.url)), '.deploy-test-'))

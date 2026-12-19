@@ -25,6 +25,27 @@ docker build --tag appmgr-deployment-worker:local .\gateway-worker
 3. **앱별로 명시적으로 이관합니다.** 선택한 그룹에 앱 ID와 같은 이름의 내부 ACA를 준비합니다. 기존 실명 `<app>-stage`와 충돌하거나 소유권이 불명확하면 중단합니다. 기존 `live`는 PROD로, `dev`는 STAGE로 이전 digest와 설정을 검증하고 매핑·접근 권한을 대조한 후 ETag 조건으로 연결합니다. 그룹 변경도 같은 절차를 따릅니다. 허용 목록은 이관 도구가 아닙니다.
 4. 아래 검증을 통과한 앱만 열고, 이전 주소·리소스는 복귀 검증 후 별도 승인으로 정리합니다. 감사 기록과 직접 배포 앱은 유지합니다. 미이관 앱은 허용 목록에서 제외합니다.
 
+## 운영: 최초 고정 ACA 준비
+
+등록된 개발 앱마다 운영자가 한 번 수행합니다. `gwctl apps deploy`는 ACA를 생성하지 않습니다. [환경 선택 규칙](../infra/environments/README.md)에 따라 경로·테넌트·구독·관리 그룹·Gateway와 배포 이력을 대조하고, 앱 ID와 `-stage` 별칭 소유권을 확인합니다. 배포 플랫폼과 앱 그룹이 먼저 필요합니다. 초기 이미지는 해당 ACR에 별도로 준비한 비민감한 8080 포트용 대기 화면입니다. 최초 승인 전에도 ACA 내부 기본 주소는 이 이미지를 제공합니다.
+
+```powershell
+$params = @{
+  EnvFile = 'infra/environments/<tenant-id>/<subscription-id>/<resource-group>/.env'
+  App = 'dev-test'
+  Image = '<acr>.azurecr.io/bootstrap@sha256:<64자리 소문자 hex>'
+}
+./infra/scripts/prepare-managed-app.ps1 @params
+```
+
+PowerShell 7과 Azure CLI가 필요합니다. `.env`의 `DEPLOYMENT_WORKER_JOB_NAME`에 실제 Job 이름을 지정하세요. 명령은 Worker의 대상 그룹·환경·ACR을 대조하고 해당 Job의 pull ID를 사용합니다. 기본은 조회 전용입니다.
+
+- `MISSING`: 생성하지 않았습니다. **동일 API(`2025-01-01`)의 비운영 시험에서 기존 리소스에 대한 `If-None-Match: *` PUT이 412로 거부되고 기존 설정이 보존됨을 확인한 경우에만** `./infra/scripts/prepare-managed-app.ps1 @params -Apply -CreateOnlyVerified`를 실행합니다. 스위치는 운영자의 확인이지 자동 검증이 아닙니다. [기존 실험](../docs/research/aca-fixed-app-name-revision-rollout.md)에서는 조건이 무시된 사례가 있습니다. 미확인·실패 시 중단합니다.
+- `CONFIG_OK`: 초기 이미지·내부 ingress·Multiple·ID·준비된 명시적 리비전 100% 등 초기 구성만 일치합니다. 기존 동명 앱은 수정하지 않으며 자동 인수하지 않습니다. 실제 배포 이후의 리비전 상태를 검사하는 명령이 아닙니다.
+- `UNSAFE_TARGET` 또는 생성 결과 불명: 재시도·삭제하지 말고 실제 대상과 작업 이력을 확인합니다. 생성 후 실패해도 리소스가 남을 수 있습니다.
+
+결과는 환경별 `deployments.md`에 기록합니다. 명령은 RBAC·허용 목록·검증 플래그를 바꾸지 않습니다. 아래 조건부 PATCH·레이블 검증과 [조건부 DELETE 검증](#관리-앱-삭제와-복구)을 별도로 완료한 뒤 활성화합니다.
+
 ## 운영: 기능 활성화와 인수 검증
 
 최초 검증은 **운영과 분리된 Gateway·Storage·테스트 앱**에서 진행합니다. 시험 큐와 배포 Table만 바꿔도 `apps` Table은 격리되지 않습니다. 설치만으로 배포를 허용하지 않습니다.

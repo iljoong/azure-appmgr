@@ -51,6 +51,8 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 ### 선택적 개발 앱 배포 API
 
+`POST /apps/{app}/deployments`는 현재 개발 앱의 OID 멤버에게만 ACA 검증 미완료(`503 ACA_PRECONDITIONS_UNVERIFIED`)와 허용 목록 미등록(`409 APP_NOT_AUTHORIZED`)을 구분합니다. 비멤버·없는 앱·배포 서비스 비활성은 404입니다. [고정 ACA 준비와 검증](../manual/gateway-worker-guide.md#운영-최초-고정-aca-준비)은 운영자가 별도로 수행합니다.
+
 `/gw/dev`에서 관리 앱의 **리비전**을 펼치면 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202)로 갱신하고 `GET /gw/api/dev/apps/{app}/revisions`로 읽습니다. 두 경로는 개발 관리 권한이 있는 Web 세션 전용입니다. Worker가 비활성·실패 항목까지 수집하며, 일부 페이지 실패 시 마지막 완전본과 `stale`을 반환합니다. [관리자 삭제와 복구](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)는 일반 레코드 삭제와 다릅니다.
 
 관리 앱은 앱 ID와 같은 이름의 내부 ACA 하나를 사용합니다. 개발자 페이지의 미리보기는 `/app/<app-id>-stage/`입니다. `gwctl apps deploy`는 STAGE만 갱신하며 첫 승인 전에는 PROD `/app/<app-id>/`가 열리지 않습니다. `Gateway.Admin`만 운영 승인·직전 운영본 롤백을 요청합니다. 승인 뒤에도 개발 목록에서 같은 앱을 재배포할 수 있습니다. 직접 배포 앱은 기존 `/app/<app-id>/`와 등록·승격 절차를 따릅니다.

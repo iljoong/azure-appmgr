@@ -61,7 +61,13 @@ test('deployment endpoints require current dev app access; completing also binds
   }
   const { call, store, logs } = await setup(t, true, undefined, deployments)
   const start = `${apps}/own/deployments`
-  assert.equal((await call(start, 'POST', headers, {})).status, 404)
+  for (const [verified, status, code] of [[false, 503, 'ACA_PRECONDITIONS_UNVERIFIED'], [true, 409, 'APP_NOT_AUTHORIZED']]) {
+    deployments.acaVerified = verified
+    const denied = await call(start, 'POST', headers, {})
+    assert.equal(denied.status, status)
+    assert.deepEqual(await denied.json(), { code })
+    assert.equal((await call(start, 'POST', { authorization: 'Bearer other-admin' }, {})).status, 404)
+  }
   deployments.managedApps.add('own')
   assert.equal((await call(start, 'POST', headers, {})).status, 409)
   row.appEtag = await store.putApp({ ...app, staticUpstream: null })

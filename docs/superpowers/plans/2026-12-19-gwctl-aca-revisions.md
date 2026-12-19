@@ -1,5 +1,11 @@
 # gwctl STAGE/PROD 리비전 교환 Implementation Plan
 
+### 추가 작업: 운영자 준비 및 접수 진단
+
+- [x] `infra/tests`에서 Azure CLI 대역으로 읽기 전용·동명 보호·환경 불일치·생성 조건·트래픽 검사를 먼저 재현한다. `infra/scripts/prepare-managed-app.ps1`에 `-EnvFile -App -Image`와 명시적 적용 및 생성 조건 확인을 구현하고 `node --test infra/tests/*.test.mjs`로 확인한다.
+- [x] `gateway/src/management-api.test.mjs`와 `gateway-cli/deployment.test.mjs`에서 비멤버 404, 개발 멤버 503 `ACA_PRECONDITIONS_UNVERIFIED` 및 409 `APP_NOT_AUTHORIZED`를 구분한다. `config.mjs` → `deployment-azure.mjs` → `deployment-api.mjs`와 CLI `client.mjs`를 연결하고 양쪽 `npm test`로 확인한다.
+- [x] 운영자·CLI 매뉴얼과 인덱스를 맞춘다. Azure 실환경 인수와 활성화는 별도 작업이다.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `gwctl apps deploy`로 STAGE만 갱신하고 관리자 승인·복구 후에도 개발 앱과 ACA 전체 리비전 목록을 유지한다.

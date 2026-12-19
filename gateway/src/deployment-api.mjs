@@ -41,7 +41,8 @@ function publicStatus(row) {
 export async function handleDeployment(req, res, route, { user, registry, deployments }) {
   const { name, id, deploymentId } = route
   if (!deployments || !name || !guid.test(user.oid)) return fail(res, 404, 'NOT_FOUND')
-  if (!deployments.managedApps?.has(name)) return fail(res, 404, 'NOT_FOUND')
+  const allowed = deployments.managedApps?.has(name)
+  if (!allowed && id !== 'start-deployment') return fail(res, 404, 'NOT_FOUND')
   try {
     const current = await registry.authoritative.getApp(name)
     const app = current && projectDevelopment(current)
@@ -50,6 +51,8 @@ export async function handleDeployment(req, res, route, { user, registry, deploy
     const oid = user.oid.toLowerCase()
     const body = async () => req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0 ? readJson(req) : {}
     if (id === 'start-deployment') {
+      if (deployments.acaVerified === false) return fail(res, 503, 'ACA_PRECONDITIONS_UNVERIFIED')
+      if (!allowed) return fail(res, 409, 'APP_NOT_AUTHORIZED')
       if (await deployments.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
       if ((!current.release && current.staticUpstream) || !current.etag || current.etag === '*' ||
           await registry.authoritative.getApp(`${name}-stage`)) return fail(res, 409, 'APP_MIGRATION_REQUIRED')

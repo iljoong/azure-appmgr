@@ -136,9 +136,10 @@ function parseDeployments(env, registry) {
   const names = managed ? managed.split(',').map(name => name.trim()) : []
   if (names.some(name => !/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) ||
     name.endsWith('-stage') || name === 'ikgw-build-input')) fail('Invalid DEPLOYMENT_MANAGED_APPS.')
-  const managedApps = new Set(env.DEPLOYMENT_ACA_CONDITIONS_VERIFIED === 'true' ? names : [])
+  const acaVerified = env.DEPLOYMENT_ACA_CONDITIONS_VERIFIED === 'true'
+  const managedApps = new Set(acaVerified ? names : [])
   if (managedApps.size && !task) fail('Managed deployments require a fixed Gateway build Task.')
-  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps,
+  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps, acaVerified,
     containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
 }
 
