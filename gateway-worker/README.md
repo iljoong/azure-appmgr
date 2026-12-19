@@ -11,6 +11,7 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOGIN_SERVER` | 서버 관리 빌드 Task 전체 ARM ID 및 ACR 로그인 호스트 |
 | `DEPLOYMENT_MANAGED_APPS` | Gateway와 동일한 쉼표 구분 앱 ID 허용 목록. 기본 빈 값은 전부 차단한다. |
 | `DEPLOYMENT_ACA_CONDITIONS_VERIFIED` | 내부 레이블 접근과 쓰기 보호를 실환경에서 확인한 뒤 양쪽에 `true` 필수. 검증을 대신하는 설정이 아니다. |
+| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | 외부 변경 차단을 별도로 확인한 경우에만 활성화·비활성화 POST 허용. 기본 `false`. |
 | `DEPLOYMENT_APPS_RESOURCE_GROUP_ID` | 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`) 전체 ARM ID. 그룹 이름만 넣지 않는다. |
 | `DEPLOYMENT_ACA_ENVIRONMENT_ID`, `DEPLOYMENT_ACA_LOCATION`, `DEPLOYMENT_ACA_DOMAIN` | 고정 ACA가 속한 환경 전체 ARM ID, 지역 및 `defaultDomain`. |
 | `DEPLOYMENT_PULL_IDENTITY_ID` | 정적 ACA의 이미지 pull 전용 ID 전체 ARM ID |
@@ -24,6 +25,8 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 **실환경 제한:** 이름 있는 TaskRun의 `TaskRunRequest`를 PUT할 때 `registries/taskRuns/write`가 있어도 연결된 Task에 `registries/tasks/write`가 없으면 ARM이 `403 LinkedAuthorizationFailed`를 반환한다. 후자는 Task 정의를 바꿀 수 있는 권한이므로 제출자인 Gateway에 지정 Task 범위로만 허용한다. Task의 Blob 읽기 역할은 작업자의 역할과 별개다. 실패한 배포의 TaskRun을 다시 PUT하거나 실행 ID 불일치 검사를 우회하지 않는다.
 
 ## 리비전과 복구
+
+`preflight.mjs`는 폐기용 ACA 전용이며 `operator.mjs`는 별도 관리 ID의 이관·보존 도구다. 일반 Worker Job에서는 호출하지 않는다. [실행 조건 및 복구 절차](../manual/gateway-worker-guide.md#비운영-선행-검증과-초기-이미지)를 참고한다.
 
 대상은 앱 ID와 이름이 같은 **기존 내부 ACA 하나**다. `Multiple`과 특정 리비전 100% 고정이 필요하다. 미존재·`latestRevision` 자동 전환·리소스 ID 불일치는 자동 생성이나 인수로 해결하지 않는다. 전환 전에 [기존 작업 배출과 앱별 이관](../manual/gateway-worker-guide.md#기존-설치-이관)을 완료한다.
 

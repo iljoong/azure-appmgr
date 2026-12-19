@@ -35,6 +35,44 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
       throw e
     }
   }
+  async function enter(app, abort) {
+    const id = `request.${randomUUID()}`
+    const key = { partitionKey: app, rowKey: id }
+    let deadline = now() + 90_000
+    await table.createEntity({ ...key, startedAt: iso(now()), leaseUntil: iso(deadline + 30_000) })
+    let timer, renewing, stopped = false
+    const renew = async () => {
+      const row = await get(app, id)
+      const next = now() + 90_000
+      await table.updateEntity({ ...key, leaseUntil: iso(next + 30_000) }, 'Merge', condition(row))
+      deadline = next
+    }
+    const leave = async () => {
+      stopped = true
+      clearInterval(timer)
+      await renewing
+      const row = await get(app, id)
+      if (row) await table.deleteEntity(app, id, condition(row))
+    }
+    try {
+      if (!await blocked(app) && now() < deadline) {
+        timer = setInterval(() => {
+          if (now() >= deadline) { clearInterval(timer); abort?.(); return }
+          if (!renewing && now() >= deadline - 60_000) {
+            renewing = renew().catch(() => { if (!stopped) abort?.() }).finally(() => { renewing = undefined })
+          }
+        }, 5000)
+        timer.unref()
+        leave.valid = () => now() < deadline
+        return leave
+      }
+    } catch (e) {
+      await leave()
+      throw e
+    }
+    await leave()
+    return null
+  }
   async function blocked(app) {
     const active = await get(app, 'active')
     if (!active) return false
@@ -190,5 +228,5 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
       }
     } finally { scanning = false }
   }
-  return { start, transition, blocked, refresh, revisions, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
+  return { start, transition, enter, blocked, refresh, revisions, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
 }

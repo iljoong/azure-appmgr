@@ -16,6 +16,7 @@ param gatewayAppName string
 param appsResourceGroupName string = ''
 param deploymentManagedApps string = ''
 param deploymentAcaConditionsVerified bool = false
+param deploymentSingleWriterVerified bool = false
 @description('Full resource ID of the dedicated application image-pull identity.')
 param pullIdentityId string
 param workerIdentityName string = '${prefix}-worker-mi'
@@ -124,6 +125,7 @@ module platform 'deployment-platform.bicep' = {
     appsResourceGroupName: appsResourceGroupName
     deploymentManagedApps: deploymentManagedApps
     deploymentAcaConditionsVerified: deploymentAcaConditionsVerified
+    deploymentSingleWriterVerified: deploymentSingleWriterVerified
   }
   dependsOn: [
     environmentAccess

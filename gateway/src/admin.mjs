@@ -38,7 +38,8 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
     if (isManagedApp(app, deployments)) {
       const { prodRevision, stageRevision, previousRevision } = app.release ?? {}
       result.managed = true
-      result.revisions = { prodRevision, stageRevision, previousRevision, allowed: Boolean(deployments?.managedApps?.has(app.app)) }
+      result.revisions = { prodRevision, stageRevision, previousRevision: app.release?.historyId ? previousRevision : null,
+        allowed: Boolean(deployments?.managedApps?.has(app.app)) }
     }
     return result
   } : serializeApi
@@ -80,6 +81,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
         const targetRevision = operation === 'promote' ? release?.stageRevision : release?.previousRevision
         if (!targetRevision || targetRevision === release.prodRevision) return fail(res, 409, 'REVISION_UNAVAILABLE')
         if (body.revision !== targetRevision) return fail(res, 412, 'RECORD_MODIFIED')
+        if (operation === 'rollback' && !release.historyId) return fail(res, 409, 'HISTORY_MISSING')
         let promotionJson
         if (existing.stage === 'dev') {
           if (operation !== 'promote' || !['all', 'members'].includes(body.access)) return fail(res, 400, 'INVALID_APP', { field: 'access' })

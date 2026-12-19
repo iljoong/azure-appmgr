@@ -21,6 +21,7 @@ param gatewayAppName string
 param appsResourceGroupName string = ''
 param deploymentManagedApps string = ''
 param deploymentAcaConditionsVerified bool = false
+param deploymentSingleWriterVerified bool = false
 @description('ACR hosting the worker image, if different from the app build registry.')
 param workerRegistryLoginServer string = registryLoginServer
 @description('Full worker image reference pinned by sha256 digest.')
@@ -187,6 +188,7 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID', value: appsGroup.outputs.groupId }
             { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
             { name: 'DEPLOYMENT_ACA_CONDITIONS_VERIFIED', value: deploymentAcaConditionsVerified ? 'true' : 'false' }
+            { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
           ]
         }
       ]

@@ -130,6 +130,10 @@ test('managed promotion is pinned to the reviewed revision and cannot silently p
     release: { development: { members: [oid] }, prodRevision: 'own--b', previousRevision: 'own--a', stageRevision: 'own--c' } })
   const rollback = '/gw/api/apps/own/rollback'
   assert.equal((await call(rollback, 'POST', auth, { revision: 'own--c' })).status, 412)
+  assert.equal((await call(rollback, 'POST', auth, { revision: 'own--a' })).status, 409)
+  const live = await store.getApp('own')
+  live.release.historyId = `own.${randomUUID()}`
+  auth['if-match'] = await store.putApp(live)
   assert.equal((await call(rollback, 'POST', auth, { revision: 'own--a' })).status, 202)
   assert.equal(commands[1].operation, 'rollback')
   assert.equal(commands[1].targetRevision, 'own--a')

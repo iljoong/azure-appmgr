@@ -65,6 +65,7 @@ $appsResourceGroup = ''                  # APPS_RESOURCE_GROUP
 $appsRg = if ($appsResourceGroup.Trim()) { $appsResourceGroup.Trim() } else { $rg }
 $managedApps = ''                        # DEPLOYMENT_MANAGED_APPS (기본 전부 차단)
 $acaVerified = 'false'                   # DEPLOYMENT_ACA_CONDITIONS_VERIFIED
+$singleWriterVerified = 'false'          # DEPLOYMENT_SINGLE_WRITER_VERIFIED
 $graphEnabled = 'false'                  # REGISTRY_MEMBER_GRAPH_ENABLED
 $workloadProfile = ''                    # 지정 시 실제 프로필 이름 (예: Consumption)
 $peSubnetId = $null                      # PE를 사용할 때만 4.4에서 설정
@@ -336,6 +337,7 @@ $tableEndpoint = $reg.tableEndpoint.value
      "gatewayPrincipalId=$gatewayPrincipalId", "pullIdentityId=$($pull.id)",
      "gatewayAppName=$gatewayApp", "appsResourceGroupName=$appsRg",
      "deploymentManagedApps=$managedApps", "deploymentAcaConditionsVerified=$acaVerified",
+     "deploymentSingleWriterVerified=$singleWriterVerified",
      "helperImage=$helperImage", "workerImage=$workerImage")
    ```
 

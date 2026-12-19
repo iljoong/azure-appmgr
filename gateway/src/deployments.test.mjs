@@ -45,6 +45,17 @@ function fixture(cleanup = false) {
   return { rows, messages, removed, service, properties, tick: ms => { time += ms }, online: () => { available = true } }
 }
 
+test('request registrations span proxy work and reject racing switches without leaking rows', async () => {
+  const { rows, service } = fixture()
+  const finish = await service.enter('demo')
+  assert.equal(rows.size, 1)
+  rows.set('active', { partitionKey: 'demo', deploymentId: 'switch' })
+  assert.equal(await service.enter('demo'), null)
+  assert.equal(rows.size, 2)
+  await finish()
+  assert.equal(rows.size, 1)
+})
+
 test('refresh coalesces and only a complete snapshot from this generation is visible', async () => {
   const { service, rows, messages, online } = fixture()
   online()

@@ -33,7 +33,7 @@ function firstApproval(json) {
   return policy
 }
 
-function publication({ app, displayName = app, description = '', icon = 'auto', iconColor = 'auto', apis = [] }) {
+export function publication({ app, displayName = app, description = '', icon = 'auto', iconColor = 'auto', apis = [] }) {
   return { displayName, description, icon, iconColor, apis: [...apis] }
 }
 
@@ -81,7 +81,7 @@ function planRelease(record, row, aca, revision) {
   return { delta, traffic: trafficFor(base, next.prodRevision, next.stageRevision), base }
 }
 
-export async function runDeployment({ record, save, guard, authorize, commit, cloud, pause = () => sleep(5000), polls = 240 }) {
+export async function runDeployment({ record, save, guard, authorize, commit, cloud, drain, pause = () => sleep(5000), polls = 240 }) {
   if (terminal.has(record.status) || record.status === 'awaitingUpload') return
   const { deploymentId: id, app, operation, status } = record
   const state = structuredClone(record.workerState ?? {})
@@ -113,10 +113,22 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
     if (state.targetId) requireThat(aca.upstream === state.upstream && aca.stageUpstream === state.stageUpstream, 'TARGET_CHANGED')
     return aca
   }
-  const verifyRevision = async (name, digest) => {
+  const verifyRevision = async (name, digest, expectedChange) => {
     const rev = await poll(async () => {
       const value = await cloud.revision(record, name)
-      if (rollback && (!value || value.active === false)) throw fail('REVISION_UNAVAILABLE')
+      if (rollback && !value) throw fail('REVISION_UNAVAILABLE')
+      if (rollback && value.active === false) {
+        requireThat(cloud.activate && !state.switch && !state.pending && value.image === `${cloud.registry}/${app}@${digest}`, 'REVISION_UNAVAILABLE')
+        if (!state.activating) {
+          const before = await current()
+          requireThat(expectedChange && before.ready && before.change === expectedChange && before.etag === state.expectedEtag &&
+            sameTraffic(before.traffic, state.original), 'TARGET_CHANGED')
+          await persist({ activating: name })
+          await permitted()
+          await cloud.activate(record, name, state.expectedEtag)
+        }
+        return null
+      }
       return value?.ready && value
     })
     const prefix = `${cloud.registry}/${app}@`
@@ -206,7 +218,12 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
     const expected = deploy ? state.digest : rollback ? row.release.previousDigest : row.release.stageDigest
     requireThat(validDigest(expected), 'IMAGE_MISMATCH')
     if (!state.switch && !state.pending) await persist({}, { status: 'verifying' })
-    const digest = await verifyRevision(target, expected)
+    const digest = await verifyRevision(target, expected, row.release?.change)
+    if (state.activating && !state.activated && !state.pending && !state.switch) {
+      const observed = await current()
+      requireThat(observed.ready && observed.change === row.release.change && sameTraffic(observed.traffic, state.original), 'TARGET_CHANGED')
+      await persist({ activated: true, expectedEtag: observed.etag })
+    }
     if (!deploy) {
       next.prodDigest = digest
       if (rollback) {
@@ -226,6 +243,7 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
         requireThat(before.ready && before.etag === state.expectedEtag && sameTraffic(before.traffic, state.original), 'TARGET_CHANGED')
         await permitted()
         await persist({}, { status: 'linking' })
+        await drain?.()
       }
       await mutate('switch', () => cloud.traffic(record, traffic, state.expectedEtag, 'switch'), aca => sameTraffic(aca.traffic, traffic))
     }

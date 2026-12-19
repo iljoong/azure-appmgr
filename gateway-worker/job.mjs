@@ -4,6 +4,7 @@ import { TableClient } from '@azure/data-tables'
 import { ManagedIdentityCredential } from '@azure/identity'
 import { QueueClient } from '@azure/storage-queue'
 import { createAzureCloud } from './azure.mjs'
+import { drain, restorePrevious } from './maintenance.mjs'
 import { fail, runDeployment, terminal, validDigest, validId } from './worker.mjs'
 
 const seconds = 120
@@ -227,12 +228,28 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
     }
   }
   try {
-    if (record.operation === 'delete') await deleteManagedApp({ record, apps, deployments, cloud, guard, save })
+    if (record.operation === 'delete') {
+      await drain(deployments, app, guard)
+      await deleteManagedApp({ record, apps, deployments, cloud, guard, save })
+    }
     else if (record.operation === 'refresh') await save({ workerState: {}, status: 'succeeded' })
-    else await run({ record, save, guard, cloud, authorize: r => currentApp(apps, r),
+    else await run({ record, save, guard, cloud, drain: () => drain(deployments, app, guard),
+      authorize: async r => {
+        const current = await currentApp(apps, r)
+        return r.operation === 'rollback' ? restorePrevious(deployments, current) : current
+      },
       commit: async (r, delta) => {
         const { etag, ...current } = await currentApp(apps, r)
         await guard()
+        if (r.operation === 'promote' || r.operation === 'rollback') {
+          const release = delta.release
+          release.historyId = r.deploymentId
+          const { historyId, generation, resourceId, prodRevision, prodDigest, previousRevision, previousDigest, previousSettings } = release
+          await deployments.createEntity({ partitionKey: app, rowKey: `history.${historyId}`,
+            data: JSON.stringify({ historyId, generation, resourceId, prodRevision, prodDigest, previousRevision,
+              previousDigest, previousSettings, operation: r.operation, requesterOid: r.requesterOid, at: new Date().toISOString() }) })
+          await guard()
+        }
         const changed = await apps.updateEntity({ partitionKey: 'v1', rowKey: app, data: JSON.stringify({
           ...current, ...delta, updatedAt: new Date().toISOString(), updatedBy: r.requesterOid,
         }) }, 'Merge', { etag })
@@ -243,7 +260,7 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
   if (terminal.has(row.status)) await ack()
 }
 
-function storageEndpoint(value, service, path) {
+export function storageEndpoint(value, service, path) {
   const url = new URL(value)
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash ||
     !new RegExp(`^[a-z0-9]{3,24}\\.${service}\\.core\\.windows\\.net$`).test(url.hostname) ||

@@ -14,9 +14,9 @@
 
 **Tech Stack:** Node.js ESM, `node:test`, Azure Table/Queue, ACR Task, ACA Multiple, Bicep, 기존 Gateway HTML/JS.
 
-**Spec:** [설계 명세](../specs/2026-12-19-gwctl-aca-revisions-design.md) · 2026-12-19 · 부분 구현, Azure 인수 전
+**Spec:** [설계 명세](../specs/2026-12-19-gwctl-aca-revisions-design.md) · 2026-12-19 · 로컬 구현, Azure 인수 전
 
-**전환 상태:** Worker는 사전 준비된 ACA만 사용한다. 전체 리비전 목록, 표시 정보·API 복구, 관리자 통합 삭제와 신규 요청 차단을 구현했다. 자동 이관, 진행 중 요청 배출, 비활성 리비전 자동 재활성화와 보존 정리는 남아 있다. 아래 체크리스트는 인수 완료 기준이다. 운영 전 [기존 설치 이관](../../../manual/gateway-worker-guide.md#기존-설치-이관)과 1b 검증이 필요하다.
+**전환 상태:** Worker는 사전 준비된 ACA만 사용한다. `infra/bootstrap`, `preflight.mjs`, `operator.mjs`의 이관·정리, 요청 임대 배출, 전환 이력 기반 복구·조건부 재활성화를 로컬 구현했다. 아래 체크리스트는 실제 인수 완료 기준이다. 운영 전 [기존 설치 이관](../../../manual/gateway-worker-guide.md#기존-설치-이관)과 1b 검증이 필요하다.
 
 ## Global Constraints
 

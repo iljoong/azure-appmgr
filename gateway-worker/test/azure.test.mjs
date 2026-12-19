@@ -45,6 +45,13 @@ test('requires an explicit same-subscription group, verified conditions and allo
   assert.equal(cloud.startRun, undefined)
 })
 
+test('revision actions require independent exclusive-writer verification', async () => {
+  const cloud = client(async () => { throw Error('unexpected Azure request') })
+  await assert.rejects(cloud.activate({ ...record, operation: 'rollback', requesterAdmin: true, targetRevision: 'demo--a' },
+    'demo--a', 'e'), /SINGLE_WRITER_REQUIRED/)
+  await assert.rejects(cloud.deactivate(record, 'demo--a', 'e'), /SINGLE_WRITER_REQUIRED/)
+})
+
 test('revision update only patches the template of the verified existing ACA with its ETag', async () => {
   const calls = [], pull = env.DEPLOYMENT_PULL_IDENTITY_ID
   const cloud = client(async (url, init) => {

@@ -25,6 +25,19 @@ docker build --tag appmgr-deployment-worker:local .\gateway-worker
 3. **앱별로 명시적으로 이관합니다.** 선택한 그룹에 앱 ID와 같은 이름의 내부 ACA를 준비합니다. 기존 실명 `<app>-stage`와 충돌하거나 소유권이 불명확하면 중단합니다. 기존 `live`는 PROD로, `dev`는 STAGE로 이전 digest와 설정을 검증하고 매핑·접근 권한을 대조한 후 ETag 조건으로 연결합니다. 그룹 변경도 같은 절차를 따릅니다. 허용 목록은 이관 도구가 아닙니다.
 4. 아래 검증을 통과한 앱만 열고, 이전 주소·리소스는 복귀 검증 후 별도 승인으로 정리합니다. 감사 기록과 직접 배포 앱은 유지합니다. 미이관 앱은 허용 목록에서 제외합니다.
 
+## 비운영 선행 검증과 초기 이미지
+
+[환경 선택](../infra/environments/README.md)과 별도 승인 후 격리된 환경에서만 실행합니다. `infra/bootstrap`은 8080에서 대기 화면·JS와 `/__revision`(ACA의 `CONTAINER_APP_REVISION`)만 제공합니다.
+
+```powershell
+az acr build --subscription $subscriptionId -r $registry -t "bootstrap:$release" infra/bootstrap
+az acr repository show --subscription $subscriptionId -n $registry --image "bootstrap:$release" --query digest -o tsv
+```
+
+1. 폐기 가능한 `probe-<소문자 hex 12자리>` ACA를 별도로 준비합니다. `appmgr-disposable=<앱 이름>` 태그를 설정하고 관리 앱으로 등록하지 않습니다. 내부 HTTPS, 포트 8080, Multiple, 위 digest로 고정한 서로 다른 두 리비전과 명시적인 `prod` 100%, `stage` 0%를 지정합니다. 비밀·영구 데이터·사용자가 없어야 합니다.
+2. Worker 이미지로 같은 내부망의 일회성 Job을 실행합니다. `AZURE_CLIENT_ID`는 시험 ACA에만 권한이 있는 전용 관리 ID입니다. `<id>`는 `/subscriptions/<구독>/resourceGroups/<그룹>/providers/Microsoft.App/containerApps/probe-<hex>` 전체 경로입니다. `node preflight.mjs <id>`로 레이블·기본 주소의 HTTPS, 실제 리비전 응답, HTML·JS, ETag를 확인합니다. `READ_ONLY_OK`는 쓰기 검증이 아닙니다.
+3. **시험 ACA가 변경·삭제될 수 있습니다.** 폐기를 승인한 경우에만 `node preflight.mjs <id> --apply-disposable <id>`로 같은 ID를 두 번 전달합니다. 기존 대상 PUT 거부, 유효한 PATCH로 표식·ETag 변경, 이전 ETag의 PATCH·DELETE 거부(각각 412), 재조회를 순서대로 확인합니다. `CONDITIONS_OK`도 자동 허용하지 않습니다. 실제 역할 교환·복귀, 로그인 경로 및 권한 인수는 별도입니다. 실패·상태 불명 시 재실행하지 말고 ARM에서 대조합니다.
+
 ## 운영: 최초 고정 ACA 준비
 
 등록된 개발 앱마다 운영자가 한 번 수행합니다. `gwctl apps deploy`는 ACA를 생성하지 않습니다. [환경 선택 규칙](../infra/environments/README.md)에 따라 경로·테넌트·구독·관리 그룹·Gateway와 배포 이력을 대조하고, 앱 ID와 `-stage` 별칭 소유권을 확인합니다. 배포 플랫폼과 앱 그룹이 먼저 필요합니다. 초기 이미지는 해당 ACR에 별도로 준비한 비민감한 8080 포트용 대기 화면입니다. 최초 승인 전에도 ACA 내부 기본 주소는 이 이미지를 제공합니다.
@@ -55,9 +68,33 @@ PowerShell 7과 Azure CLI가 필요합니다. `.env`의 `DEPLOYMENT_WORKER_JOB_N
 3. **Job 다음 Gateway 순으로 엽니다.** 두 서비스에 `DEPLOYMENT_MANAGED_APPS`(쉼표로 구분한 앱 ID, 기본 빈 값은 모두 차단)와 `DEPLOYMENT_ACA_CONDITIONS_VERIFIED=true`를 동일하게 설정합니다. [`deployment.bicep`](../infra/deployment.bicep)과 [`gateway.bicep`](../infra/gateway.bicep)의 입력은 `deploymentManagedApps`, `deploymentAcaConditionsVerified`입니다. 큐·Table·Task가 일치하는지 확인하고 Gateway에 `deploymentEndpoints`, `gatewayBuild: { taskId, location }` 및 CLI용 `managementApiEnabled=true`를 설정합니다.
 4. **첫 배포와 재배포를 확인합니다.** 앱 OID 멤버로 `gwctl apps deploy` 후 `/app/<앱 ID>-stage/`의 HTML·자산·API를 확인합니다. 비멤버 관리자도 STAGE를 배포할 수 없어야 합니다. 첫 승인 전 `/app/<앱 ID>/` 차단, 관리자 승인 후 PROD와 개발 목록 유지, 재배포 중 PROD 불변, 관리자 롤백 시 직전 운영본 복원을 대조합니다. 빈 큐의 Job 성공은 인수 검증이 아닙니다.
 
+## 별도 운영자 명령
+
+Worker 이미지의 `/worker`에서 실행합니다. 전용 Job에 Worker와 동일한 대상·허용 목록·검증 설정 및 `REGISTRY_TABLE_ENDPOINT`를 지정하고 **별도** `MAINTENANCE_CLIENT_ID`의 관리 ID를 연결합니다. `apps` 읽기(이관 시 쓰기), `deployments` 읽기·쓰기·삭제, 대상 ACA와 리비전 읽기가 필요합니다. 정리 시 해당 ACA에만 `Microsoft.App/containerApps/revisions/deactivate/action`을, 이미지 정리 시 전용 저장소에만 manifest 조회·삭제를 별도 승인합니다. 범위 제한 불가 시 이미지 삭제를 사용하지 않습니다. 일반 Worker에는 이 권한을 부여하지 않습니다.
+
+기본 조회 전용입니다. 출력의 대상·버전·후보를 검토하고 **같은 명령에 `--apply <출력의 confirm>`**을 붙여야 적용됩니다. 변경된 계획은 다시 검토합니다. 작업 동안 해당 앱에 503이 반환될 수 있습니다.
+
+```text
+node operator.mjs migrate orders --digest sha256:<원본 digest> --developer <개발자 OID>
+node operator.mjs retain orders
+node operator.mjs purge-images orders --exclusive-repository <acr>.azurecr.io/orders
+node operator.mjs unlock orders --stopped maintenance.<UUID>
+```
+
+- `migrate`: 요청·편집을 중지하고 이전 주소의 digest를 직접 확인합니다. 같은 digest의 `<acr>/<app>@sha256:…`가 배포된 고정 ACA를 먼저 준비합니다. 새 세대 표식 `appmgr-change=<앱 ID>.<새 소문자 UUID>/switch`를 대상 소유권 확인 후 부여합니다. live는 `prod` 100% 단독, dev는 명시적 대기 리비전 100%와 `stage` 0%입니다. live 개발자는 `--developer` 반복 지정, dev는 생략 시 기존 OID 멤버 유지입니다. 별칭 충돌·이미지·경로·ETag를 검사하고 이전 앱 행을 `migration.*`에 보존한 후 연결만 변경합니다. 이전 ACA는 삭제하지 않습니다.
+- `retain`: 단독 작성자 확인 후 30일이 지난 활성 리비전 중 PROD·STAGE·직전 PROD·최신·트래픽 지정 대상을 제외하고 비활성화합니다. 보존 한도에 따른 영구 삭제는 ACA 정책입니다. 도중 ETag가 바뀌면 남은 대상은 다시 조회합니다.
+- `purge-images`: **외부 참조와 동시 쓰기가 없는 앱 전용 저장소만** 사용합니다. 30일이 지난 태그 없는 manifest 중 모든 활성·비활성 리비전, 복구 대상, 다중 플랫폼 목록에서 참조하지 않는 digest만 재검사 후 삭제합니다. 불명확한 이미지 참조가 있으면 삭제하지 않습니다. 복원 불가이며 자동 스케줄은 설치하지 않습니다.
+- `unlock`: 프로세스 종료 및 원격 변경 결과를 직접 확인한 경우에만 사용합니다. `active` 행의 `deploymentId`가 정확히 일치하고 시작 후 30분이 지난 운영자 잠금만 ETag 조건으로 해제합니다. 일반 배포·삭제 잠금은 해제하지 않습니다.
+
 ## 관리 앱 삭제와 복구
 
-관리 앱의 **리비전**에서 마지막 관측 시각과 실제 역할·가중치를 확인합니다. `stale`은 이전 완전본, `error`는 완전본 없이 조회 실패, `mismatch`는 실제 트래픽과 등록 상태 불일치입니다. 불일치 시 전환을 중단하고 원인을 확인한 뒤 새로고침합니다. 직전 PROD가 비활성이거나 없으면 롤백은 현재 트래픽을 유지하고 실패합니다. 재활성화는 자동으로 수행하지 않습니다.
+관리 앱의 **리비전**에서 마지막 관측 시각과 실제 역할·가중치를 확인합니다. `stale`은 이전 완전본, `error`는 완전본 없이 조회 실패, `mismatch`는 실제 트래픽과 등록 상태 불일치입니다. 불일치 시 전환을 중단하고 원인을 확인한 뒤 새로고침합니다.
+
+승인·롤백 시 Worker는 `history.<작업 ID>`에 직전 운영 리비전·digest·게시 설정을 새로 기록합니다. `release.historyId`로 연결된 기록만 복구에 사용합니다. 애플리케이션의 추가 전용 기록이지 Storage 관리자에 대한 WORM 보장은 아닙니다. 이력 없는 구버전은 다음 정상 승인 전까지 롤백을 차단합니다.
+
+Portal·CI 등 외부 작성자를 차단한 환경에서만 `deploymentSingleWriterVerified=true`를 설정합니다. 기본은 `false`입니다. 비활성 직전 PROD는 앱별 `activate/action` 권한으로 해당 digest만 재활성화하고 트래픽·건강·응답을 재확인합니다. 대상 누락·검사 실패 시 운영 전환을 중단합니다.
+
+모든 Gateway를 먼저 갱신하고 구버전 요청을 배출한 뒤 Worker를 갱신합니다. 관리 앱 프록시는 `request.*` 행을 요청마다 기록하고 약 30초마다 120초 임대를 갱신합니다. 갱신 실패 시 연결을 닫습니다. Worker는 전환·삭제 전에 약 60초간 기다리며 만료된 행만 ETag 조건으로 회수합니다. 긴 스트림이 남으면 `DRAIN_TIMEOUT`입니다. 강제 잠금 삭제 대신 연결 종료·재전달 상태를 확인합니다.
 
 **삭제는 복구할 수 없습니다.** 비운영 ACA에서 오래된 `If-Match` DELETE가 거부되는지 먼저 검증합니다. Worker의 삭제 역할은 검증된 허용 목록의 각 ACA에만 할당하며 그룹에 부여하지 않습니다. 목록에서 제외한 앱의 기존 할당은 별도로 회수합니다. 새 배포와 업로드를 중지하고 진행 요청·작업을 배출한 뒤 관리자 화면에서 앱 ID와 PROD·STAGE 전체 삭제를 확인합니다.
 

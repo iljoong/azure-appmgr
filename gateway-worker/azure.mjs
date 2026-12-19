@@ -131,6 +131,22 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   }
   return {
     registry, targetId, app: readApp,
+    async activate(r, revision, etag) {
+      check(env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true', 'SINGLE_WRITER_REQUIRED')
+      check(r.operation === 'rollback' && r.requesterAdmin && revision === r.targetRevision &&
+        revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'UNSAFE_TARGET')
+      const current = await readApp(r)
+      check(current?.ready && current.etag === etag, 'TARGET_CHANGED')
+      await arm(`${current.id}/revisions/${revision}/activate`, acaApi, { method: 'POST' })
+    },
+    async deactivate(r, revision, etag) {
+      check(env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true', 'SINGLE_WRITER_REQUIRED')
+      const current = await readApp(r)
+      check(current?.ready && current.etag === etag && revision.startsWith(`${r.app}--`) &&
+        /^[a-z0-9-]+$/.test(revision) && current.revision !== revision &&
+        !current.traffic.some(t => t.revisionName === revision), 'TARGET_CHANGED')
+      await arm(`${current.id}/revisions/${revision}/deactivate`, acaApi, { method: 'POST' })
+    },
     async removeApp(r, etag) {
       await arm(targetId(r.app), acaApi, { method: 'DELETE', headers: conditional(etag) })
     },
@@ -184,7 +200,8 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       const id = `${targetId(r.app)}/revisions/${revision}`, resource = await arm(id, acaApi, { optional: true })
       if (!resource) return null
       const p = resource.properties
-      check(sameId(resource.id, id) && resource.name === revision && p.fqdn === host(revision), 'UNSAFE_TARGET')
+      check(sameId(resource.id, id) && resource.name === revision &&
+        (p.fqdn === host(revision) || (p.active === false && !p.fqdn)), 'UNSAFE_TARGET')
       check(!['Failed', 'ProvisioningFailed'].includes(p.provisioningState) &&
         !['Failed', 'ActivationFailed'].includes(p.runningState), 'REVISION_FAILED')
       return { active: p.active, ready: p.active === true && p.healthState === 'Healthy' && p.provisioningState === 'Provisioned' &&

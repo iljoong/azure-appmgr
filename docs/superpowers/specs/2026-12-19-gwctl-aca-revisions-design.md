@@ -1,6 +1,6 @@
 # gwctl 고정 ACA와 STAGE/PROD 리비전 교환
 
-2026-12-19 · 부분 구현 · 비운영 검증 전 활성화 금지
+2026-12-19 · 로컬 구현 · 비운영 검증 전 활성화 금지
 
 ## 최초 등록과 배포 접수 진단
 
@@ -12,7 +12,7 @@
 
 앱마다 하나의 내부 ACA를 유지하고 재빌드나 Gateway 주소 변경 없이 검증한 버전을 게시·복구한다. 개발자는 승인 후에도 같은 앱에서 다음 버전을 배포하고 현재 ACA에 남은 모든 리비전을 확인한다.
 
-**현재 구현:** [Gateway](../../../gateway/src/deployment-api.mjs)와 [Worker](../../../gateway-worker/worker.mjs)는 명시적으로 허용한 고정 ACA만 관리한다. 전체 리비전 목록, 게시 설정 복구(앱 행의 직전 표시 정보·API), 관리자 통합 삭제를 구현했다. 전환 중 신규 요청은 공유 잠금으로 막지만 이미 진행 중인 요청 배출, 불변 전환 기록 기반 복구, 비활성 대상 자동 재활성화, 자동 이관·보존 정리와 Azure 인수는 후속 범위다.
+**현재 구현:** [Gateway](../../../gateway/src/deployment-api.mjs)와 [Worker](../../../gateway-worker/worker.mjs)는 명시적으로 허용한 고정 ACA만 관리한다. 전체 리비전 목록, 관리자 통합 삭제, 요청 임대 기반 배출과 추가 전용 전환 기록 기반 복구를 구현했다. 앱별 이관·보존은 운영자가 조회한 계획을 명시적으로 적용하며 비활성화·재활성화는 단독 작성자 확인이 필요하다. [비운영 시험 및 Azure 인수](../../../manual/gateway-worker-guide.md#비운영-선행-검증과-초기-이미지)는 별도다.
 
 1. 운영자가 `Multiple` 내부 ACA를 먼저 준비하고 초기 트래픽을 특정 리비전에 고정한다. 양쪽에 `DEPLOYMENT_MANAGED_APPS`(쉼표 구분 앱 ID)와 `DEPLOYMENT_ACA_CONDITIONS_VERIFIED=true`가 필요하다. 기본은 비활성이다. [운영 절차](../../../manual/gateway-worker-guide.md)를 따른다.
 2. `gwctl`은 개발 앱 관리 권한과 개발 멤버 OID가 모두 있어야 한다. Gateway만 고정 Task를 제출한다. 업로드·빌드·Worker 처리 시 앱 행 ETag와 요청자 멤버십을 재확인한다. `live`는 `release.development`를 사용한다.

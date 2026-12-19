@@ -135,6 +135,24 @@ test('rollback depends on the recovery target, not the failing PROD or an unrela
   assert.deepEqual([f.dev.release.prodRevision, f.dev.release.stageRevision], [a, c])
 })
 
+test('rollback wakes only the matching inactive revision before draining and switching', async () => {
+  const f = fixture()
+  await f.execute()
+  await f.execute('promote', { promotionJson: JSON.stringify(policy) })
+  await f.execute()
+  await f.execute('promote')
+  const target = f.dev.release.previousRevision
+  const read = f.cloud.revision
+  let active = false
+  f.cloud.revision = async (r, name) => name === target && !active
+    ? { ...await read(r, name), active: false, ready: false } : read(r, name)
+  f.cloud.activate = async (r, name) => { assert.equal(name, target); active = true; f.calls.push('activate') }
+  f.drain = async () => { f.calls.push('drain') }
+  f.calls.length = 0
+  assert.equal(await f.execute('rollback'), 'succeeded')
+  assert.deepEqual(f.calls.slice(0, 4), ['activate', 'probe', 'drain', 'switch'])
+})
+
 test('unavailable rollback target leaves production serving without an operator hold', async () => {
   const f = fixture()
   await f.execute()

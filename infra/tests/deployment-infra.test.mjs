@@ -62,7 +62,9 @@ test('worker ARM target and ACA role use the same selected resource group', { sk
     'Microsoft.App/containerApps/read', 'Microsoft.App/containerApps/revisions/read', 'Microsoft.App/containerApps/write',
   ])
   const deletion = resource(group.template, r => r.properties?.permissions?.[0].actions.includes('Microsoft.App/containerApps/delete'))
-  assert.deepEqual(deletion.properties.permissions[0].actions, ['Microsoft.App/containerApps/delete'])
+  assert.deepEqual(deletion.properties.permissions[0].actions, [
+    'Microsoft.App/containerApps/delete', 'Microsoft.App/containerApps/revisions/activate/action',
+  ])
   assert.match(JSON.stringify(group.parameters.managedApps), /deploymentAcaConditionsVerified/)
   const assignment = module(group.template, 'appmgr-writer').properties.template
   const scoped = resource(assignment, r => r.type === 'Microsoft.Authorization/roleAssignments' && r.scope)

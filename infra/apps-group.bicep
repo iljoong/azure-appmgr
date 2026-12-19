@@ -46,7 +46,12 @@ resource remover 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
     type: 'CustomRole'
     assignableScopes: [group.id]
     permissions: [
-      { actions: ['Microsoft.App/containerApps/delete'] }
+      {
+        actions: [
+          'Microsoft.App/containerApps/delete'
+          'Microsoft.App/containerApps/revisions/activate/action'
+        ]
+      }
     ]
   }
 }

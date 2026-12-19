@@ -151,9 +151,22 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
       if (!safeMethods.has(req.method) && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
     }
 
+    const forward = async options => {
+      if (!deployments?.enter || !(preview || app.managed || isManagedApp(app, deployments))) return proxyRequest(req, res, options)
+      const leave = await deployments.enter(app.app, () => res.destroy())
+      if (!leave) return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
+      try {
+        const current = await registry.authoritative.getApp(app.app)
+        if (!leave.valid() || !current || !app.etag || current.etag !== app.etag) return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
+        if (!res.destroyed) await proxyRequest(req, res, options)
+      } finally {
+        await leave().catch(() => log('deployment: request drain cleanup failed'))
+      }
+    }
+
     if (match.kind === 'static') {
       if (!app.staticUpstream) return json(res, 503, { code: 'APP_NOT_DEPLOYED' })
-      return proxyRequest(req, res, {
+      return forward({
         target: app.staticUpstream,
         previewApp: preview ? app.app : undefined,
         rest: match.rest,
@@ -193,7 +206,7 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
         return json(res, 502, { code: 'TOKEN_UNAVAILABLE' })
       }
     }
-    return proxyRequest(req, res, {
+    return forward({
       target: who.kind === 'dev' || preview ? api.devUpstream ?? api.upstream : api.upstream,
       rest: match.rest,
       search,
