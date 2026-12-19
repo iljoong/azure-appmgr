@@ -1,6 +1,6 @@
 import { fail, handleError, json, methodNotAllowed, readJson } from './http.mjs'
-import { guid } from './registry/members.mjs'
-import { canManageDevApp, isAdmin } from './registry/registry.mjs'
+import { guid, matchesOid } from './registry/members.mjs'
+import { canManageDevApp, isAdmin, projectDevelopment } from './registry/registry.mjs'
 import { isRegistryName } from './registry/validate.mjs'
 
 const knownStates = new Set(['awaitingUpload', 'expired', 'queued', 'building', 'deploying', 'verifying', 'linking', 'succeeded', 'failed', 'needsOperator'])
@@ -28,7 +28,10 @@ function publicStatus(row) {
   if (!knownStates.has(status)) throw new Error('Invalid stored status')
   const result = { deploymentId, status }
   if (/^sha256:[0-9a-f]{64}$/.test(row.digest)) result.digest = row.digest
-  if (status === 'succeeded') result.appPath = `/app/${row.app}/`
+  if (status === 'succeeded') {
+    result.previewUrl = `/app/${row.app}-stage/`
+    if (row.appPath === `/app/${row.app}/`) result.appPath = row.appPath
+  }
   if (status === 'failed' || status === 'needsOperator') {
     result.error = /^[A-Z][A-Z0-9_]{1,63}$/.test(row.errorCode) ? row.errorCode : (status === 'failed' ? 'DEPLOYMENT_FAILED' : 'OPERATOR_REQUIRED')
   }
@@ -38,15 +41,18 @@ function publicStatus(row) {
 export async function handleDeployment(req, res, route, { user, registry, deployments }) {
   const { name, id, deploymentId } = route
   if (!deployments || !name || !guid.test(user.oid)) return fail(res, 404, 'NOT_FOUND')
-  if (['start-deployment', 'complete-deployment', 'upload-source'].includes(id) &&
-      !deployments.trustedApps && name !== 'test-starter') return fail(res, 404, 'NOT_FOUND')
+  if (!deployments.managedApps?.has(name)) return fail(res, 404, 'NOT_FOUND')
   try {
-    const app = await registry.authoritative.getApp(name)
-    if (!app || !canManageDevApp(app, user, { oidOnly: true })) return fail(res, 404, 'NOT_FOUND')
+    const current = await registry.authoritative.getApp(name)
+    const app = current && projectDevelopment(current)
+    if (!app || !canManageDevApp(app, user, { oidOnly: true }) || !matchesOid(app.members, user.oid)) return fail(res, 404, 'NOT_FOUND')
     if (id === 'method-not-allowed') return methodNotAllowed(res, route.allow)
     const oid = user.oid.toLowerCase()
     const body = async () => req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0 ? readJson(req) : {}
     if (id === 'start-deployment') {
+      if (await deployments.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
+      if ((!current.release && current.staticUpstream) || !current.etag || current.etag === '*' ||
+          await registry.authoritative.getApp(`${name}-stage`)) return fail(res, 409, 'APP_MIGRATION_REQUIRED')
       if (!/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) || name === 'ikgw-build-input')
         return fail(res, 400, 'UNSUPPORTED_APP_NAME')
       const input = await body()
@@ -55,11 +61,12 @@ export async function handleDeployment(req, res, route, { user, registry, deploy
           ('commit' in input && !(typeof input.commit === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(input.commit)))) {
         return fail(res, 400, 'INVALID_DEPLOYMENT')
       }
-      return json(res, 201, await deployments.start(name, oid, isAdmin(user), input.commit, input.uploadMode))
+      return json(res, 201, await deployments.start(name, oid, isAdmin(user), input.commit, input.uploadMode, current.etag))
     }
 
     const row = await deployments.get(name, deploymentId)
-    if (!row || row.app !== name || row.deploymentId !== deploymentId) return fail(res, 404, 'NOT_FOUND')
+    if (!row || row.operation !== 'deploy' || row.app !== name || row.deploymentId !== deploymentId) return fail(res, 404, 'NOT_FOUND')
+    if (['upload-source', 'complete-deployment'].includes(id) && row.appEtag !== current.etag) return fail(res, 412, 'RECORD_MODIFIED')
     if (id === 'upload-source') {
       if (row.requesterOid !== oid) return fail(res, 404, 'NOT_FOUND')
       if (req.headers['content-type'] !== 'application/gzip' || req.headers['content-encoding']) return fail(res, 415, 'INVALID_SOURCE_TYPE')

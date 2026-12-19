@@ -26,7 +26,8 @@ function fixture(cleanup = false) {
     async submitTransaction([lock, update]) {
       const [, entity] = lock
       if (rows.has(entity.rowKey)) throw conflict(409)
-      await this.updateEntity(...update.slice(1))
+      if (update[0] === 'create') await this.createEntity(update[1])
+      else await this.updateEntity(...update.slice(1))
       await this.createEntity(entity)
     },
     listEntities: () => [...rows.values()],
@@ -44,7 +45,57 @@ function fixture(cleanup = false) {
   return { rows, messages, removed, service, properties, tick: ms => { time += ms }, online: () => { available = true } }
 }
 
-test('shared build inputs are removed by exact blob and ETag only after the deployment ends', async () => {
+test('refresh coalesces and only a complete snapshot from this generation is visible', async () => {
+  const { service, rows, messages, online } = fixture()
+  online()
+  const request = { app: 'orders', requesterOid: 'owner', appEtag: '"a"' }
+  await service.refresh(request)
+  await service.refresh(request)
+  assert.equal(messages.length, 1)
+  assert.equal(rows.get(messages[0]).requesterAdmin, false)
+  assert.equal((await service.revisions('orders', 'g')).status, 'refreshing')
+  rows.delete('active')
+  rows.set('revisions', { partitionKey: 'orders', rowKey: 'revisions', generation: 'g', prefix: 'rev.1.', count: 1, observedAt: 'time', status: 'ready' })
+  rows.set('rev.1.0', { partitionKey: 'orders', rowKey: 'rev.1.0', data: '{"name":"orders--a"}' })
+  const snapshot = await service.revisions('orders', 'g')
+  assert.deepEqual(snapshot.items, [{ name: 'orders--a' }])
+  rows.get('revisions').status = 'stale'
+  const afterPageError = await service.revisions('orders', 'g')
+  assert.equal(afterPageError.status, 'stale')
+  assert.deepEqual(afterPageError.items, snapshot.items)
+  assert.deepEqual((await service.revisions('orders', 'other')).items, [])
+})
+
+test('all instances see deletion and the traffic switch window but a build does not close production', async () => {
+  const { service, rows } = fixture()
+  const { deploymentId } = await service.transition({ app: 'orders', operation: 'delete', generation: 'g' })
+  const row = rows.get(deploymentId)
+  assert.equal(row.generation, 'g')
+  assert.equal(await service.blocked('orders'), true)
+  Object.assign(row, { operation: 'deploy', status: 'building' })
+  assert.equal(await service.blocked('orders'), false)
+  row.status = 'needsOperator'
+  row.workerStateJson = '{"submitted":true}'
+  assert.equal(await service.blocked('orders'), false)
+  row.workerStateJson = '{"pending":"switch"}'
+  assert.equal(await service.blocked('orders'), true)
+  row.status = 'linking'
+  assert.equal(await service.blocked('orders'), true)
+})
+
+test('release commands share the app lock with deploys and never create upload tickets', async () => {
+  const { service, rows, messages, online } = fixture()
+  online()
+  const request = { app: 'orders', requesterOid: 'owner', operation: 'rollback', appEtag: '"a"', targetRevision: 'orders--a' }
+  const { deploymentId } = await service.transition(request)
+  assert.deepEqual(messages, [deploymentId])
+  assert.equal(rows.get('active').deploymentId, deploymentId)
+  assert.equal(rows.get(deploymentId).requesterAdmin, true)
+  assert.equal(rows.get(deploymentId).blobName, undefined)
+  await assert.rejects(service.transition(request), { code: 'DEPLOYMENT_ACTIVE' })
+})
+
+test('build inputs are removed by exact blob and ETag only after the deployment ends', async () => {
   const { rows, removed, service, tick } = fixture(true)
   const { deploymentId } = await service.start('orders', 'developer', false)
   await service.complete(await service.get('orders', deploymentId))

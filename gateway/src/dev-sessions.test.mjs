@@ -14,6 +14,15 @@ function setup() {
   return { clock, store, issue }
 }
 
+test('app revocation cancels pending codes and sessions carry the original app generation', () => {
+  const { store, issue } = setup()
+  const code = issue()
+  const { credential } = store.redeem(issue({ generation: 'old' }), verifier)
+  assert.equal(store.get(credential).generation, 'old')
+  store.revokeApp('todos')
+  assert.equal(store.redeem(code, verifier), undefined)
+})
+
 test('code is single use and expires after 60s', () => {
   const { clock, store, issue } = setup()
   const code = issue()

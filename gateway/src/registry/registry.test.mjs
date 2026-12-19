@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { canAccess, canDevelop, canManageDevApp, createRegistry, isAdmin, isDeveloper, isMember } from './registry.mjs'
+import { canAccess, canDevelop, canManageDevApp, createRegistry, isAdmin, isDeveloper, isMember, projectDevelopment } from './registry.mjs'
 import { validateApp } from './validate.mjs'
+
+test('managed live membership is independent from development and session revocation', () => {
+  const dev = { username: 'dev@example.io', roles: ['Gateway.Developer'] }
+  const prod = { username: 'prod@example.io', roles: ['Gateway.Developer'] }
+  const app = { app: 'orders', stage: 'live', access: 'members', enabled: true, members: [prod.username] }
+  assert.equal(projectDevelopment(app), undefined)
+  app.release = { development: { members: [dev.username] } }
+  assert.equal(canDevelop(app, dev), true)
+  assert.equal(canDevelop(app, prod), false)
+  assert.equal(canAccess(app, dev), false)
+  assert.equal(canAccess(app, prod), true)
+})
 
 function fakeStore(apps = [], apis = []) {
   const store = {

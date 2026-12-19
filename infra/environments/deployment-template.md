@@ -22,7 +22,7 @@
 | Web | 신규 또는 재사용 / 운영 URI / 로컬 개발 여부 | 최초 관리자·개발자 할당 여부 / 비밀 만료일·교체 담당 |
 | gwctl | 관리 API 사용 여부 / CLI 등록 | 위임 범위 요청·동의 / 로그인 확인 |
 | Graph | UPN 자동 조회 또는 OID 직접 입력 | 관리 ID의 User.Read.All 승인·할당 / 실제 UPN 확인 |
-| 개발 앱 배포 / GitHub | 기본 신뢰 팀 플랫폼 또는 명시적 비활성 / GitHub는 선택 | 공유 후보 그룹·ACR·Storage·관리 ID·권한·이미지 digest·복구 기준 |
+| 개발 앱 배포 / GitHub | 고정 ACA 플랫폼 또는 명시적 비활성 / GitHub는 선택 | 앱 그룹 ARM ID·허용 앱·조건부 쓰기 검증 근거·기존 매핑·ACR·Storage·관리 ID·권한·이미지 digest·복구 기준 |
 
 ## 마지막으로 검증한 상태
 

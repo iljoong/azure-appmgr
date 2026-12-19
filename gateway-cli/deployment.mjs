@@ -29,6 +29,7 @@ function readStatus(value, id) {
   const result = { deploymentId: id, status }
   if (/^sha256:[a-f0-9]{64}$/.test(digest)) result.digest = digest
   if (appPath === `/app/${id.split('.')[0]}/`) result.appPath = appPath
+  if (status === 'succeeded' && value.previewUrl === `/app/${id.split('.')[0]}-stage/`) result.previewUrl = value.previewUrl
   if (typeof error === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(error)) result.error = error
   return result
 }

@@ -98,6 +98,10 @@ export function adminPage(user) {
     <h2 id="promote-title">앱 등록</h2>
     <p>등록하면 운영 앱으로 전환되어 선택한 사용자가 접근할 수 있습니다.</p>
     <label class="field"><span>볼 수 있는 사용자</span><select name="access" id="promote-access"><option value="all">모든 로그인 사용자</option><option value="members">지정 멤버만</option></select></label>
+    <div id="promote-policy" hidden>
+      <label class="field" id="promote-member-field" hidden><span>운영 멤버 (복수 선택)</span><select id="promote-members" multiple></select></label>
+      <label><input type="checkbox" id="promote-enabled" checked> 운영 앱 활성화</label>
+    </div>
     <p class="notice error" id="promote-error" role="alert" hidden></p>
     <div class="editor-actions"><button class="button" type="button" id="promote-cancel">취소</button><button class="button primary icon-button" type="submit" id="promote-submit" aria-label="등록" title="등록">${icon('promote')}</button></div>
   </form>

@@ -12,7 +12,7 @@
 | 사용자 로그인 | 단일 테넌트 Web 앱, 운영 URI만 등록 | 최초 `Gateway.Admin` 사용자 또는 그룹, 개발자 역할 필요 여부, 비밀 교체 담당자 지정 |
 | `gwctl` | 기본 배포에 관리 API와 공개 CLI 앱 포함 | Web 앱의 위임 범위에 대한 관리자 동의. Worker나 Graph 권한과 무관 |
 | Graph UPN 조회 | 기본 끔. UPN과 Object ID를 함께 입력하면 Graph 불필요 | 자동 조회 시 Gateway 관리 ID에 테넌트 전체 사용자 프로필 읽기 권한을 별도로 승인 |
-| 개발 앱 배포·GitHub | Worker Job·고정 ACR Task·Queue·Blob·배포 Table은 기본 포함. GitHub는 기본 제외 | [신뢰 팀 공유 모드](README.md#개발-앱-클라우드-배포-플랫폼선택)의 `test-app-rg`와 레지스트리 공유 범위를 검토. 신뢰 팀 전제가 맞지 않으면 배포 기능을 명시적으로 비활성화. GitHub Release 없이 시작할 때는 로컬 스타터 사용 |
+| 개발 앱 배포·GitHub | Worker Job·고정 ACR Task·Queue·Blob·배포 Table은 기본 포함. GitHub는 기본 제외 | [그룹 선택·이관](README.md#개발-앱-공용-그룹-전환)과 레지스트리 공유 범위를 검토. `APPS_RESOURCE_GROUP`은 같은 구독의 이름만 입력하며 비우면 `RESOURCE_GROUP` 사용. 공통 그룹에서는 Worker 권한이 Gateway까지 포함됨 |
 
 ### 한 번만 입력할 값과 조회할 값
 
@@ -22,7 +22,7 @@
 | 기반 구성 | `LOCATION`, `ACR_PERMISSION_MODE`, 다른 그룹의 ACR이면 `ACR_RESOURCE_GROUP` | 기존 ACA 리전, ACR 그룹·로그인 서버·권한 모드는 Azure에서 조회. `LegacyRegistryPermissions` → `rbac`, `AbacRepositoryPermissions` → `abac` |
 | 사설 연결 선택 | `VNET_NAME`, `ACA_INFRASTRUCTURE_SUBNET_NAME`, `PRIVATE_ENDPOINT_SUBNET_ID` | PE용 서브넷 이름으로 아래 명령을 실행해 전체 ID 획득. DNS 영역 ID는 생성 결과 또는 기존 영역에서 조회 |
 | 인증 및 기능 | `ENTRA_CLIENT_ID`, `MANAGEMENT_API_ENABLED`, 활성화 시 `MANAGEMENT_CLI_CLIENT_ID`, `REGISTRY_MEMBER_GRAPH_ENABLED` | 관리 ID의 client/principal ID, Vault 비밀 URI, Table URL은 Bicep 출력 사용. 앱 pull ID 기본 이름은 `<prefix>-acr-pull-mi`이며 이름만 지정해도 ID가 생성되는 것은 아님 |
-| 개발 앱 배포 | `DEPLOYMENTS_ENABLED=true`, `DEPLOYMENT_TRUSTED_APPS=true`, 빌드한 `DEPLOYMENT_HELPER_IMAGE`·`DEPLOYMENT_WORKER_IMAGE`의 digest 참조 | Job·Worker ID·Task 이름은 접두사에서 생성. Queue·Blob URL, Task ID·ACR 리전은 `deployment.bicep` 출력. 앱 pull ID는 전체 ARM ID로 전달 |
+| 개발 앱 배포 | `DEPLOYMENTS_ENABLED=true`, `DEPLOYMENT_MANAGED_APPS=`(빈 목록), `DEPLOYMENT_ACA_CONDITIONS_VERIFIED=false`, 빌드한 `DEPLOYMENT_HELPER_IMAGE`·`DEPLOYMENT_WORKER_IMAGE`의 digest 참조 | Gateway·Worker가 같은 허용목록과 검증 값을 사용. 명시적 앱별 이관과 비운영 검증 전에는 배포 차단. Queue·Blob URL, Task ID·ACR 리전과 앱 그룹 ARM ID는 `deployment.bicep` 출력 |
 
 기존 환경의 설정을 복사해 시작하지 않습니다. 실제 사용자·그룹 Object ID는 대상 디렉터리에서 조회하고 비밀값은 `.env`나 이력에 넣지 않습니다.
 
@@ -51,7 +51,7 @@ $peSubnetId
 | 배포자 | 대상 그룹 리소스 쓰기(예: Contributor)와 필요한 범위의 역할 할당 권한(예: Role Based Access Control Administrator). 별도 ACR 그룹·VNet·DNS 범위도 확인 | What-If와 실제 대상 범위 대조. Azure Owner도 Entra 관리자 권한을 자동으로 얻지 않음 |
 | Gateway 관리 ID | Vault `Key Vault Secrets User`, 레지스트리 Storage `Storage Table Data Contributor`, ACR pull | 서비스 주체의 **principal ID**를 기준으로 역할 확인. 런타임 `AZURE_CLIENT_ID`에는 **client ID** 사용 |
 | 별도 앱 pull ID | RBAC이면 ACR `AcrPull`, ABAC이면 대상 저장소 조건부 `Container Registry Repository Reader` | Gateway의 이미지 pull 권한도 같은 모드 사용. 앱 ID에 Vault·Table 권한을 복사하지 않음 |
-| 기본 배포 플랫폼 | Gateway: Blob 업로드·위임 키·Queue 송신·고정 Task 제출. Worker: Queue 처리·Table 갱신·ACR 결과 읽기·후보 ACA 쓰기·환경 join·pull ID 연결. Task: Blob 읽기·ACR 이미지 쓰기 | [`deployment.bicep`](deployment.bicep)이 필요한 ID·역할·리소스를 통합. 동적 앱 저장소를 위해 Worker·앱 pull ID는 공유 ACR 읽기, Task는 공유 ACR 쓰기(RBAC 또는 ABAC)를 사용. Gateway에는 ACR 이미지 쓰기나 구독 Owner를 주지 않음 |
+| 기본 배포 플랫폼 | Gateway: Blob 업로드·위임 키·Queue 송신·고정 Task 제출. Worker: Queue 처리·Table 갱신·ACR 결과 읽기·앱 그룹 ACA 갱신·리비전 조회·환경 join·pull ID 연결. Task: Blob 읽기·ACR 이미지 쓰기 | [`deployment.bicep`](deployment.bicep)이 필요한 ID·역할·리소스를 통합. Worker·앱 pull ID는 공유 ACR 읽기, Task는 공유 ACR 쓰기(RBAC 또는 ABAC)를 사용. Gateway에는 ACR 이미지 쓰기나 구독 Owner를 주지 않음 |
 | Web 앱과 관리자 | [Web 앱 등록](../manual/app-deployment-guide.md#41-entra-게이트웨이-앱-등록) 후 엔터프라이즈 앱에서 `Gateway.Admin` 할당 | 운영 `https://<FQDN>/auth/callback`과 `https://<FQDN>/` 등록. 재로그인 후 `/auth/me`의 역할과 관리자 페이지 확인 |
 | CLI 사용 시 | [Web 앱에 `api://<Web client ID>`와 `Gateway.Management.ReadWrite` 노출](../manual/gateway-management-cli.md#운영자-web과-cli의-관리-권한-공유하기), 토큰 v2, 공개 CLI 앱에 `http://localhost` 및 위임 권한 요청 | **요청과 관리자 동의는 별개**. 해당 범위에 동의 후 `gwctl auth login`, `gwctl apps list` 확인. CLI 비밀·별도 관리 API 앱 불필요 |
 | Graph 사용 시 | [Gateway 관리 ID에 Graph `User.Read.All` Application 역할 부여](../manual/registry-member-migration.md). Web·CLI 앱의 위임 권한이 아님 | 관리 ID 생성 후 할당을 재조회하고 `Gateway.Admin`이 실제 UPN과 OID를 대조. 토큰 캐시로 반영이 지연될 수 있음 |
@@ -70,7 +70,7 @@ $peSubnetId
 | 증상 | 조치 |
 | --- | --- |
 | 관리 ID를 생성하는 What-If에서 `AcrPull`이 `Unsupported` | 성공으로 보지 않습니다. 승인된 ID를 먼저 준비한 뒤 실제 principal ID로 `acr-pull-role.bicep`을 별도 미리 보기하고 대상 ACR·역할·조건을 대조합니다. |
-| 배포 플랫폼 What-If에서 `test-app-rg` 없음 또는 중첩 RBAC `Unsupported` | `trusted-app-group.bicep`에 Worker ID를 생략해 후보 그룹부터 준비합니다. Worker ID와 고정 Task를 준비한 뒤 실제 principal ID로 `deployment-acr-access.bicep`, `deployment-pull-access.bicep`, `deployment-platform.bicep`, 필요 시 `candidate-writer-assignment.bicep`을 별도 미리 보기합니다. 미리 보기되지 않은 역할을 승인된 것으로 간주하지 않습니다. |
+| 배포 플랫폼 What-If에서 앱 그룹 없음 또는 중첩 RBAC `Unsupported` | `apps-group.bicep`에 선택한 `appsResourceGroupName`과 `location`을 주고 Worker ID를 생략해 그룹부터 준비합니다. Worker ID와 고정 Task를 준비한 뒤 실제 principal ID로 `deployment-acr-access.bicep`, `deployment-pull-access.bicep`, `deployment-platform.bicep`, 필요 시 `app-writer-assignment.bicep`을 별도 미리 보기합니다. 미리 보기되지 않은 역할을 승인된 것으로 간주하지 않습니다. |
 | Table PE가 있으니 업로드도 사설 경로라고 판단함 | Blob·Queue는 Table PE를 공유하지 않습니다. Gateway·Worker·ACR Task 각각의 Blob·Queue·Table DNS와 방화벽 경로를 확인합니다. 사설 전용 Storage는 Blob·Queue PE와 DNS, ACR Task의 VNet 접근 경로를 별도로 준비해야 합니다. |
 | 기존 앱 등록이 있는데 새로 만들려 함 | Client ID로 기존 등록과 서비스 주체부터 확인합니다. URI·역할 목록을 병합하고 기존 비밀을 초기화하지 않습니다. 만료일·교체 담당자를 이력에 남깁니다. |
 | ARM은 성공했으나 Gateway가 시작되지 않음 | 리비전·replica와 콘솔 로그에서 설정 오류를 확인합니다. 불리언 환경변수는 소문자 `true`/`false`입니다. ARM `string(bool)`은 `False`처럼 전달될 수 있어 `gateway.bicep`의 명시적 문자열 변환을 유지합니다. |

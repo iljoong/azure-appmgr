@@ -4,7 +4,7 @@ import { TableClient } from '@azure/data-tables'
 import { ManagedIdentityCredential } from '@azure/identity'
 import { QueueClient } from '@azure/storage-queue'
 import { createAzureCloud } from './azure.mjs'
-import { fail, runDeployment, terminal, validId } from './worker.mjs'
+import { fail, runDeployment, terminal, validDigest, validId } from './worker.mjs'
 
 const seconds = 120
 const concrete = v => typeof v === 'string' && v && v !== '*' && !/[\r\n]/.test(v)
@@ -20,33 +20,132 @@ async function optional(table, pk, rk) {
 export async function currentApp(apps, r) {
   const entity = await optional(apps, 'v1', r.app)
   const app = entity && JSON.parse(entity.data)
-  if (!app || app.stage !== 'dev' || app.app !== r.app || !concrete(entity.etag) ||
-    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(r.requesterOid) ||
-    !app.members?.some(m => (typeof m === 'string' ? m : m?.oid)?.toLowerCase() === r.requesterOid.toLowerCase()))
+  const members = app?.stage === 'dev' ? app.members : app?.release?.development?.members
+  if (typeof r.requesterOid !== 'string') throw fail('APP_NOT_AUTHORIZED')
+  const authorized = r.operation === 'deploy'
+    ? Array.isArray(members) && members.some(m => (typeof m === 'string' ? m : m?.oid)?.toLowerCase() === r.requesterOid.toLowerCase())
+    : ['promote', 'rollback'].includes(r.operation) && r.requesterAdmin === true && typeof r.targetRevision === 'string' && r.targetRevision
+  if (!app || !['dev', 'live'].includes(app.stage) || app.app !== r.app || !concrete(entity.etag) || entity.etag !== r.appEtag ||
+    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(r.requesterOid) || !authorized)
     throw fail('APP_NOT_AUTHORIZED')
-  return { ...app, candidateDeploymentId: entity.candidateDeploymentId, etag: entity.etag }
+  return { ...app, etag: entity.etag }
+}
+
+export async function prepareInventory({ record, apps, deployments, cloud, previous }) {
+  const { app } = record
+  const read = async () => {
+    const entity = await optional(apps, 'v1', app)
+    return entity && { etag: entity.etag, release: JSON.parse(entity.data).release }
+  }
+  const start = await read()
+  const release = start?.release
+  if (!release?.resourceId || !concrete(start.etag)) return null
+  if (record.operation === 'refresh' && start.etag !== record.appEtag) return null
+  const generation = release.generation ?? release.resourceId
+  const { prodRevision, stageRevision, previousRevision } = release
+  try {
+    if (cloud.targetId(app) !== release.resourceId) throw fail('TARGET_CHANGED')
+    const before = await cloud.app(record)
+    if (!before?.ready || before.id !== release.resourceId || !concrete(before.etag)) throw fail('TARGET_CHANGED')
+    const revisions = await cloud.listRevisions(record)
+    const after = await cloud.app(record)
+    if (!after?.ready || after.etag !== before.etag || JSON.stringify(after.traffic) !== JSON.stringify(before.traffic))
+      throw fail('TARGET_CHANGED')
+    const names = new Set()
+    const items = revisions.map(({ name, properties: p }) => {
+      if (!name?.startsWith(`${app}--`) || names.has(name) || !p) throw fail('INVALID_REVISION_PAGE')
+      names.add(name)
+      const traffic = before.traffic.filter(t => t.revisionName === name)
+      const roles = []
+      if (traffic.some(t => t.label === 'prod')) roles.push('PROD')
+      if (traffic.some(t => t.label === 'stage') || (name === prodRevision && name === stageRevision && roles.includes('PROD'))) roles.push('STAGE')
+      const digest = p.template?.containers?.[0]?.image?.split('@')[1]
+      return { name, roles, previous: name === previousRevision, weight: traffic.reduce((sum, t) => sum + t.weight, 0),
+        active: p.active, replicas: p.replicas, provisioningState: p.provisioningState, runningState: p.runningState,
+        healthState: p.healthState, createdAt: p.createdTime ? new Date(p.createdTime).toISOString() : null,
+        digest: validDigest(digest) ? digest : null }
+    }).sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || a.name.localeCompare(b.name))
+    const mismatch = before.traffic.some(t => t.latestRevision || !names.has(t.revisionName)) ||
+      !names.has(stageRevision) || (prodRevision && !names.has(prodRevision)) ||
+      items.some(i => i.roles.includes('PROD') !== (i.name === prodRevision) ||
+        i.roles.includes('STAGE') !== (i.name === stageRevision) || (prodRevision && i.weight !== (i.name === prodRevision ? 100 : 0)))
+    const prefix = `rev.${randomUUID()}.`
+    for (const [index, item] of items.entries())
+      await deployments.createEntity({ partitionKey: app, rowKey: prefix + index, data: JSON.stringify(item) })
+    const end = await read()
+    if (end?.etag !== start.etag || end.release?.generation !== release.generation) return null
+    return { generation, prefix, count: items.length, observedAt: new Date().toISOString(), status: mismatch ? 'mismatch' : 'ready' }
+  } catch {
+    if (previous?.generation === generation && previous.observedAt) {
+      const { prefix, count, observedAt } = previous
+      return { generation, prefix, count, observedAt, status: 'stale' }
+    }
+    return { generation, status: 'error' }
+  }
 }
 
 // The SDK's submitTransaction(["delete", entity]) does not forward If-Match.
 // Both compares must succeed in the same Table entity-group transaction.
-export async function finishBatch({ endpoint, tableName, token, record, lock, patch, fetcher = fetch }) {
+export async function finishBatch({ endpoint, tableName, token, record, lock, patch, inventory, fetcher = fetch }) {
   if (!validId(record.deploymentId) || record.deploymentId.split('.')[0] !== record.app ||
     lock?.deploymentId !== record.deploymentId || !concrete(record.etag) || !concrete(lock.etag)) inactive()
   const batch = `batch_${randomUUID()}`, change = `changeset_${randomUUID()}`
   const path = rk => `${endpoint}/${tableName}(PartitionKey='${record.app}',RowKey='${rk}')`
   const operation = (num, verb, url, etag, body) => [
     `--${change}`, 'Content-Type: application/http', 'Content-Transfer-Encoding: binary', `Content-ID: ${num}`, '',
-    `${verb} ${url} HTTP/1.1`, 'Accept: application/json;odata=nometadata', `If-Match: ${etag}`,
+    `${verb} ${url} HTTP/1.1`, 'Accept: application/json;odata=nometadata', ...(etag ? [`If-Match: ${etag}`] : []),
     ...(body ? ['Content-Type: application/json', `Content-Length: ${Buffer.byteLength(body)}`, '', body] : ['', '']),
   ]
   const body = [`--${batch}`, `Content-Type: multipart/mixed; boundary=${change}`, '',
     ...operation(1, 'MERGE', path(record.deploymentId), record.etag, JSON.stringify({ ...patch, PartitionKey: record.app, RowKey: record.deploymentId })),
-    ...operation(2, 'DELETE', path('active'), lock.etag), `--${change}--`, `--${batch}--`, ''].join('\r\n')
+    ...operation(2, 'DELETE', path('active'), lock.etag),
+    ...(inventory ? operation(3, 'PUT', path('revisions'), null, JSON.stringify({ ...inventory, PartitionKey: record.app, RowKey: 'revisions' })) : []),
+    `--${change}--`, `--${batch}--`, ''].join('\r\n')
   const response = await fetcher(`${endpoint}/$batch`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
     headers: { Authorization: `Bearer ${token}`, 'x-ms-date': new Date().toUTCString(), 'x-ms-version': '2019-02-02',
       'Content-Type': `multipart/mixed; boundary=${batch}` }, body })
   const statuses = [...(await response.text()).matchAll(/^HTTP\/1\.[01] (\d{3})\b/gm)].map(m => Number(m[1]))
-  if (response.status !== 202 || statuses.length !== 2 || statuses.some(status => status !== 204)) inactive()
+  if (response.status !== 202 || statuses.length !== (inventory ? 3 : 2) || statuses.some(status => status !== 204)) inactive()
+}
+
+export async function deleteManagedApp({ record, apps, deployments, cloud, guard, save }) {
+  const { app, generation, workerState } = record
+  if (record.operation !== 'delete' || record.requesterAdmin !== true || !concrete(generation) ||
+      !concrete(record.appEtag) || !validId(`${app}.${record.requesterOid}`)) throw fail('APP_NOT_AUTHORIZED')
+  const read = async () => {
+    await guard()
+    const entity = await optional(apps, 'v1', app)
+    if (!entity && workerState.removed) return null
+    const row = entity && JSON.parse(entity.data)
+    if (entity?.etag !== record.appEtag || row.app !== app || row.release?.generation !== generation ||
+        row.release.resourceId !== cloud.targetId(app) || !concrete(row.release.change)) throw fail('TARGET_CHANGED')
+    return row.release
+  }
+  const release = await read()
+  if (release && !workerState.removed) {
+    const target = await cloud.app(record)
+    if (target) {
+      if (!target.ready || target.id !== release.resourceId || target.change !== release.change ||
+          !concrete(target.etag) || (workerState.deleting && target.etag !== workerState.deleting)) throw fail('TARGET_CHANGED')
+      await save({ status: 'deploying', workerState: { deleting: target.etag } })
+      await read()
+      await cloud.removeApp(record, target.etag)
+      if (await cloud.app(record)) throw fail('DELETE_PENDING')
+    } else if (!workerState.deleting) throw fail('TARGET_CHANGED')
+    await save({ status: 'deploying', workerState: { removed: true } })
+  }
+  if (release) {
+    await read()
+    const filter = `PartitionKey eq '${app}' and RowKey ge 'rev.' and RowKey le 'revisions'`
+    for await (const item of deployments.listEntities({ queryOptions: { filter } })) {
+      if (item.partitionKey !== app || !(item.rowKey === 'revisions' || item.rowKey.startsWith('rev.'))) continue
+      await guard()
+      await deployments.deleteEntity(app, item.rowKey, { etag: item.etag })
+    }
+    await guard()
+    await apps.deleteEntity('v1', app, { etag: record.appEtag })
+  }
+  await save({ status: 'succeeded', workerState: { removed: true } })
 }
 
 export async function processMessage({ queue, message, deployments, apps, cloud, credential, endpoint, run = runDeployment }) {
@@ -98,46 +197,45 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
   }, 25000)
   timer.unref()
   const record = { ...row, workerState: JSON.parse(row.workerStateJson || '{}') }
-  const save = ({ workerState, ...patch }) => exclusive(async () => {
-    const lock = await checkLease()
-    const at = new Date().toISOString(), data = { ...patch, updatedAt: at, workerStateJson: JSON.stringify(workerState) }
-    if (patch.status && row.status !== patch.status) {
-      const events = JSON.parse(row.eventsJson || '[]')
-      data.eventsJson = JSON.stringify([...events, { status: patch.status, at }])
+  const save = async ({ workerState, ...patch }) => {
+    let inventory, previous
+    if (record.operation !== 'delete' && ['succeeded', 'failed'].includes(patch.status) && cloud?.listRevisions) {
+      await guard()
+      previous = await optional(deployments, app, 'revisions')
+      inventory = await prepareInventory({ apps, deployments, cloud, record, previous })
+      if (record.operation === 'refresh' && inventory?.status !== 'ready') patch.status = 'failed'
     }
-    if (patch.status === 'succeeded' || patch.status === 'failed') {
-      const { token } = await credential.getToken('https://storage.azure.com/.default')
-      await finishBatch({ endpoint, tableName: deployments.tableName, token, record: row, lock, patch: data })
-      row = { ...row, ...data }; stopped = true
-    } else {
-      await update(data)
-      if (patch.status === 'needsOperator') stopped = true
+    await exclusive(async () => {
+      const lock = await checkLease()
+      const at = new Date().toISOString(), data = { ...patch, updatedAt: at, workerStateJson: JSON.stringify(workerState) }
+      if (patch.status && row.status !== patch.status) {
+        const events = JSON.parse(row.eventsJson || '[]')
+        data.eventsJson = JSON.stringify([...events, { status: patch.status, at }])
+      }
+      if (patch.status === 'succeeded' || patch.status === 'failed') {
+        const { token } = await credential.getToken('https://storage.azure.com/.default')
+        await finishBatch({ endpoint, tableName: deployments.tableName, token, record: row, lock, patch: data, inventory })
+        row = { ...row, ...data }; stopped = true
+      } else {
+        await update(data)
+        if (patch.status === 'needsOperator') stopped = true
+      }
+    })
+    if (inventory?.prefix && previous?.prefix && inventory.prefix !== previous.prefix) {
+      for (let i = 0; i < previous.count; i++)
+        await deployments.deleteEntity(app, previous.prefix + i).catch(() => {})
     }
-  })
+  }
   try {
-    await run({ record, save, guard, cloud, authorize: r => currentApp(apps, r),
-      target: async (_app, slot = 'target') => {
-        const mapping = await optional(deployments, app, slot)
-        if (mapping && typeof mapping.resourceId !== 'string') throw fail('TARGET_NOT_OWNED')
-        return mapping
-      },
-      claimTarget: async (_app, resourceId, slot = 'target') => exclusive(async () => {
-        const lock = await checkLease()
-        await deployments.submitTransaction([
-          ['update', { partitionKey: app, rowKey: 'active', deploymentId: id }, 'Merge', { etag: lock.etag }],
-          ['update', { ...key, leaseUntil: leaseExpiry() }, 'Merge', { etag: row.etag }],
-          ['create', { partitionKey: app, rowKey: slot, resourceId, originDeploymentId: id }],
-        ])
-        const fresh = await deployments.getEntity(app, id)
-        if (!concrete(fresh.etag) || fresh.leaseOwner !== owner) inactive()
-        row = fresh
-      }),
-      link: async (r, upstream, etag, marker) => {
-        const { etag: current, candidateDeploymentId: _previousMarker, ...live } = await currentApp(apps, r)
-        if (!concrete(etag) || current !== etag) throw fail('UPSTREAM_CONFLICT')
-        const changed = await apps.updateEntity({ partitionKey: 'v1', rowKey: app, ...(marker && { candidateDeploymentId: marker }), data: JSON.stringify({
-          ...live, staticUpstream: upstream, updatedAt: new Date().toISOString(), updatedBy: r.requesterOid,
-        }) }, 'Replace', { etag })
+    if (record.operation === 'delete') await deleteManagedApp({ record, apps, deployments, cloud, guard, save })
+    else if (record.operation === 'refresh') await save({ workerState: {}, status: 'succeeded' })
+    else await run({ record, save, guard, cloud, authorize: r => currentApp(apps, r),
+      commit: async (r, delta) => {
+        const { etag, ...current } = await currentApp(apps, r)
+        await guard()
+        const changed = await apps.updateEntity({ partitionKey: 'v1', rowKey: app, data: JSON.stringify({
+          ...current, ...delta, updatedAt: new Date().toISOString(), updatedBy: r.requesterOid,
+        }) }, 'Merge', { etag })
         return changed.etag
       },
     })
@@ -162,7 +260,6 @@ export function deploymentTableName(queueUrl, tableName = 'deployments') {
 }
 
 export async function main(env = process.env) {
-  if (!env.DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID || env.DEPLOYMENT_PILOT_ENABLED !== 'true') throw fail('PILOT_DISABLED')
   const endpoint = storageEndpoint(env.REGISTRY_TABLE_ENDPOINT, 'table', false)
   if (!env.AZURE_CLIENT_ID) throw fail('INVALID_CONFIGURATION')
   const credential = new ManagedIdentityCredential({ clientId: env.AZURE_CLIENT_ID })

@@ -35,11 +35,69 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
       throw e
     }
   }
-  async function start(app, requesterOid, requesterAdmin, commit, uploadMode = 'sas') {
+  async function blocked(app) {
+    const active = await get(app, 'active')
+    if (!active) return false
+    const job = await get(app, active.deploymentId)
+    if (!job || job.operation === 'delete' || job.status === 'linking') return true
+    if (job.status !== 'needsOperator') return false
+    const state = JSON.parse(job.workerStateJson || '{}')
+    return Boolean(state.switch || state.committing || state.pending === 'switch' || state.pending === 'restore')
+  }
+  async function transition({ app, requesterOid, operation, targetRevision, appEtag, promotionJson, generation }) {
+    if (operation === 'promote' || operation === 'rollback') {
+      const inventory = await get(app, 'revisions')
+      if (inventory?.generation === generation && inventory?.status === 'mismatch') throw error(409, 'REVISION_MISMATCH')
+    }
+    const deploymentId = `${app}.${randomUUID()}`
+    const createdAt = iso(now())
+    const row = { app, deploymentId, requesterOid, requesterAdmin: operation !== 'refresh', operation, targetRevision, appEtag,
+      ...(generation && { generation }), ...(promotionJson && { promotionJson }), createdAt, ...eventPatch({ eventsJson: '[]' }, 'queued', createdAt) }
+    try {
+      await table.submitTransaction([
+        ['create', { partitionKey: app, rowKey: 'active', deploymentId }],
+        ['create', { ...keys(row), ...row }],
+      ])
+    } catch (e) {
+      if (conflict(e)) throw error(409, 'DEPLOYMENT_ACTIVE')
+      throw e
+    }
+    try { await enqueue(deploymentId) } catch { log('deployment: queue send deferred') }
+    return { deploymentId, status: row.status }
+  }
+  async function refresh({ app, requesterOid, appEtag }) {
+    try { await transition({ app, requesterOid, appEtag, operation: 'refresh' }) }
+    catch (e) {
+      if (e.code !== 'DEPLOYMENT_ACTIVE') throw e
+      const active = await get(app, 'active')
+      if (active && (await get(app, active.deploymentId))?.status === 'needsOperator') throw e
+    }
+  }
+  async function revisions(app, generation) {
+    const [active, snapshot] = await Promise.all([get(app, 'active'), get(app, 'revisions')])
+    const job = active && await get(app, active.deploymentId)
+    const pending = job?.status === 'needsOperator' ? 'blocked' : active ? 'refreshing' : null
+    if (!snapshot || snapshot.generation !== generation)
+      return { status: pending ?? 'empty', observedAt: null, items: [] }
+    const { prefix, count, observedAt } = snapshot
+    const items = []
+    if (prefix) {
+      const filter = `PartitionKey eq '${app}' and RowKey ge '${prefix}' and RowKey lt '${prefix}:'`
+      for await (const row of table.listEntities({ queryOptions: { filter } })) {
+        if (row.partitionKey === app && row.rowKey.startsWith(prefix)) items[Number(row.rowKey.slice(prefix.length))] = JSON.parse(row.data)
+      }
+      if (items.length !== count || items.includes(undefined)) {
+        if ((await get(app, 'revisions'))?.prefix !== prefix) return { status: 'refreshing', observedAt: null, items: [] }
+        return { status: 'error', observedAt: null, items: [] }
+      }
+    }
+    return { status: pending ?? snapshot.status, observedAt: observedAt ?? null, items }
+  }
+  async function start(app, requesterOid, requesterAdmin, commit, uploadMode = 'sas', appEtag) {
     const deploymentId = `${app}.${randomUUID()}`
     const blobName = `${deploymentId}.tar.gz`
     const created = now(), expiresAt = iso(created + 10 * minute)
-    const row = { app, deploymentId, blobName, requesterOid, requesterAdmin, createdAt: iso(created), expiresAt,
+    const row = { app, deploymentId, operation: 'deploy', appEtag, blobName, requesterOid, requesterAdmin, createdAt: iso(created), expiresAt,
       ...eventPatch({ eventsJson: '[]' }, 'awaitingUpload', iso(created)), ...(commit && { commit }), ...(cleanup && { cleanupPending: true }) }
     const ticket = uploadMode === 'gateway' ? { uploadMode } : { uploadUrl: await blobs.uploadUrl(blobName, created, Date.parse(expiresAt)) }
     if (uploadMode === 'gateway') row.uploadMode = uploadMode
@@ -125,12 +183,12 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
               await blobs.remove(row.blobName, etag)
             } catch (e) { if (e.statusCode !== 404) throw e }
             await table.updateEntity({ ...keys(row), cleanupPending: false }, 'Merge', condition(row))
-          } else if (finishedStates.includes(row.status) && row.updatedAt <= cutoff) {
+          } else if (row.operation !== 'delete' && finishedStates.includes(row.status) && row.updatedAt <= cutoff) {
             await table.deleteEntity(row.app, row.deploymentId, condition(row))
           }
         } catch { log('deployment: reconciliation deferred') }
       }
     } finally { scanning = false }
   }
-  return { start, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
+  return { start, transition, blocked, refresh, revisions, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
 }

@@ -1,20 +1,24 @@
 # gwctl 고정 ACA와 STAGE/PROD 리비전 교환
 
-2026-12-19 · 제안 · 미구현 · 비운영 검증 전 활성화 금지
+2026-12-19 · 부분 구현 · 비운영 검증 전 활성화 금지
 
 ## 목적과 현재 동작
 
 앱마다 하나의 내부 ACA를 유지하고 재빌드나 Gateway 주소 변경 없이 검증한 버전을 게시·복구한다. 개발자는 승인 후에도 같은 앱에서 다음 버전을 배포하고 현재 ACA에 남은 모든 리비전을 확인한다.
 
-현재 [CLI](../../../gateway-cli/deployment.mjs)는 `dev`만 배포한다. [Job](../../../gateway-worker/job.mjs)이 사용하는 [후보 방식](../../../gateway-worker/pilot.mjs)은 배포 ID로 `gwc-…`를 만들고 **배포 검증 시** Table ETag로 `staticUpstream`과 후보 ID를 변경한다. [관리자 승인](../../../gateway/src/admin.mjs)은 별도로 같은 행을 `live`로 바꾸므로 개발 목록에서 빠진다. [Worker](../../../gateway-worker/worker.mjs)의 별도 Multiple 경로도 배포 중 트래픽을 전환하므로 단순히 활성화할 수 없다.
+**현재 구현:** [Gateway](../../../gateway/src/deployment-api.mjs)와 [Worker](../../../gateway-worker/worker.mjs)는 명시적으로 허용한 고정 ACA만 관리한다. 전체 리비전 목록, 게시 설정 복구(앱 행의 직전 표시 정보·API), 관리자 통합 삭제를 구현했다. 전환 중 신규 요청은 공유 잠금으로 막지만 이미 진행 중인 요청 배출, 불변 전환 기록 기반 복구, 비활성 대상 자동 재활성화, 자동 이관·보존 정리와 Azure 인수는 후속 범위다.
+
+1. 운영자가 `Multiple` 내부 ACA를 먼저 준비하고 초기 트래픽을 특정 리비전에 고정한다. 양쪽에 `DEPLOYMENT_MANAGED_APPS`(쉼표 구분 앱 ID)와 `DEPLOYMENT_ACA_CONDITIONS_VERIFIED=true`가 필요하다. 기본은 비활성이다. [운영 절차](../../../manual/gateway-worker-guide.md)를 따른다.
+2. `gwctl`은 개발 앱 관리 권한과 개발 멤버 OID가 모두 있어야 한다. Gateway만 고정 Task를 제출한다. 업로드·빌드·Worker 처리 시 앱 행 ETag와 요청자 멤버십을 재확인한다. `live`는 `release.development`를 사용한다.
+3. 관리자 세션으로 승인·롤백 요청을 받으면 서버가 대상과 ETag를 확인하고 같은 앱 잠금에 작업을 넣는다. Worker가 배포와 운영 변경을 구분한다. 공유 인프라와 같은 Origin은 별도 격리를 제공하지 않는다.
 
 ## 선택과 전제
 
-- 기존 후보 방식은 운영 중인 ACA를 건드리지 않지만 앱이 누적되고 복구가 주소 이력에 의존한다. 미전환 앱에는 유지한다.
+- 이전 후보 방식은 폐기한다. 미전환 앱의 기존 서비스는 유지하되 신규 자동 배포는 허용하지 않는다.
 - **채택안:** ACA `Multiple` + 일반 ingress 레이블 `prod`, `stage` + 명시적 리비전 가중치. 승인 시 이전 PROD와 STAGE를 교환한다. 운영은 고정 앱 FQDN을 쓰고 미리보기만 STAGE를 지정한다. 레이블 이동만으로 기본 주소의 트래픽은 바뀌지 않는다.
 - Gateway가 리비전 주소 두 개를 직접 교환하면 Table에서 전환을 제어할 수 있지만 ACA 기본 트래픽과 실제 운영이 분리된다. 자동 대체하지 않는다. 별도 미리 보기 기능인 Deployment labels 모드, 점진 배포, 임의 리비전 공개, 전체 배포 이력의 무기한 보존은 범위 밖이다.
 
-[Microsoft Learn](https://learn.microsoft.com/azure/container-apps/revisions#labels)은 외부 HTTP 기준으로 레이블을 설명한다. 내부 ingress에서 레이블 DNS·TLS·Host, 가중치 0 접근, 리비전 직접 검사와 두 레이블 교환을 입증해야 한다. 외부 공개로 우회하지 않는다. [선행 연구 REV-01~03](../../research/aca-fixed-app-name-revision-rollout.md)의 조건부 쓰기 또는 검증된 단독 작성자 요건도 필수다. Table ETag나 큐 잠금만으로 Portal 변경을 막을 수 없다. 어느 조건이든 미충족이면 기존 방식 유지, 별도 설계 재승인.
+[Microsoft Learn](https://learn.microsoft.com/azure/container-apps/revisions#labels)은 외부 HTTP 기준으로 레이블을 설명한다. 내부 ingress에서 레이블 DNS·TLS·Host, 가중치 0 접근, 리비전 직접 검사와 두 레이블 교환을 입증해야 한다. 외부 공개로 우회하지 않는다. [선행 연구 REV-01~03](../../research/aca-fixed-app-name-revision-rollout.md)의 조건부 쓰기도 필수다. Table ETag나 큐 잠금만으로 Portal 변경을 막을 수 없다. 미충족이면 신규 배포를 중단한다. 이전 방식으로 자동 복귀하지 않는다.
 
 ## 한 앱, 두 역할
 
@@ -24,7 +28,7 @@
 
 ### 앱 리소스 그룹
 
-환경별 `.env`에서 `APPS_RESOURCE_GROUP`을 읽고 미설정·빈 문자열·공백이면 `RESOURCE_GROUP`을 쓴다. 둘 다 없거나 선택한 그룹 이름이 잘못되면 배포 전에 중단한다. 예를 들어 `RESOURCE_GROUP=platform-rg`일 때 앱 그룹을 비우면 `platform-rg`, `APPS_RESOURCE_GROUP=apps-rg`이면 `apps-rg`에 모든 신규 앱 ACA를 생성한다. 기존 후보 방식과 직접 배포도 같은 규칙을 적용한다. `test-app-rg`는 더 이상 고정값이나 기본값이 아니다.
+환경별 `.env`에서 `APPS_RESOURCE_GROUP`을 읽고 미설정·빈 문자열·공백이면 `RESOURCE_GROUP`을 쓴다. 둘 다 없거나 선택한 그룹 이름이 잘못되면 배포 전에 중단한다. 예를 들어 `RESOURCE_GROUP=platform-rg`일 때 앱 그룹을 비우면 `platform-rg`, `APPS_RESOURCE_GROUP=apps-rg`이면 `apps-rg`에 고정 ACA를 준비한다. Worker는 승인된 그룹과 이름으로 기존 대상을 확인하고 없으면 차단한다.
 
 Gateway·Worker·공유 환경은 기존 위치를 유지한다. 같은 구독의 선택한 그룹을 인프라 배포에서 준비하고 Worker 대상 ARM ID·역할 범위와 직접 배포 설정을 일치시킨다. 공통 그룹 사용 시 Gateway까지 권한 범위에 포함될 수 있으므로 권한을 검토하고 플랫폼 리소스와 이름 충돌을 차단한다. 설정 변경만으로 기존 ACA를 이동·삭제하거나 다른 그룹에 재생성하지 않는다. 저장한 매핑과 다르면 명시적 이관이 필요하다.
 

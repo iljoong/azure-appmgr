@@ -32,14 +32,14 @@ flowchart LR
     Manager -->|"정적 화면 요청, 토큰 없음"| ClientB
     Manager -->|"사용자 위임 또는 관리 ID 토큰"| Api
     Manager -->|"배포 ID 등록"| Queue
-    Worker -->|"검증한 후보 앱 연결"| Registry
+    Worker -->|"검증한 리비전 기록"| Registry
 ```
 
 | 구성 | 하는 일 | 저장소 위치 |
 | --- | --- | --- |
 | 앱 매니저 | 홈 앱 목록을 만들고, 로그인·권한을 확인한 뒤 요청을 앱 또는 API로 전달합니다. 관리자와 개발자 화면도 여기서 제공합니다. | [`gateway/`](../gateway/README.md) |
 | 로컬 CLI | 개발자가 Entra로 로그인해 앱을 등록·수정하고, 활성화된 환경에서 커밋 배포를 요청하거나 상태를 조회합니다. | [`gateway-cli/`](../gateway-cli) |
-| 배포 작업자 (선택) | Storage Queue를 소비하는 별도 ACA Job입니다. 빌드 결과와 내부 후보를 검증한 뒤 Gateway가 사용하는 앱 연결을 갱신합니다. 일반 웹 요청은 받지 않습니다. | [`gateway-worker/`](../gateway-worker/README.md) |
+| 배포 작업자 (선택) | Storage Queue를 소비하는 별도 ACA Job입니다. 빌드 결과를 대조하고 고정 ACA의 STAGE·PROD 리비전을 관리합니다. 일반 웹 요청은 받지 않습니다. | [`gateway-worker/`](../gateway-worker/README.md) |
 | 클라이언트 앱 | React·TypeScript로 화면과 업무 기능을 작성합니다. 배포하면 nginx가 빌드된 파일을 제공합니다. 앱에 별도 로그인 서버가 필요하지 않습니다. | [`apps/starter-template/`](../apps/starter-template/README.md) |
 | 레지스트리 | 어떤 앱을 누가 열 수 있고 어떤 주소·API에 연결할지 기록합니다. Azure에서는 Table Storage, 로컬 게이트웨이에서는 JSON 파일을 사용할 수 있습니다. | [`gateway/src/registry/`](../gateway/src/registry) |
 | 백엔드 API | 필요한 앱만 연결합니다. API는 토큰을 검증하고 호출 주체(사용자 또는 게이트웨이)의 권한을 확인합니다. | [API·앱 등록 가이드](registry-app-api-registration-guide.md#4-api-등록) |
@@ -166,12 +166,12 @@ flowchart LR
             In["앱별 내부 HTTPS 진입점"]
             Apps["클라이언트 앱별 컨테이너<br/>nginx 포트 8080, 복제본 1~2개"]
             Worker["이벤트 기반 ACA Job<br/>gateway-worker"]
-            Candidate["내부 후보 ACA<br/>gwc-…"]
+            Managed["앱 ID로 고정한 내부 ACA<br/>STAGE·PROD 리비전"]
             Ext --> GW
             GW -->|"정적 파일 요청"| In
             In --> Apps
-            In -.->|"연결 전환 후"| Candidate
-            Worker -.->|"생성·HTTPS 검증"| Candidate
+            In -.->|"관리 앱"| Managed
+            Worker -.->|"리비전 갱신·HTTPS 검증"| Managed
         end
         Vault["Key Vault<br/>Entra 클라이언트 시크릿"]
         subgraph Storage["Azure Storage"]
@@ -198,7 +198,7 @@ flowchart LR
         Task -.->|"소스 읽기"| Blob
         Worker -.->|"빌드 결과 확인"| Task
         Worker -.->|"digest 대조"| Images
-        Candidate -.->|"이미지 pull"| Images
+        Managed -.->|"이미지 pull"| Images
         Worker -.->|"apps 연결 갱신"| Table
     end
 
@@ -217,7 +217,7 @@ flowchart LR
 
 ### 선택 경로: 개발 앱 클라우드 배포
 
-신규 기본 설치는 `deployment.bicep`으로 배포용 Blob·Queue·Table, 고정 ACR Task와 Worker Job을 준비한 뒤 Gateway 배포 API를 활성화합니다. 아래는 **신뢰 팀 공유 모드**의 흐름입니다. 기존 비활성 설치와 명시적 웹 전용 구성은 유지할 수 있습니다. `gwctl`은 공개 Entra CLI 앱으로 로그인하고, 기존 Web 앱을 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 Gateway에 보냅니다. 사용자 토큰은 큐·작업자·빌드에 전달하지 않습니다. 관리자도 배포를 완료하려면 해당 개발 앱의 OID 멤버여야 합니다.
+`deployment.bicep`으로 배포용 Blob·Queue·Table, 고정 ACR Task와 Worker Job을 준비합니다. Gateway와 Worker 모두 `DEPLOYMENT_MANAGED_APPS`(쉼표 구분 앱 ID, 기본 빈 값은 전부 차단)와 `DEPLOYMENT_ACA_CONDITIONS_VERIFIED=true`가 필요합니다. 기존 설치는 [작업 배출·명시적 이관](gateway-worker-guide.md#기존-설치-이관)을 먼저 진행합니다. `gwctl`은 기존 Web 앱 대상 `Gateway.Management.ReadWrite` 위임 토큰을 Gateway에만 보냅니다. 관리자도 STAGE 배포에는 해당 앱의 OID 멤버여야 합니다.
 
 `deployments`라는 이름을 **Queue와 Table이 각각 사용**합니다. Queue는 작업을 알리고 Table은 상태를 보존합니다. [배포 플랫폼 Bicep](../infra/deployment-platform.bicep)의 이벤트 규칙은 30초마다 큐를 확인하며 동시 실행은 최대 1개입니다. Job은 한 번 실행할 때 배포 ID 하나를 읽습니다.
 
@@ -230,7 +230,7 @@ sequenceDiagram
     participant Q as Storage Queue
     participant W as ACA Job gateway-worker
     participant A as ACR Task와 이미지 저장소
-    participant P as 후보 ACA
+    participant P as 고정 내부 ACA
 
     C->>G: 배포 티켓 요청
     alt SAS 직접 업로드
@@ -252,15 +252,16 @@ sequenceDiagram
     G->>A: 고정 Task 제출
     A->>S: ETag가 일치하는 소스 읽기
     W->>A: 실행 결과와 게시 이미지 digest 대조
-    W->>P: 내부 후보 생성, HTML과 동일 출처 자산 검증
-    W->>R: 앱 ETag가 일치할 때 staticUpstream과 배포 표식 갱신
+    W->>P: PROD 유지, 새 리비전과 STAGE 검증
+    W->>R: 앱 ETag 조건으로 STAGE 기록
     C->>G: 배포 상태 조회
 ```
 
-- **권한 분리:** Gateway 관리 ID는 업로드 경로와 접수를 관리하고, 신뢰 팀 모드에서 고정 ACR Task를 제출합니다. Task는 별도 관리 ID로 소스를 읽고 이미지를 게시합니다. Worker 관리 ID는 큐·Table·빌드 결과와 후보 ACA를 다루지만 Blob을 읽지 않습니다. 후보 앱에는 이미지 pull 전용 ID만 연결합니다. 공용 `test-app-rg`와 공유 ACR은 앱별 Azure 권한 격리를 제공하지 않습니다.
-- **상태와 전환:** 앱별 `active` 잠금과 배포 상태·체크포인트는 `deployments` Table에 남습니다. 큐에는 배포 ID만 들어갑니다. 후보는 배포마다 다른 `gwc-…` 이름을 쓰지만 `/app/<앱 ID>/`는 그대로입니다. Worker는 검증한 후보만 연결하고, 전환 뒤 검증이 실패하면 자신이 쓴 ETag와 배포 표식이 남아 있을 때만 이전 주소를 복원합니다. 결과가 불명확하면 `needsOperator`와 잠금을 남깁니다.
+- **권한 분리:** Gateway만 고정 ACR Task에 빌드를 제출합니다. Task는 별도 관리 ID로 소스를 읽고 이미지를 게시합니다. Worker 관리 ID는 큐·Table·빌드 결과와 고정 ACA를 다루지만 Blob을 읽지 않습니다. 앱에는 이미지 pull 전용 ID만 연결합니다. 공용 그룹과 공유 ACR은 앱별 Azure 권한 격리를 제공하지 않습니다.
+- **대상과 전환:** 같은 구독의 `APPS_RESOURCE_GROUP`(기본 `RESOURCE_GROUP`)에 앱 ID와 이름이 같은 내부 ACA가 있어야 합니다. Worker는 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`로 그룹을 지정합니다. 새 배포는 STAGE `/app/<앱 ID>-stage/`만 갱신합니다. 첫 관리자 승인 후 PROD `/app/<앱 ID>/`가 열리며 개발 목록은 유지됩니다. 다음 승인은 두 버전을 교환합니다. 관리자 롤백은 새 STAGE가 아닌 직전 운영본을 대상으로 합니다.
+- **상태:** 앱별 `active` 잠금과 작업 체크포인트는 `deployments` Table에 남습니다. 큐에는 작업 ID만 들어갑니다. 결과가 불명확하면 `needsOperator`와 잠금을 남깁니다.
 - **복구:** Gateway는 시작 시와 이후 5분마다 배포 상태를 확인합니다. `queued`부터 `linking`까지 5분 이상 정체되고 유효한 작업 임대가 없는 배포는 ID를 큐에 다시 보냅니다. Worker는 Table의 체크포인트에서 작업을 재개합니다.
-- **확인 범위:** HTTP 202는 접수입니다. `succeeded` 뒤에도 Gateway의 레지스트리 캐시에 이전 주소가 남아 있을 수 있으므로 로그인한 브라우저에서 새 앱을 확인합니다. 작업자가 기존 ACA를 삭제하거나 개발 앱을 `live`로 승격하지는 않습니다. [개발자 CLI 절차](gateway-management-cli.md#선택-기능-클라우드-배포) · [Worker 개발·운영](gateway-worker-guide.md)
+- **확인 범위:** HTTP 202는 접수입니다. 배포 `succeeded` 뒤 로그인한 브라우저에서 STAGE를 확인합니다. 운영 승인은 별도입니다. [개발자 CLI 절차](gateway-management-cli.md#선택-기능-클라우드-배포) · [Worker 개발·운영](gateway-worker-guide.md)
 
 ## 5. 앱 매니저를 새로 배포하기
 
@@ -328,12 +329,12 @@ flowchart TD
     Request["관리자에게 /gw/admin에서 앱 등록 요청"]
     Local["로컬 Vite에서 페어링하고 개발"]
     Verify["npm run verify로 검사, 테스트, 빌드"]
-    Cloud{"선택적 클라우드 배포가 켜져 있는가?"}
-    Job["커밋 후 gwctl apps deploy<br/>Worker가 후보 검증과 연결 처리"]
+    Cloud{"고정 ACA 관리 앱인가?"}
+    Job["커밋 후 gwctl apps deploy<br/>Worker가 STAGE 검증"]
     Ship["운영자가 deploy.ps1로 직접 배포<br/>ACR 빌드와 ACA 내부 앱 배포"]
     Link["배포된 내부 주소를 레지스트리 staticUpstream에 반영"]
     Open["게이트웨이 주소에서 앱 열기<br/>프로필과 필요한 API 확인"]
-    Promote["개발 앱은 관리자 검토 후 운영으로 승격"]
+    Promote["관리자 검토 후 PROD 승인 또는 직접 배포 앱 승격"]
 
     Start -->|"프로젝트와 등록을 한 번에"| Create --> Local
     Start -->|"직접 준비"| Starter --> Register
@@ -347,8 +348,8 @@ flowchart TD
 
 1. **앱을 준비하고 등록합니다.** [`gwctl apps create`](gateway-management-cli.md#스타터로-새-앱-프로젝트-만들기)로 새 프로젝트와 개발 앱을 한 번에 만들 수 있습니다. 직접 준비하려면 [스타터](../apps/starter-template/README.md)를 복사하거나 기존 프로젝트를 사용하고 `gwctl apps add` 또는 `/gw/dev`에서 등록합니다. 셀프서비스 권한이 없다면 관리자에게 요청합니다. `app.config.json`의 `app`은 레지스트리 ID와 `/app/<app>/`의 기준입니다. 백엔드를 사용할 때만 카탈로그와 앱의 허용 API 목록을 설정합니다.
 2. **로컬에서 개발합니다.** `npm ci`로 의존성을 설치하고 `node scripts/app-config.mjs validate`로 설정을 검증한 뒤 `npm run dev`를 실행합니다. 예를 들어 `http://localhost:5175/app/starter/`를 열어 연결을 승인합니다. 화면은 로컬 Vite에서 보되 로그인 사용자 정보와 API 요청은 게이트웨이를 거칩니다. 앱 코드에 토큰이나 시크릿을 넣지 않습니다.
-3. **두 배포 경로 중 하나를 사용합니다.** `npm run verify` 후 [클라우드 배포](#선택-경로-개발-앱-클라우드-배포)에서는 앱 소스를 커밋하고 `gwctl apps deploy`를 실행합니다. 대상과 권한은 서버에서 정하고 Worker가 연결까지 처리합니다. [직접 배포](app-deployment-guide.md#7-새-앱-배포)에서는 Azure 권한이 있는 운영자가 `scripts/deploy.ps1`로 배포하고 `deploy.fqdn`을 확인해 `staticUpstream`을 갱신합니다. 직접 배포에서만 ACA 앱 이름이 앱 ID와 같습니다.
-4. **연결을 확인한 뒤 필요하면 승격합니다.** 멤버 또는 관리자가 로그인한 브라우저에서 `/app/<app>/`과 정적 자산·필요한 API를 확인합니다. 준비된 개발 앱은 관리자가 운영으로 승격합니다. 앱 추가나 연결 변경만으로 앱 매니저를 다시 배포하지 않습니다.
+3. **두 배포 경로 중 하나를 사용합니다.** `npm run verify` 후 [클라우드 배포](#선택-경로-개발-앱-클라우드-배포)에서는 앱 소스를 커밋하고 `gwctl apps deploy`를 실행합니다. 대상과 권한은 서버에서 정하고 Worker가 STAGE를 갱신합니다. [직접 배포](app-deployment-guide.md#7-새-앱-배포)에서는 Azure 권한이 있는 운영자가 `scripts/deploy.ps1`로 배포하고 `deploy.fqdn`을 확인해 `staticUpstream`을 갱신합니다.
+4. **연결을 확인합니다.** 관리 앱은 `/app/<app>-stage/`, 직접 배포 앱은 `/app/<app>/`에서 정적 자산과 API를 확인한 뒤 관리자가 운영 전환을 결정합니다.
 
 ### 로컬 페어링에서 일어나는 일
 
@@ -400,7 +401,7 @@ sequenceDiagram
 | 로그인과 접근 설정은 어디에 있는가 | [`auth.mjs`](../gateway/src/auth.mjs), [`admin.mjs`](../gateway/src/admin.mjs), [`developer.mjs`](../gateway/src/developer.mjs), [개발 앱 설계](../docs/superpowers/specs/2026-12-08-gateway-developer-apps-design.md) |
 | 앱이 로컬·배포 환경에서 어떻게 실행되는가 | [Vite 설정](../apps/starter-template/vite.config.ts), [개발 플러그인](../apps/starter-template/packages/gateway-dev/README.md), [Dockerfile](../apps/starter-template/Dockerfile), [nginx 설정](../apps/starter-template/nginx.conf.template), [스타터 설계](../docs/superpowers/specs/2026-12-08-app-template-harness-design.md) |
 | CLI가 어느 API로 배포를 요청하는가 | [`gateway-cli/deployment.mjs`](../gateway-cli/deployment.mjs), [`deployment-api.mjs`](../gateway/src/deployment-api.mjs), [gwctl 매뉴얼](gateway-management-cli.md) |
-| 배포 상태·후보·연결을 누가 갱신하는가 | [`deployments.mjs`](../gateway/src/deployments.mjs), [`gateway-worker/job.mjs`](../gateway-worker/job.mjs), [`gateway-worker/worker.mjs`](../gateway-worker/worker.mjs), [`deployment-platform.bicep`](../infra/deployment-platform.bicep) |
+| 배포 상태·리비전·연결을 누가 갱신하는가 | [`deployments.mjs`](../gateway/src/deployments.mjs), [`gateway-worker/job.mjs`](../gateway-worker/job.mjs), [`gateway-worker/worker.mjs`](../gateway-worker/worker.mjs), [`deployment-platform.bicep`](../infra/deployment-platform.bicep) |
 | Azure에서 무엇을 생성하거나 재사용하는가 | [`gateway.bicep`](../infra/gateway.bicep), [`app.bicep`](../infra/app.bicep), [`registry.bicep`](../infra/registry.bicep), [인프라 README](../infra/README.md) |
 
-현재 구조는 공통 셸 `iframe`이나 별도 승인 워크플로, Redis 공유 세션을 사용하지 않습니다. CLI용 공개 앱 등록과 별개로 관리 API의 대상은 기존 Web 앱이며 별도의 관리 API 앱 등록은 필요하지 않습니다. 실제 구현과 검토만 한 대안을 구분하려면 [단일 게이트웨이 설계의 구현 현황](../docs/research/single-gateway-bff-local-dev-design.md#구현-현황)을 참고하세요.
+현재 구조는 공통 셸 `iframe`이나 Redis 공유 세션을 사용하지 않습니다. CLI용 공개 앱 등록과 별개로 관리 API의 대상은 기존 Web 앱이며 별도의 관리 API 앱 등록은 필요하지 않습니다. 실제 구현과 검토만 한 대안을 구분하려면 [단일 게이트웨이 설계의 구현 현황](../docs/research/single-gateway-bff-local-dev-design.md#구현-현황)을 참고하세요.

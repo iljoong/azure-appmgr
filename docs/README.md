@@ -11,10 +11,10 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
-| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/plans/2026-12-19-gwctl-aca-revisions.md) | 미구현 · 검증 대기 | `APPS_RESOURCE_GROUP` 선택, 내부 레이블·쓰기 보호 검증, 경로 분리, 전체 리비전 표시, 승인·복구, 삭제·이관. |
-| [2026-12-18 · 신규 테넌트 인프라 구축](superpowers/plans/2026-12-18-new-tenant-infra.md) | 수동 구축 절차·기본 개발 앱 배포 통합 구현 | [사전 결정표 및 직접 배포](../infra/SETUP-GUIDE.md), [기본 개발 앱 배포 모듈](../infra/deployment.bicep), [환경별 이력](../infra/environments/README.md), [공통 변경 목록](../infra/CHANGELOG.md). 신뢰 팀용 Worker·Task·Queue·Blob·배포 Table·RBAC를 기본 포함합니다. GitHub 미연동은 유지하며 빈 구독 기반 리소스 생성과 환경 선택 자동화는 후속 작업입니다. |
+| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/plans/2026-12-19-gwctl-aca-revisions.md) | 부분 구현 · Azure 검증 대기 | 고정 ACA 배포·승인·설정 롤백, 전체 리비전 표시와 관리자 통합 삭제. 자동 이관과 진행 중 요청 배출은 후속 작업입니다. |
+| [2026-12-18 · 신규 테넌트 인프라 구축](superpowers/plans/2026-12-18-new-tenant-infra.md) | 수동 구축 절차·기본 개발 앱 배포 통합 구현 | [사전 결정표 및 직접 배포](../infra/SETUP-GUIDE.md), [기본 개발 앱 배포 모듈](../infra/deployment.bicep), [환경별 이력](../infra/environments/README.md), [공통 변경 목록](../infra/CHANGELOG.md). 배포 권한과 그룹은 [현행 Worker 운영 절차](../manual/gateway-worker-guide.md)를 따릅니다. |
 | [2026-12-13 · gwctl Gateway 업로드 중계](superpowers/plans/2026-12-13-gwctl-gateway-upload.md) | 구현됨 | 개발 앱 소스를 인증된 Gateway를 통해 업로드할 수 있습니다. |
-| [2026-12-13 · gwctl 개발 앱 클라우드 배포](superpowers/plans/2026-12-13-gwctl-cloud-app-deployment.md) | 신뢰 팀 공유 모드 구현(선택) | Gateway가 고정 ACR Task에 빌드를 제출하고 작업자가 [공용 `test-app-rg`](../infra/README.md#개발-앱-공용-그룹-전환)의 후보를 검증한 뒤 연결합니다. 앱을 보존할 때와 [이전 그룹을 폐기할 때](../infra/README.md#이전-후보-그룹-폐기)의 절차를 구분합니다. 게시는 관리자 승격으로 유지합니다. |
+| [2026-12-13 · gwctl 개발 앱 클라우드 배포](superpowers/plans/2026-12-13-gwctl-cloud-app-deployment.md) | 대체됨 | 후보 ACA 생성과 두 배포 모드는 폐기됐습니다. 신규 작업은 고정 ACA 계획을 따릅니다. |
 | [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/plans/2026-12-13-member-directory.md) | 구현됨 | 관리자 디렉터리 탭·영속 저장, 선택적 Graph UPN 조회와 앱 멤버 + 선택·× 삭제 UX. 코드·DOM 검증 완료, Azure 배포와 Graph 역할 부여는 별도입니다. |
 | [2026-12-04 · Azure Container Apps 배포](superpowers/plans/2026-12-04-azure-container-apps-deployment.md) | 대체됨 | 단독 Dashboard Node 서버 배포 계획. 현행은 게이트웨이와 독립 정적 앱을 배포합니다. |
 | [2026-12-04 · BFF 게이트웨이](superpowers/plans/2026-12-04-bff-gateway.md) | 대체됨 | BFF는 유지되지만 정적 라우트 설정, Dashboard 중계, 초기 로컬 실행 방식은 레지스트리·페어링으로 대체되었습니다. |
@@ -29,8 +29,8 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
-| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 미구현 · 검증 대기 | `/app/{app}-stage/` 미리보기, 관리자 승인·롤백 버튼, 개발 앱 유지와 전체 리비전 조회, 통합 삭제. |
-| [2026-12-13 · gwctl 개발 앱 클라우드 배포 명세](superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md) | 부분 구현 | SAS·Gateway 중계 업로드, 후보 ACA와 Table ETag 기반 연결 전환·롤백을 지원합니다. 앱별 Azure 권한 격리·ACA 단독 작성 보장은 없으며 영속 GUID 기반 식별은 향후 연구입니다. |
+| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 부분 구현 · Azure 검증 대기 | `/app/{app}-stage/` 미리보기, 관리자 승인·롤백, 승인 후 개발 앱 유지. |
+| [2026-12-13 · gwctl 개발 앱 클라우드 배포 명세](superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md) | 대체됨 | 업로드 계약은 유지하며 배포 권한과 전환은 고정 ACA 명세로 대체했습니다. |
 | [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/specs/2026-12-13-member-directory-design.md) | 구현됨 | 파일/Table 영속 디렉터리·ETag·관리자 API·Graph 조회 신뢰 경계와 기존 멤버 보존 규칙. |
 | [2026-12-04 · BFF 게이트웨이 설계](superpowers/specs/2026-12-04-bff-gateway-design.md) | 대체됨 | 중앙 로그인과 토큰 처리는 유지합니다. 앱·API 프록시와 로컬 개발은 후속 설계를 따릅니다. |
 | [2026-12-07 · 앱 레지스트리·로컬 개발 페어링 설계](superpowers/specs/2026-12-07-gateway-app-registry-design.md) | 구현됨 | 파일·Azure Table Storage 레지스트리, 정적 앱·API 라우팅 분리, 로컬 페어링. |
@@ -44,7 +44,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
-| [ACA 이름 고정과 리비전 자동 배포](research/aca-fixed-app-name-revision-rollout.md) | 미구현 · 선행 검증 대기 | 앱 ID 이름 고정과 ACA 리비전 전환을 위한 동시 수정 방안, 검증 조건, 구현 후보 백로그입니다. 현행 `gwc-…` 경로는 유지합니다. |
+| [ACA 이름 고정과 리비전 자동 배포](research/aca-fixed-app-name-revision-rollout.md) | 부분 구현 · 선행 검증 대기 | 동시 쓰기 보호 검증 조건을 참고합니다. 실제 활성화 전 환경별 검증이 필요합니다. |
 | [Gateway·gwctl·Worker의 TypeScript 도입 검토](research/typescript-adoption-analysis.md) | 미구현 | 스타터는 이미 TypeScript를 사용합니다. Gateway·gwctl·Worker는 `.mjs`를 유지하면서 핵심 계약부터 정적 타입 검사를 추가하고, 효과를 확인한 뒤 부분 전환을 검토하는 방안입니다. |
 | [공통 셸과 로컬 클라이언트 연동](research/gateway-common-shell-local-client.md) | 미채택 | iframe·`postMessage` 브리지와 HTML 셸 주입 대신 개발 페어링·Vite 프록시를 선택했습니다. |
 | [단일 Gateway BFF와 독립 앱 개발·배포](research/single-gateway-bff-local-dev-design.md) | 부분 구현 | 독립 앱 호스팅·페어링·개발 앱 관리는 구현되었습니다. 네 단계 수명주기, 별도 승인 워크플로, Redis 세션은 미구현입니다. |

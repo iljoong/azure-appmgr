@@ -20,6 +20,8 @@ if ($LASTEXITCODE -ne 0) { throw 'app.config.json validation failed.' }
 $AppName = Get-Config 'app'
 $ResourceGroup = Get-Config 'deploy.resourceGroup'
 $EnvironmentName = Get-Config 'deploy.environmentName'
+$EnvironmentResourceGroup = Get-Config 'deploy.environmentResourceGroup'
+if (-not $EnvironmentResourceGroup) { $EnvironmentResourceGroup = $ResourceGroup }
 $RegistryName = Get-Config 'deploy.registryName'
 $PullIdentityId = Get-Config 'deploy.pullIdentityId'
 $PullIdentityResourceGroup = Get-Config 'deploy.pullIdentityResourceGroup'
@@ -40,7 +42,7 @@ if ($PullIdentityId -notmatch '^/subscriptions/') {
     if ($LASTEXITCODE -ne 0 -or -not $PullIdentityId) { throw 'Managed Identity lookup failed.' }
 }
 
-$Location = az containerapp env show --name $EnvironmentName --resource-group $ResourceGroup --query location -o tsv
+$Location = az containerapp env show --name $EnvironmentName --resource-group $EnvironmentResourceGroup --query location -o tsv
 if ($LASTEXITCODE -ne 0 -or -not $Location) { throw 'ACA environment lookup failed.' }
 $RegistryResourceGroup = az acr show --name $RegistryName --query resourceGroup -o tsv
 if ($LASTEXITCODE -ne 0 -or -not $RegistryResourceGroup) { throw 'ACR lookup failed.' }
@@ -74,6 +76,7 @@ if ($LASTEXITCODE -ne 0 -or $Digest -notmatch '^sha256:[a-f0-9]{64}$') { throw '
 $Fqdn = az deployment group create --resource-group $ResourceGroup --mode Incremental `
     --template-file (Join-Path $PSScriptRoot '..\assets\app.bicep') `
     --parameters "appName=$AppName" "environmentName=$EnvironmentName" "location=$Location" `
+        "environmentResourceGroup=$EnvironmentResourceGroup" `
         "registryName=$RegistryName" "registryResourceGroup=$RegistryResourceGroup" `
         "pullIdentityId=$PullIdentityId" "imageDigest=$Digest" "workloadProfileName=$WorkloadProfileName" `
     --query properties.outputs.fqdn.value -o tsv

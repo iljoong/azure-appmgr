@@ -71,15 +71,20 @@ function parseSuffix(value) {
 
 function parseAppDeploy(env, deploymentEnv) {
   const setting = key => env[key]?.trim() || deploymentEnv[key]?.trim() || ''
-  const resourceGroup = setting('RESOURCE_GROUP_NAME')
-  const localPrefix = deploymentEnv.RESOURCE_GROUP_NAME?.trim() === resourceGroup ? deploymentEnv.PREFIX?.trim() : ''
+  const localGroup = deploymentEnv.RESOURCE_GROUP_NAME?.trim() || deploymentEnv.RESOURCE_GROUP?.trim()
+  const platform = env.RESOURCE_GROUP_NAME?.trim() || env.RESOURCE_GROUP?.trim() || localGroup || ''
+  const localPrefix = localGroup === platform ? deploymentEnv.PREFIX?.trim() : ''
+  const resourceGroup = (env.APPS_RESOURCE_GROUP ?? (localGroup === platform ? deploymentEnv.APPS_RESOURCE_GROUP : ''))?.trim() || platform
+  if (resourceGroup && (!/^[\w().-]{1,90}$/.test(resourceGroup) || resourceGroup.endsWith('.'))) fail('Invalid APPS_RESOURCE_GROUP.')
+  const separate = resourceGroup !== platform
   const prefix = env.PREFIX?.trim() || localPrefix
   return {
     resourceGroup,
+    ...(separate && { environmentResourceGroup: platform }),
     environmentName: setting('ACA_ENVIRONMENT_NAME'),
     registryName: setting('CONTAINER_REGISTRY_NAME'),
     pullIdentityId: setting('APP_PULL_IDENTITY_ID') || (prefix && resourceGroup ? `${prefix}-acr-pull-mi` : ''),
-    pullIdentityResourceGroup: setting('APP_PULL_IDENTITY_RESOURCE_GROUP'),
+    pullIdentityResourceGroup: setting('APP_PULL_IDENTITY_RESOURCE_GROUP') || (separate ? platform : ''),
     workloadProfileName: setting('APP_WORKLOAD_PROFILE_NAME'),
   }
 }
@@ -127,9 +132,13 @@ function parseDeployments(env, registry) {
   const task = env.DEPLOYMENT_ACR_TASK_ID, location = env.DEPLOYMENT_ACR_LOCATION
   if ((task || location) && (!/^\/subscriptions\/[a-f0-9-]{36}\/resourceGroups\/[\w().-]+\/providers\/Microsoft\.ContainerRegistry\/registries\/[a-z0-9]{5,50}\/tasks\/[\w-]+$/i.test(task) ||
     !location || !/^[a-z0-9]+$/.test(location))) fail('Invalid Gateway build Task or location.')
-  const trustedApps = env.DEPLOYMENT_TRUSTED_APPS === 'true'
-  if (trustedApps && !task) fail('Shared builds require a fixed Gateway build Task.')
-  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, ...(task && { task, location, trustedApps }),
+  const managed = env.DEPLOYMENT_MANAGED_APPS?.trim()
+  const names = managed ? managed.split(',').map(name => name.trim()) : []
+  if (names.some(name => !/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) ||
+    name.endsWith('-stage') || name === 'ikgw-build-input')) fail('Invalid DEPLOYMENT_MANAGED_APPS.')
+  const managedApps = new Set(env.DEPLOYMENT_ACA_CONDITIONS_VERIFIED === 'true' ? names : [])
+  if (managedApps.size && !task) fail('Managed deployments require a fixed Gateway build Task.')
+  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps,
     containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
 }
 

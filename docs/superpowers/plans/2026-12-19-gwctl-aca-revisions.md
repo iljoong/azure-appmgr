@@ -8,11 +8,13 @@
 
 **Tech Stack:** Node.js ESM, `node:test`, Azure Table/Queue, ACR Task, ACA Multiple, Bicep, 기존 Gateway HTML/JS.
 
-**Spec:** [승인된 설계 명세](../specs/2026-12-19-gwctl-aca-revisions-design.md) · 2026-12-19 · 미구현
+**Spec:** [설계 명세](../specs/2026-12-19-gwctl-aca-revisions-design.md) · 2026-12-19 · 부분 구현, Azure 인수 전
+
+**전환 상태:** Worker는 사전 준비된 ACA만 사용한다. 전체 리비전 목록, 표시 정보·API 복구, 관리자 통합 삭제와 신규 요청 차단을 구현했다. 자동 이관, 진행 중 요청 배출, 비활성 리비전 자동 재활성화와 보존 정리는 남아 있다. 아래 체크리스트는 인수 완료 기준이다. 운영 전 [기존 설치 이관](../../../manual/gateway-worker-guide.md#기존-설치-이관)과 1b 검증이 필요하다.
 
 ## Global Constraints
 
-- 앱별 명시적 전환만 허용한다. 기본은 기존 후보 방식이며 미전환 앱의 승인·삭제 의미를 바꾸지 않는다. 신규 앱의 대상 그룹 규칙은 배포 방식과 무관하게 공통 적용한다.
+- Gateway와 Worker 양쪽의 `DEPLOYMENT_MANAGED_APPS`에 명시한 앱만 활성화한다. 빈 목록 또는 `DEPLOYMENT_ACA_CONDITIONS_VERIFIED` 미검증 시 자동 배포를 차단한다. 기존 서비스와 직접 등록 앱은 유지하지만 이전 후보 생성 경로로 복귀하지 않는다.
 - 내부 ingress, `prod`/`stage`, 명시적 리비전명, 운영 100%. `latestRevision`이나 외부 공개로 우회하지 않는다.
 - 관리형 앱의 개발·운영 권한은 독립적이다. CLI에 관리자 권한이나 ARM 자격 증명을 추가하지 않는다.
 - 명령은 저장소 루트 기준이다. 각 단계에서 지정한 테스트를 먼저 추가하고 같은 명령으로 실패 원인과 구현 후 통과를 확인한 뒤 해당 파일만 커밋한다.
@@ -29,16 +31,16 @@
 
 ### 1a. 모든 신규 앱의 리소스 그룹 선택
 
-**파일:** `infra/.env.example`, `infra/{deployment,deployment-platform,trusted-app-group,gateway,app}.bicep`, `gateway/src/{config,developer}.mjs`, `gateway-worker/azure.mjs`, `infra/{README,SETUP-GUIDE}.md`, `gateway-worker/test/azure.test.mjs`, `gateway/src/developer.test.mjs`.
+**파일:** `infra/.env.example`, `infra/{deployment,deployment-platform,apps-group,gateway,app}.bicep`, `gateway/src/{config,developer}.mjs`, `gateway-worker/azure.mjs`, `infra/{README,SETUP-GUIDE}.md`, `gateway-worker/test/azure.test.mjs`, `gateway/src/developer.test.mjs`.
 
 - [ ] `node --test gateway-worker/test/azure.test.mjs gateway/src/developer.test.mjs`에 전용 그룹 지정, 누락·빈 값·공백의 공통 그룹 대체, 잘못된 이름·타 구독·기존 매핑 불일치 거부 사례를 추가하고 현재 `test-app-rg` 고정 조건의 실패를 확인한다.
 - [ ] 환경별 `.env`의 `APPS_RESOURCE_GROUP?.trim() || RESOURCE_GROUP?.trim()`을 배포 입력 `appsResourceGroupName`으로 전달한다. 이름만 허용한다. 공통 그룹이 선택되면 기존 그룹을 재사용하고 별도 그룹은 없을 때만 준비한다. 환경 식별용 `RESOURCE_GROUP`은 변경하지 않는다.
-- [ ] `trusted-app-group.bicep`의 고정 이름과 Worker의 하드코딩된 비교를 함께 교체한다. 선택한 그룹의 전체 ARM ID를 `DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID`와 고정 ACA 대상 및 RBAC에 일관되게 적용한다. 신뢰된 배포 설정과 대조하고 요청 본문에서 대상을 받지 않는다. 이전 그룹은 기존 매핑 확인에만 사용한다.
+- [x] `apps-group.bicep`에서 선택한 그룹의 전체 ARM ID를 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`와 고정 ACA 대상 및 RBAC에 일관되게 적용한다. 요청 본문에서 대상을 받지 않는다.
 - [ ] 직접 배포 `app.config.json`과 배포 명령도 앱 대상 그룹을 사용하되 ACA 환경·ACR·pull ID의 원본 그룹은 보존한다. 두 설정의 Bicep `what-if`에서 앱·역할 대상과 플랫폼 불변을 확인한다. 위 테스트 통과 후 커밋한다.
 
 ### 1b. 비운영 검증과 중단 기준
 
-**대상:** [선행 연구](../../research/aca-fixed-app-name-revision-rollout.md), `gateway-worker/azure.mjs`, `infra/deployment-platform.bicep`, `infra/trusted-app-group.bicep`.
+**대상:** [선행 연구](../../research/aca-fixed-app-name-revision-rollout.md), `gateway-worker/azure.mjs`, `infra/deployment-platform.bicep`, `infra/apps-group.bicep`.
 
 - [ ] [환경 선택 규칙](../../../infra/environments/README.md)에 따라 테넌트·구독·그룹을 대조한다. 운영과 분리된 폐기 가능 앱, 실제 Worker ID와 사용할 ARM API 버전을 기록한다.
 - [ ] REV-01~03의 생성 충돌·오래된 쓰기·외부 작성자 시험을 템플릿, ingress, 활성화, 삭제에 적용한다. 조건부 변경이 보장되지 않는 작업은 검증된 단독 작성자 및 긴급 인계 절차 없이는 불허한다.
@@ -69,14 +71,14 @@
 
 ### 4. STAGE 전용 배포와 CLI 결과
 
-**파일:** `gateway/src/{deployments,deployment-api,deployment-azure}.mjs`, `gateway-worker/{job,worker,azure}.mjs`, 신규 `gateway-worker/release.mjs`, `gateway-cli/deployment.mjs`, `infra/{deployment,deployment-platform}.bicep`.
+**파일:** `gateway/src/{deployments,deployment-api,deployment-azure}.mjs`, `gateway-worker/{job,worker,azure}.mjs`, `gateway-cli/deployment.mjs`, `infra/{deployment,deployment-platform}.bicep`.
 
 - [ ] `gateway-worker/test/{job,worker,azure}.test.mjs`에서 A→B 미게시 배포의 `assert.equal(defaultRevision, 'A')`, `assert.equal(stageRevision, 'B')`를 검사한다. 동명 충돌·구세대·검사 실패·큐 재전달 시 운영 쓰기 0건을 확인한다. `gateway-cli/deployment.test.mjs`에는 승인 후 재배포와 미리보기 URL 표시 사례를 넣는다.
 - [ ] `node --test gateway-worker/test/*.test.mjs gateway-cli/deployment.test.mjs gateway/src/deployments.test.mjs`에서 새 계약 실패를 확인한다.
-- [ ] 기존 빌드·접수·잠금은 유지하고 `runRelease(job, store, cloud): Promise<void>`로 관리형 작업만 분기한다. `job`은 저장된 ID·종류·세대·행위자·기대 버전으로 재구성한다. 대상 그룹과 승인된 전체 ARM ID를 대조하고 앱명 규칙·환경·소유·관리 ID·FQDN을 검사한다.
+- [x] `runDeployment`는 저장된 작업 종류·행위자·앱 ETag·대상 ARM ID를 확인한다. 알 수 없는 작업은 거부하고 Gateway만 고정 Task에 빌드를 제출한다.
 - [ ] `deploy`는 배포 ID에서 안정적인 리비전 접미사를 만들고 digest와 설정 버전을 저장한다. 이전 가중치를 고정해 후보를 검사한 뒤 `stage`만 갱신한다. 첫 생성은 초기본을 고정한다. 원격 쓰기 전 의도를 저장하고 재개 시 이름·digest·실제 상태가 모두 맞아야 성공 처리한다.
-- [ ] 관리형 성공 결과에 `previewUrl: '/app/orders-stage/'` 형식의 경로를 추가하고 CLI가 선택한 Gateway 기준 STAGE 링크를 표시하도록 한다. 기존 `appPath`는 운영 경로이며 미게시 앱에는 생략한다. 기존 후보 응답은 그대로 둔다.
-- [ ] 같은 명령 통과 및 기존 `pilot` 회귀 없음 확인 후 커밋한다.
+- [x] 관리형 성공 결과에 `previewUrl: '/app/orders-stage/'` 형식의 경로를 추가한다. `appPath`는 게시된 앱의 운영 경로다.
+- [x] 허용 목록 밖의 앱과 폐기된 작업이 자동으로 배포되지 않음을 확인한다.
 
 ### 5. 관리자 승인·롤백
 
@@ -86,7 +88,7 @@
 - [ ] `node --test gateway/src/admin.test.mjs gateway-worker/test/release.test.mjs`로 기존 `ALREADY_LIVE` 및 전환 부재를 확인한다.
 - [ ] 관리자 앱 행에 **[승인] [롤백]** 버튼을 나란히 렌더링한다. 최초 승인 후에도 유지하고 유효한 변경 후보 또는 직전 운영본 부재 시 해당 버튼만 비활성화한다. 진행 중·상태 불일치 시 둘 다 잠근다. 확인창에 현재/대상 리비전과 STAGE 영향을 표시한다. DOM 테스트로 취소 시 요청 0건, 확인 시 해당 작업 1건, 완료 후 목록 갱신과 개발자 화면 버튼 부재를 검증한다.
 - [ ] 관리형 `POST /gw/api/apps/{app}/promote`와 `/rollback`에서 `If-Match`, `revision`, `digest`, `configVersion`을 대조한다. 최초 공개 정책은 명시 입력한다. 관리자 화면에 전후 대상과 접근 범위를 표시하고 202 작업 ID로 `GET /gw/api/apps/{app}/operations/{id}`를 조회한다.
-- [ ] `runRelease`의 `promote`/`rollback`은 세대 잠금 아래 최신 권한과 대상을 재검사한다. 승인 시 이전 PROD와 교환하고 최초만 STAGE가 PROD를 참조한다. 복구는 직전 성공 전환에서 이전 설정과 대상을 읽어 재활성화·검사한다. 별도 STAGE는 보존한다.
+- [ ] `runDeployment`의 `promote`/`rollback`은 앱 잠금 아래 대상과 ETag를 재검사한다. 승인 시 이전 PROD와 교환하고 최초만 STAGE가 PROD를 참조한다. 복구는 직전 성공 전환에서 이전 설정과 대상을 읽어 재활성화·검사한다. 별도 STAGE는 보존한다.
 - [ ] 차단·배출 → ingress 교환 → 재조회·검사 → ETag로 게시 스냅샷과 전환 ID 확정 순으로 진행한다. 전환 ID가 가리키는 불변 기록만 복구 근거로 쓴다. 결과 불명은 `needsOperator`, 안전한 실패만 조건부 복원한다.
 - [ ] 같은 테스트에서 실패 후 재개해도 전환 이력이 한 번만 확정되는지 확인하고 커밋한다.
 
@@ -97,8 +99,8 @@
 - [ ] 두 페이지에 활성·비활성·실패·레이블 없음·0 replica를 분산한다. `assert.equal(snapshot.items.length, 5)`, `assert.deepEqual(afterPageError.items, snapshot.items)`와 비멤버 404, 최초 빈 상태, 승인 후 목록 유지 및 새로고침을 검증한다.
 - [ ] `node --test gateway-worker/test/azure.test.mjs gateway/src/{deployments,developer}.test.mjs`로 조회 부재를 확인한다.
 - [ ] `readRevisionSnapshot(resourceId, generation): Promise<{observedAt, items}>`은 비활성 포함 전체 페이지를 순회한다. 전후 ingress와 세대가 일치해야 새 스냅샷을 공개한다. Table 행 한도를 피하도록 항목별 저장 후 완성본 포인터만 교체한다.
-- [ ] 작업 종료 및 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202, 중복 병합)에서 수집한다. `GET /gw/api/dev/apps/{app}/revisions`는 권한 확인 후 `observedAt`, `status`, `items`만 반환한다. 실패하면 이전본을 `stale`, 이전본도 없으면 `error`로 구분한다.
-- [ ] 앱별 펼치기·새로고침과 제한된 상태 조회를 추가한다. 명세의 모든 열을 생성 역순·이름순으로 표시하고 실제 역할 불일치와 마지막 관측 시각을 알린다. 접으면 조회를 중단한다. 개발자 화면에 변경 버튼을 추가하지 않는다.
+- [x] 작업 종료 및 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202, 중복 병합)에서 수집한다. `GET /gw/api/dev/apps/{app}/revisions`는 권한 확인 후 `observedAt`, `status`, `items`만 반환한다. 실패하면 이전본을 `stale`, 이전본도 없으면 `error`로 구분한다.
+- [x] 앱별 펼치기·새로고침과 제한된 상태 조회를 추가한다. 명세의 모든 열을 생성 역순·이름순으로 표시하고 실제 역할 불일치와 마지막 관측 시각을 알린다. 접으면 조회를 중단한다. 개발자 화면에 변경 버튼을 추가하지 않는다.
 - [ ] 같은 테스트 및 브라우저에서 승인 직후와 새 배포 후 역할·가중치·행 수를 ACA 원본과 대조한 뒤 커밋한다.
 
 ### 7. 삭제·이관·단계적 인수

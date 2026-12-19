@@ -3,6 +3,7 @@ targetScope = 'resourceGroup'
 
 param appName string
 param environmentName string
+param environmentResourceGroup string = resourceGroup().name
 @description('Location of the existing Container Apps environment, not the resource group.')
 param location string
 param registryName string
@@ -22,6 +23,7 @@ param pinnedTraffic TrafficWeight[] = []
 
 resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: environmentName
+  scope: resourceGroup(environmentResourceGroup)
 }
 
 resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' existing = {

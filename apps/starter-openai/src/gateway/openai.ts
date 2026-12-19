@@ -1,5 +1,5 @@
 import OpenAI, { APIConnectionError, APIError, APIUserAbortError } from 'openai'
-import { ApiError, codeCopy, describeError, loginFallback, readJson, resolveDeps, safeLoginUrl, type GatewayDeps } from './client'
+import { ApiError, appBase, codeCopy, describeError, loginFallback, readJson, resolveDeps, safeLoginUrl, type GatewayDeps } from './client'
 
 // 게이트웨이가 사용자 세션을 확인하고 관리 ID 토큰으로 바꿔 전달하므로 브라우저에는 비밀 값이 없다.
 // SDK가 요구하는 apiKey 자리 값은 게이트웨이와 gateway-dev가 업스트림 전달 전에 제거한다.
@@ -7,7 +7,7 @@ const PLACEHOLDER_KEY = 'gateway-managed'
 
 export function createOpenAIClient(deps: GatewayDeps & { origin?: string } = {}): OpenAI {
   const { fetchImpl, navigate, location } = resolveDeps(deps)
-  const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`
+  const base = appBase(location.pathname)
   const origin = deps.origin ?? window.location.origin
 
   const gatewayFetch: typeof fetch = async (input, init) => {

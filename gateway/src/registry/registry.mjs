@@ -14,6 +14,10 @@ export function isMember(app, user) {
 }
 
 export function canDevelop(app, user) {
+  if (app.managed || app.release) {
+    const dev = projectDevelopment(app)
+    return Boolean(dev && canManageDevApp(dev, user))
+  }
   return isAdmin(user) || isMember(app, user)
 }
 
@@ -25,12 +29,26 @@ export const canManageDevApp = (app, user, { oidOnly = false } = {}) => app.stag
 export function canAccess(app, user) {
   if (!app.enabled) return false
   if (app.stage === 'dev') return canDevelop(app, user)
-  return app.access === 'all' || canDevelop(app, user)
+  return app.access === 'all' || isAdmin(user) || isMember(app, user)
 }
+
+export function projectDevelopment(app) {
+  if (app?.stage === 'dev') return app
+  if (app?.stage === 'live' && app.release?.development) {
+    return { ...app.release.development, app: app.app, stage: 'dev', etag: app.etag }
+  }
+}
+
+export const isManagedApp = (app, deployments) => Boolean(app?.release || deployments?.managedApps?.has(app?.app))
 
 const unavailable = () => Object.assign(new Error('registry unavailable'), { code: 'REGISTRY_UNAVAILABLE' })
 export const serializeStoredApp = app => ({ ...app, staticUpstream: app.staticUpstream?.href ?? null })
-export const serializeApp = app => ({ ...serializeStoredApp(app), members: app.members.map(memberLabel).filter(Boolean) })
+export function serializeApp(app) {
+  const result = serializeStoredApp(app)
+  delete result.release
+  result.members = app.members.map(memberLabel).filter(Boolean)
+  return result
+}
 export function toStored(record) {
   const stored = { ...record }
   delete stored.etag
@@ -189,6 +207,7 @@ export function createRegistry({ store, ttlMs = 30_000, loadTimeoutMs = 5_000, n
     },
     async createApp(input, actor) {
       const record = validateApp({ ...input, updatedAt: undefined, updatedBy: actor }, validateOptions)
+      if (record.app.endsWith('-stage')) throw Object.assign(new Error('Reserved app alias'), { code: 'INVALID_APP', field: 'app' })
       await mutate(async () => { record.etag = await store.createApp(toStored(serializeStoredApp(record))) }, c => c.apps.set(record.app, record))
       return record
     },

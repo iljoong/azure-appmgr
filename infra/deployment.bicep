@@ -1,6 +1,6 @@
 targetScope = 'resourceGroup'
 
-@description('Default trusted-team cloud deployment infrastructure. Existing Gateway, registry Storage and ACA environment are preserved.')
+@description('Deployment infrastructure for explicitly managed Container Apps.')
 @minLength(1)
 @maxLength(21)
 param prefix string
@@ -12,6 +12,10 @@ param registryResourceGroup string = resourceGroup().name
 @allowed(['rbac', 'abac'])
 param registryPermissionMode string
 param gatewayPrincipalId string
+param gatewayAppName string
+param appsResourceGroupName string = ''
+param deploymentManagedApps string = ''
+param deploymentAcaConditionsVerified bool = false
 @description('Full resource ID of the dedicated application image-pull identity.')
 param pullIdentityId string
 param workerIdentityName string = '${prefix}-worker-mi'
@@ -116,9 +120,10 @@ module platform 'deployment-platform.bicep' = {
     registryLoginServer: acrAccess.outputs.loginServer
     taskResourceId: task.outputs.taskId
     workerImage: workerImage
-    pilotEnabled: true
-    gatewaySubmitsBuild: true
-    trustedAppBuilds: true
+    gatewayAppName: gatewayAppName
+    appsResourceGroupName: appsResourceGroupName
+    deploymentManagedApps: deploymentManagedApps
+    deploymentAcaConditionsVerified: deploymentAcaConditionsVerified
   }
   dependsOn: [
     environmentAccess
@@ -133,7 +138,7 @@ output gatewayBuild object = {
   taskId: task.outputs.taskId
   location: acrAccess.outputs.location
 }
-output trustedAppBuilds bool = true
+output appsResourceGroupId string = platform.outputs.appsResourceGroupId
 output workerIdentityId string = workerIdentity.id
 output workerJobName string = jobName
 output taskId string = task.outputs.taskId

@@ -9,7 +9,7 @@ const ann = { username: 'ann@example.org', oid: '11111111-1111-1111-1111-1111111
 const bob = { upn: 'bob@example.org', oid: '22222222-2222-2222-2222-222222222222' }
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)) }
 
-async function setup(t, { developer = false, failOptions = false, optionsResponse } = {}) {
+async function setup(t, { developer = false, failOptions = false, optionsResponse, managed = false } = {}) {
   const user = { ...ann, roles: developer ? ann.roles : ['Gateway.Admin'] }
   const html = developer ? developerPage(user) : adminPage(user)
   const dom = new JSDOM(html, { url: 'http://localhost:8080/gw/admin', runScripts: 'outside-only' })
@@ -18,6 +18,7 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
   window.confirm = () => true
   window.CSS = { escape: value => value }
   const app = { app: 'sample', displayName: 'Sample', description: '', members: [ann.username], apis: [], access: 'members', stage: developer ? 'dev' : 'live', enabled: true, etag: '"app-1"' }
+  if (managed) Object.assign(app, { managed, stage: 'dev', previewPath: '/app/sample-stage/', revisions: { stageRevision: 'sample--a', allowed: true } })
   let directory = { members: [bob], etag: '"dir-1"', graphEnabled: false }
   const requests = []
   window.fetch = async (path, options = {}) => {
@@ -35,6 +36,9 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
     }
     if (path.endsWith('/apis')) return Response.json([])
     if (path.endsWith('/apps')) return Response.json([app])
+    if (path.endsWith('/revisions')) return Response.json({ status: 'stale', observedAt: '2026-12-19', items: [
+      { name: 'sample--a', roles: ['STAGE'], weight: 0, replicas: 0, provisioningState: 'Failed' },
+    ] })
     if (method === 'PUT') Object.assign(app, body, { etag: '"app-2"' })
     return Response.json(app)
   }
@@ -44,6 +48,50 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
   await settle()
   return { window, document: window.document, requests, app }
 }
+
+test('developer inventory expands with stale rows and keeps the preview after saving', async t => {
+  const { document, window, requests } = await setup(t, { managed: true, developer: true })
+  const button = [...document.querySelectorAll('#apps button')].find(b => b.textContent === '리비전')
+  button.click()
+  await settle()
+  assert.match(document.querySelector('#apps').textContent, /이전 목록.*sample--a.*STAGE.*0%.*Failed/s)
+  assert.equal(requests.filter(r => r.path.endsWith('/revisions/refresh')).length, 1)
+  button.click()
+  document.querySelector('#apps button[data-key]').click()
+  document.getElementById('editor').dispatchEvent(new window.Event('submit', { cancelable: true }))
+  await settle()
+  assert.equal(document.querySelector('#apps a[title="미리보기"]').getAttribute('href'), '/app/sample-stage/')
+})
+
+test('first approval selects production members independently and supports disabled publication', async t => {
+  const { document, window, requests } = await setup(t, { managed: true })
+  const dialog = document.getElementById('promote-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  document.getElementById('dev-apps-tab').click()
+  const approve = [...document.querySelectorAll('#dev-apps button')].find(b => b.textContent === '승인')
+  approve.click()
+  await settle()
+  document.getElementById('promote-access').value = 'members'
+  document.getElementById('promote-access').dispatchEvent(new window.Event('change'))
+  await settle()
+  document.getElementById('promote-cancel').click()
+  assert.equal(requests.filter(r => r.path.endsWith('/promote')).length, 0)
+  approve.click()
+  await settle()
+  assert.equal(document.getElementById('promote-form').checkValidity(), true)
+  document.getElementById('promote-access').value = 'members'
+  document.getElementById('promote-access').dispatchEvent(new window.Event('change'))
+  await settle()
+  const members = document.getElementById('promote-members')
+  assert.equal(members.selectedOptions.length, 0)
+  members.value = bob.upn
+  document.getElementById('promote-enabled').checked = false
+  document.getElementById('promote-form').dispatchEvent(new window.Event('submit', { cancelable: true }))
+  await settle()
+  assert.deepEqual(requests.filter(r => r.path.endsWith('/promote')).map(r => r.body),
+    [{ revision: 'sample--a', access: 'members', members: [bob.upn], enabled: false }])
+})
 
 test('developer edit column opens the app preview in a separate tab without publishing', async t => {
   const { document } = await setup(t, { developer: true })

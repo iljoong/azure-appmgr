@@ -72,7 +72,7 @@ async function fixture(t) {
         if (path.endsWith('/logs')) return Response.json({events:[{status:'queued',at:'2026-01-01T00:00:00.000Z',internalUrl:'secret-SAS'}],nextCursor:'4'})
         if (path.endsWith('/'+id)) {
           if (${interrupt}) setTimeout(() => process.kill(process.pid,'SIGINT'), 100)
-          return Response.json({deploymentId:id,status:${JSON.stringify(terminal)},uploadUrl:'secret-SAS'})
+          return Response.json({deploymentId:id,status:${JSON.stringify(terminal)},previewUrl:'/app/${app}-stage/',uploadUrl:'secret-SAS'})
         }
         throw Error('unexpected path')
       }
@@ -195,6 +195,7 @@ test('wait succeeds only on success, failed outcomes remain JSON, reads reconnec
     const result = run(args, { terminal })
     assert.equal(result.status, code, result.stderr)
     assert.equal(JSON.parse(result.stdout).status, terminal)
+    if (terminal === 'succeeded') assert.equal(JSON.parse(result.stdout).previewUrl, `/app/${app}-stage/`)
     assert.doesNotMatch(result.stdout, /secret-SAS/)
     assert.equal(result.requests.at(-1).path, `/gw/api/dev/deployments/${id}`)
   }

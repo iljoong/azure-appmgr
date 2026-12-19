@@ -1,6 +1,6 @@
 # gwctl 개발 앱 클라우드 배포 명세
 
-상태: **신뢰 팀 공유 배포 구현, 기본 비활성**. 앱별 Azure 권한 격리와 후보 ACA의 단독 작성 보장은 제공하지 않는다. [리서치](../../research/gwctl-cloud-app-deployment.md) · [구현 및 검증 범위](../plans/2026-12-13-gwctl-cloud-app-deployment.md).
+상태: **대체됨 · 보관용**. 아래는 이전 후보 배포 방식의 기록이다. [고정 ACA 명세](2026-12-19-gwctl-aca-revisions-design.md)와 [이관 절차](../../../manual/gateway-worker-guide.md#기존-설치-이관)를 따른다.
 
 ## 목표와 검증 기준선
 

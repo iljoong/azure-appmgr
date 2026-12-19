@@ -72,7 +72,32 @@ export function validateApp(input, { staticUpstreamSuffix, now = () => new Date(
   const updatedAt = input.updatedAt ?? now().toISOString()
   const updatedBy = input.updatedBy ?? ''
   if (typeof updatedAt !== 'string' || typeof updatedBy !== 'string') throw fail('INVALID_APP', 'updatedAt', 'must be a string')
-  return { app, displayName, description, icon, iconColor, enabled, access, stage, members, apis, staticUpstream, updatedAt, updatedBy }
+  const record = { app, displayName, description, icon, iconColor, enabled, access, stage, members, apis, staticUpstream, updatedAt, updatedBy }
+  if (input.release != null) {
+    const release = input.release
+    const invalid = field => fail('INVALID_APP', `release.${field}`, 'invalid release')
+    if (typeof release !== 'object' || Array.isArray(release)) throw invalid('stageRevision')
+    for (const field of ['stageRevision', 'prodRevision', 'previousRevision', 'stageDigest']) {
+      if (release[field] != null && (typeof release[field] !== 'string' || !release[field])) throw invalid(field)
+    }
+    if (release.stageUpstream != null) {
+      const target = parseUrl(release.stageUpstream, () => invalid('stageUpstream'))
+      const suffix = staticUpstreamSuffix && `.${staticUpstreamSuffix.replace(/^\./, '')}`
+      if (target.protocol !== 'https:' || target.port || target.pathname !== '/' ||
+          !(target.hostname.startsWith(`${app}.internal.`) || target.hostname.startsWith(`${app}---stage.internal.`)) ||
+          (suffix && !target.hostname.endsWith(suffix))) throw invalid('stageUpstream')
+    }
+    record.release = { ...release }
+    if (stage === 'live') {
+      const dev = release.development
+      if (!dev || typeof dev !== 'object' || Array.isArray(dev) || (dev.app && dev.app !== app)) throw invalid('development')
+      record.release.development = validateApp({
+        ...dev, app, stage: 'dev', access: 'members', staticUpstream: null, release: undefined,
+        updatedAt: dev.updatedAt ?? updatedAt, updatedBy: dev.updatedBy ?? updatedBy,
+      }, { staticUpstreamSuffix, now })
+    }
+  }
+  return record
 }
 
 function validateApiUrl(value, field) {

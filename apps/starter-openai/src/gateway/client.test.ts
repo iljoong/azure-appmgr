@@ -30,6 +30,8 @@ describe('apiFetch', () => {
       const deep = { pathname: '/app/sample/x/y', search: '' }
       await apiFetch('api/example-api/v1/items', undefined, { fetchImpl, location: deep })
       expect(fetchImpl.mock.calls[0][0]).toBe('/app/sample/api/example-api/v1/items')
+      await apiFetch('api/example-api/v1/items', undefined, { fetchImpl, location: { pathname: '/app/sample-stage/x/y', search: '' } })
+      expect(fetchImpl.mock.calls[1][0]).toBe('/app/sample-stage/api/example-api/v1/items')
     } finally {
       vi.unstubAllEnvs()
     }

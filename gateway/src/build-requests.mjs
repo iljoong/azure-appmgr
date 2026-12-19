@@ -1,15 +1,17 @@
 import { appFromDeploymentId } from './deployment-api.mjs'
 import { guid, matchesOid } from './registry/members.mjs'
 
-export async function submitGatewayBuild({ row, table, task, location, trustedApps = false, getApp, credential, fetcher = fetch }) {
+export async function submitGatewayBuild({ row, table, task, location, managedApps, getApp, credential, fetcher = fetch }) {
   const { app, deploymentId: id } = row
-  if ((!trustedApps && app !== 'test-starter') || app === 'ikgw-build-input' || row.partitionKey !== app || row.rowKey !== id || appFromDeploymentId(id) !== app ||
+  if (!managedApps?.has(app) || row.operation !== 'deploy' || app === 'ikgw-build-input' || row.partitionKey !== app || row.rowKey !== id || appFromDeploymentId(id) !== app ||
     row.status !== 'building' || !row.gatewayBuildRequested || row.runId || !guid.test(row.requesterOid) ||
     !(Date.parse(row.leaseUntil) > Date.now()) || row.blobName !== `${id}.tar.gz` || !/^"0x[0-9a-f]+"$/i.test(row.sourceEtag)) return
   const lock = await table.getEntity(app, 'active')
   if (lock.deploymentId !== id || lock.gatewayBuildId || !lock.etag || lock.etag === '*') return
   const current = await getApp(app)
-  if (current?.app !== app || current.stage !== 'dev' || !matchesOid(current.members, row.requesterOid)) return
+  if (current?.app !== app || !row.appEtag || current.etag !== row.appEtag) return
+  const development = current.stage === 'dev' ? current : current.release?.development
+  if (!development || !matchesOid(development.members, row.requesterOid)) return
   const { token } = await credential.getToken('https://management.azure.com/.default')
   // Claim once before the ARM write. A timeout is not permission to submit a second run.
   await table.updateEntity({ partitionKey: app, rowKey: 'active', gatewayBuildId: id }, 'Merge', { etag: lock.etag })

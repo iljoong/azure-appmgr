@@ -1,6 +1,6 @@
 targetScope = 'resourceGroup'
 
-@description('Opt-in resources only. Deploy after publishing the worker and trusted build-input images and reviewing RBAC.')
+@description('Deploy after publishing the worker and build-input images and reviewing RBAC.')
 @minLength(2)
 @maxLength(31)
 param jobName string
@@ -15,12 +15,12 @@ param workerIdentityName string
 param pullIdentityId string
 param registryLoginServer string
 param taskResourceId string
-@description('Dedicated group for single-app pilots. For migration to trusted test-app-rg, pass the previous group ID to recognize existing slots only.')
-param candidateResourceGroupId string = ''
-@description('Enable candidate processing (legacy pilot flag). Trusted mode accepts registered development apps, not only test-starter.')
-param pilotEnabled bool = false
-param gatewaySubmitsBuild bool = false
-param trustedAppBuilds bool = false
+@minLength(1)
+param gatewayAppName string
+@description('Same-subscription group name, not an ARM ID. Blank uses the platform group.')
+param appsResourceGroupName string = ''
+param deploymentManagedApps string = ''
+param deploymentAcaConditionsVerified bool = false
 @description('ACR hosting the worker image, if different from the app build registry.')
 param workerRegistryLoginServer string = registryLoginServer
 @description('Full worker image reference pinned by sha256 digest.')
@@ -65,12 +65,19 @@ resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: environmentName
 }
 
-var useTrustedGroup = pilotEnabled && gatewaySubmitsBuild && trustedAppBuilds
-module trustedGroup 'trusted-app-group.bicep' = if (useTrustedGroup) {
+var appsGroupName = empty(trim(appsResourceGroupName)) ? resourceGroup().name : trim(appsResourceGroupName)
+var platformNames = [toLower(trim(gatewayAppName)), toLower(jobName), toLower(environmentName)]
+var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contains(platformNames, toLower(trim(app)))))
+  ? fail('A managed app ID conflicts with a platform resource name.')
+  : deploymentManagedApps
+
+module appsGroup 'apps-group.bicep' = {
   scope: subscription()
   name: 'appmgr-group-${uniqueString(resourceGroup().id, jobName)}'
   params: {
     location: location
+    appsResourceGroupName: appsGroupName
+    managedApps: deploymentAcaConditionsVerified && !empty(trim(managedApps)) ? map(split(managedApps, ','), app => trim(app)) : []
     workerPrincipalId: workerIdentity.properties.principalId
   }
 }
@@ -101,10 +108,8 @@ resource inputReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
     principalId: taskPrincipalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: blobReader
-    conditionVersion: gatewaySubmitsBuild ? '2.0' : null
-    condition: gatewaySubmitsBuild
-      ? (trustedAppBuilds ? '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'*.tar.gz\'' : '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'test-starter.*.tar.gz\'')
-      : null
+    conditionVersion: '2.0'
+    condition: '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'*.tar.gz\''
   }
 }
 
@@ -179,11 +184,9 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_ACA_LOCATION', value: environment.location }
             { name: 'DEPLOYMENT_PULL_IDENTITY_ID', value: pullIdentityId }
             { name: 'DEPLOYMENT_ACA_DOMAIN', value: environment.properties.defaultDomain }
-            { name: 'DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID', value: useTrustedGroup ? trustedGroup!.outputs.groupId : candidateResourceGroupId }
-            ...(useTrustedGroup && !empty(candidateResourceGroupId) ? [{ name: 'DEPLOYMENT_PREVIOUS_RESOURCE_GROUP_ID', value: candidateResourceGroupId }] : [])
-            { name: 'DEPLOYMENT_PILOT_ENABLED', value: pilotEnabled ? 'true' : 'false' }
-            ...(gatewaySubmitsBuild ? [{ name: 'DEPLOYMENT_BUILD_SUBMITTER', value: 'gateway' }] : [])
-            { name: 'DEPLOYMENT_TRUSTED_APPS', value: trustedAppBuilds ? 'true' : 'false' }
+            { name: 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID', value: appsGroup.outputs.groupId }
+            { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+            { name: 'DEPLOYMENT_ACA_CONDITIONS_VERIFIED', value: deploymentAcaConditionsVerified ? 'true' : 'false' }
           ]
         }
       ]
@@ -193,3 +196,4 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
 
 output deploymentQueueUrl string = queueUrl
 output deploymentUploadContainerUrl string = uploadUrl
+output appsResourceGroupId string = appsGroup.outputs.groupId

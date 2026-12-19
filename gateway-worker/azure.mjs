@@ -1,7 +1,6 @@
 import { parse } from 'parse5'
 import { ContainerRegistryClient, KnownContainerRegistryAudience } from '@azure/container-registry'
 import { fail, validDigest, validId } from './worker.mjs'
-import { candidateName } from './pilot.mjs'
 
 const acrApi = '2025-03-01-preview', acaApi = '2025-01-01'
 const check = (v, code = 'INVALID_CONFIGURATION') => { if (!v) throw fail(code); return v }
@@ -71,11 +70,17 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   check(new RegExp(`${rg}Microsoft\\.App/managedEnvironments/[\\w-]+$`, 'i').test(environment))
   check(new RegExp(`${rg}Microsoft\\.ManagedIdentity/userAssignedIdentities/[\\w-]+$`, 'i').test(pull))
   check(/^[a-z0-9][a-z0-9-]*\.azurecr\.io$/.test(registry) && /^[a-z0-9.-]+\.azurecontainerapps\.io$/.test(domain))
-  const location = check(env.DEPLOYMENT_ACA_LOCATION)
+  const group = env.DEPLOYMENT_APPS_RESOURCE_GROUP_ID
+  check(/^\/subscriptions\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/resourceGroups\/[\w().-]{1,90}$/i.test(group) &&
+    !group.endsWith('.') && sameId(group.split('/')[2], environment.split('/')[2]))
+  check(env.DEPLOYMENT_ACA_CONDITIONS_VERIFIED === 'true', 'ACA_PRECONDITIONS_UNVERIFIED')
+  const managed = new Set((env.DEPLOYMENT_MANAGED_APPS ?? '').split(',').map(s => s.trim()))
+  for (const name of managed) check(/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) &&
+    !name.endsWith('-stage') && name !== 'ikgw-build-input')
   const registryId = task.slice(0, task.toLowerCase().lastIndexOf('/tasks/'))
   const targetId = app => {
-    check(/^[a-z][a-z0-9-]{0,29}[a-z0-9]$/.test(app), 'INVALID_DEPLOYMENT')
-    return `${environment.split(/\/managedEnvironments\//i)[0]}/containerApps/${app}`
+    check(managed.has(app), 'APP_NOT_AUTHORIZED')
+    return `${group}/providers/Microsoft.App/containerApps/${app}`
   }
   const host = name => `${name}.internal.${domain}`
   const taskRunId = r => {
@@ -90,7 +95,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   }
   async function arm(id, version, { method = 'GET', body, headers = {}, optional = false } = {}) {
     const token = await credential.getToken('https://management.azure.com/.default')
-    const res = await fetcher(`https://management.azure.com${id}?api-version=${version}`, {
+    const res = await fetcher(`https://management.azure.com${id}${version ? `?api-version=${version}` : ''}`, {
       method, redirect: 'error', signal: AbortSignal.timeout(45000),
       headers: { Authorization: `Bearer ${token.token}`, 'Content-Type': 'application/json', ...headers },
       ...(body && { body: JSON.stringify(body) }),
@@ -101,7 +106,6 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     const json = await res.json()
     return { ...json, etag: res.headers.get('etag') ?? json.etag }
   }
-  const writable = () => check(env.DEPLOYMENT_ACA_CONDITIONS_VERIFIED === 'true', 'ACA_PRECONDITIONS_UNVERIFIED')
   const conditional = etag => { check(tag(etag), 'TARGET_CHANGED'); return { 'If-Match': etag } }
   async function readApp(r) {
     const id = targetId(r.app), cur = await arm(id, acaApi, { optional: true })
@@ -114,81 +118,37 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       c.activeRevisionsMode === 'Multiple' && ing?.external === false && !ing.allowInsecure && ing.targetPort === 8080 &&
       ing.fqdn === host(r.app) && p.template?.containers?.length === 1 && p.template.containers[0].name === r.app &&
       !p.template.initContainers?.length && !p.template.volumes?.length && tag(cur.etag), 'UNSAFE_TARGET')
-    return { id, etag: cur.etag, upstream: `https://${ing.fqdn}`, revision: p.latestRevisionName, traffic: ing.traffic,
-      tags: cur.tags ?? {}, origin: cur.tags?.['appmgr-origin'], change: cur.tags?.['appmgr-change'] }
+    return { id, etag: cur.etag, upstream: `https://${ing.fqdn}`, stageUpstream: `https://${host(`${r.app}---stage`)}`,
+      revision: p.latestRevisionName, traffic: ing.traffic, template: p.template, ready: p.provisioningState === 'Succeeded',
+      tags: cur.tags ?? {}, change: cur.tags?.['appmgr-change'] }
   }
-  const changeTags = async (r, etag, step) => {
+  async function patch(r, etag, step, properties) {
+    const headers = conditional(etag)
     const cur = await readApp(r)
-    check(cur && cur.etag === etag, 'TARGET_CHANGED')
-    return { ...cur.tags, 'appmgr-change': `${r.deploymentId}/${step}` }
-  }
-  const group = env.DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID
-  const previousGroup = env.DEPLOYMENT_PREVIOUS_RESOURCE_GROUP_ID
-  const trustedApps = env.DEPLOYMENT_TRUSTED_APPS === 'true'
-  if (trustedApps) check(group && env.DEPLOYMENT_BUILD_SUBMITTER === 'gateway')
-  let pilot
-  if (group) {
-    const shared = environment.split(/\/providers\//i)[0]
-    const subscription = shared.split('/')[2]
-    const localGroup = g => /^\/subscriptions\/[a-f0-9-]{36}\/resourceGroups\/[\w().-]+$/i.test(g) &&
-      sameId(g.split('/')[2], subscription)
-    check(localGroup(group) && env.DEPLOYMENT_PILOT_ENABLED === 'true' &&
-      (trustedApps ? sameId(group, `/subscriptions/${subscription}/resourceGroups/test-app-rg`) : !sameId(group, shared)))
-    if (previousGroup) check(trustedApps && localGroup(previousGroup))
-    const candidateId = (g, name) => `${g}/providers/Microsoft.App/containerApps/${name}`
-    const address = id => {
-      const name = candidateName(id)
-      return { name, id: candidateId(group, name), upstream: `https://${host(name)}` }
-    }
-    pilot = {
-      address,
-      matchesPriorTarget(marker, resourceId) {
-        const { id, name } = address(marker)
-        return sameId(resourceId, id) || Boolean(previousGroup && sameId(resourceId, candidateId(previousGroup, name)))
-      },
-      async create(r, digest) {
-        const { id, name } = address(r.deploymentId)
-        check((r.app === 'test-starter' || trustedApps) && r.deploymentId.split('.')[0] === r.app && r.app !== 'ikgw-build-input' && validDigest(digest), 'INVALID_DEPLOYMENT')
-        await arm(id, acaApi, { method: 'PUT', body: { location, tags: { 'appmgr-origin': r.deploymentId },
-          identity: { type: 'UserAssigned', userAssignedIdentities: { [pull]: {} } }, properties: {
-            environmentId: environment, configuration: { activeRevisionsMode: 'Single',
-              ingress: { external: false, allowInsecure: false, targetPort: 8080, transport: 'auto' },
-              registries: [{ server: registry, identity: pull }] },
-            template: { revisionSuffix: 'pilot', containers: [{ name, image: `${registry}/${r.app}@${digest}`,
-              resources: { cpu: 0.25, memory: '0.5Gi' }, probes: [{ type: 'Readiness', httpGet: { path: '/healthz', port: 8080 } }] }],
-              scale: { minReplicas: 0, maxReplicas: 1 } },
-          } } })
-      },
-      async inspect(r, digest) {
-        const { id, name } = address(r.deploymentId)
-        const cur = await arm(id, acaApi, { optional: true })
-        if (!cur) return null
-        const p = cur.properties, c = p?.configuration, ing = c?.ingress
-        check(sameId(cur.id, id) && cur.tags?.['appmgr-origin'] === r.deploymentId, 'TARGET_NOT_OWNED')
-        check(!['Failed', 'Canceled'].includes(p?.provisioningState), 'CANDIDATE_FAILED')
-        if (p?.provisioningState !== 'Succeeded') return { ready: false }
-        const ids = Object.keys(cur.identity?.userAssignedIdentities ?? {})
-        check(sameId(p.environmentId ?? p.managedEnvironmentId, environment) && c.activeRevisionsMode === 'Single' &&
-          cur.identity.type === 'UserAssigned' && ids.length === 1 && sameId(ids[0], pull) &&
-          c.registries?.length === 1 && sameId(c.registries[0].identity, pull) && c.registries[0].server === registry &&
-          ing?.external === false && !ing.allowInsecure && ing.targetPort === 8080 && ing.fqdn === host(name) &&
-          !p.template.initContainers?.length && !p.template.volumes?.length && p.template.containers?.length === 1 &&
-          p.template.containers[0].name === name && p.template.containers[0].image === `${registry}/${r.app}@${digest}`, 'UNSAFE_TARGET')
-        return { ready: p.latestReadyRevisionName === `${name}--pilot` && p.latestRevisionName === p.latestReadyRevisionName }
-      },
-      probe: r => verifySite(address(r.deploymentId).upstream, r.app, fetcher),
-    }
+    check(cur?.ready && cur.etag === etag, 'TARGET_CHANGED')
+    const tags = { ...cur.tags, 'appmgr-change': `${r.deploymentId}/${step}` }
+    await arm(cur.id, acaApi, { method: 'PATCH', headers, body: { tags, properties: properties(cur) } })
   }
   return {
-    pilot,
-    trustedApps,
-    gatewayBuild: env.DEPLOYMENT_BUILD_SUBMITTER === 'gateway',
     registry, targetId, app: readApp,
-    async startRun(r) {
-      const resource = await arm(registryId, '2023-07-01')
-      check(resource.location && resource.properties?.loginServer === registry, 'INVALID_CONFIGURATION')
-      await arm(taskRunId(r), acrApi, { method: 'PUT', headers: { 'If-None-Match': '*' },
-        body: { location: resource.location, properties: { runRequest: request(r) } } })
+    async removeApp(r, etag) {
+      await arm(targetId(r.app), acaApi, { method: 'DELETE', headers: conditional(etag) })
+    },
+    async listRevisions(r) {
+      const path = `${targetId(r.app)}/revisions`
+      let next = `${path}?api-version=${acaApi}`
+      const seen = new Set(), items = []
+      while (next) {
+        const url = new URL(next, 'https://management.azure.com')
+        check(url.origin === 'https://management.azure.com' && !url.username && !url.password &&
+          sameId(url.pathname, path) && !seen.has(url.href), 'INVALID_REVISION_PAGE')
+        seen.add(url.href)
+        const page = await arm(url.pathname + url.search)
+        check(Array.isArray(page.value) && (page.nextLink == null || typeof page.nextLink === 'string'), 'INVALID_REVISION_PAGE')
+        items.push(...page.value)
+        next = page.nextLink
+      }
+      return items
     },
     async findRun(r, { preflight = false } = {}) {
       const id = taskRunId(r), taskRun = await arm(id, acrApi, { optional: true })
@@ -209,30 +169,15 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       const client = acrClient ?? new ContainerRegistryClient(`https://${registry}`, credential, { audience: KnownContainerRegistryAudience.AzureResourceManagerPublicCloud })
       return (await client.getRepository(app).getArtifact(run).getManifestProperties()).digest
     },
-    async candidate(r, digest, revision, old, etag) {
-      writable()
-      check(validDigest(digest) && revision.startsWith(`${r.app}--`), 'INVALID_DEPLOYMENT')
-      const id = targetId(r.app), template = {
-        revisionSuffix: revision.slice(r.app.length + 2),
-        containers: [{ name: r.app, image: `${registry}/${r.app}@${digest}`, resources: { cpu: 0.25, memory: '0.5Gi' },
-          probes: [{ type: 'Readiness', httpGet: { path: '/healthz', port: 8080 } }] }], scale: { minReplicas: 1, maxReplicas: 2 },
-      }
-      if (old) return arm(id, acaApi, { method: 'PATCH', headers: conditional(etag),
-        body: { tags: await changeTags(r, etag, 'candidate'), properties: { template } } })
-      await arm(id, acaApi, { method: 'PUT', headers: { 'If-None-Match': '*' }, body: {
-        location, tags: { 'appmgr-origin': r.deploymentId, 'appmgr-change': `${r.deploymentId}/candidate` },
-        identity: { type: 'UserAssigned', userAssignedIdentities: { [pull]: {} } }, properties: {
-          environmentId: environment, template, configuration: { activeRevisionsMode: 'Multiple',
-            ingress: { external: false, allowInsecure: false, targetPort: 8080, transport: 'auto', traffic: [{ latestRevision: true, weight: 100 }] },
-            registries: [{ server: registry, identity: pull }] },
-        },
-      } })
+    async createRevision(r, digest, revision, etag) {
+      check(validDigest(digest) && revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'INVALID_DEPLOYMENT')
+      await patch(r, etag, 'revision', ({ template }) => ({ template: {
+        ...template, revisionSuffix: revision.slice(r.app.length + 2),
+        containers: [{ ...template.containers[0], image: `${registry}/${r.app}@${digest}` }],
+      } }))
     },
     async traffic(r, traffic, etag, step) {
-      const headers = conditional(etag)
-      writable()
-      await arm(targetId(r.app), acaApi, { method: 'PATCH', headers,
-        body: { tags: await changeTags(r, etag, step), properties: { configuration: { ingress: { traffic } } } } })
+      await patch(r, etag, step, () => ({ configuration: { ingress: { traffic } } }))
     },
     async revision(r, revision) {
       check(revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'UNSAFE_TARGET')
@@ -241,10 +186,16 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       const p = resource.properties
       check(sameId(resource.id, id) && resource.name === revision && p.fqdn === host(revision), 'UNSAFE_TARGET')
       check(!['Failed', 'ProvisioningFailed'].includes(p.provisioningState) &&
-        !['Failed', 'ActivationFailed'].includes(p.runningState), 'CANDIDATE_FAILED')
-      return { ready: p.active === true && p.healthState === 'Healthy' && p.provisioningState === 'Provisioned' &&
+        !['Failed', 'ActivationFailed'].includes(p.runningState), 'REVISION_FAILED')
+      return { active: p.active, ready: p.active === true && p.healthState === 'Healthy' && p.provisioningState === 'Provisioned' &&
         ['Running', 'RunningAtMaxScale'].includes(p.runningState) && p.template?.containers?.length === 1, image: p.template?.containers?.[0]?.image }
     },
-    probe: (r, revision) => verifySite(`https://${host(revision)}`, r.app, fetcher),
+    async probe(r, revision) {
+      const origin = `https://${host(revision)}`
+      await verifySite(origin, r.app, fetcher)
+      await verifySite(origin, `${r.app}-stage`, fetcher)
+    },
+    probeRoute: (r, { label, preview }) => verifySite(`https://${host(label ? `${r.app}---stage` : r.app)}`,
+      preview ? `${r.app}-stage` : r.app, fetcher),
   }
 }

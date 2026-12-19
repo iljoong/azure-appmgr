@@ -13,7 +13,7 @@ async function listen(server) {
 const publicOrigin = new URL('https://gw.example.io')
 
 // The front server dispatches like the gateway: parseAppPath, then static or api proxying.
-async function withServers(upstreamHandler, run, { timeoutMs, maxBodyBytes, basePath = '' } = {}) {
+async function withServers(upstreamHandler, run, { timeoutMs, maxBodyBytes, basePath = '', previewApp } = {}) {
   const upstream = createServer(upstreamHandler)
   const upstreamUrl = await listen(upstream)
   const target = new URL(upstreamUrl + basePath)
@@ -23,7 +23,7 @@ async function withServers(upstreamHandler, run, { timeoutMs, maxBodyBytes, base
     if (parsed.kind === 'api') {
       await proxyRequest(req, res, { target, rest: parsed.rest, search: url.search, token: 'tok', maxBodyBytes, timeoutMs, rewriteBase: `/app/${parsed.app}/api/${parsed.api}` })
     } else {
-      await proxyRequest(req, res, { target, rest: parsed.rest, search: url.search, forwarded: { prefix: `/app/${parsed.app}`, publicOrigin }, maxBodyBytes, timeoutMs })
+      await proxyRequest(req, res, { target, rest: parsed.rest, search: url.search, forwarded: { prefix: `/app/${parsed.app}`, publicOrigin }, maxBodyBytes, timeoutMs, previewApp })
     }
   })
   const frontUrl = await listen(front)
@@ -168,6 +168,23 @@ test('rewrites static redirects only for same-origin absolute urls', async () =>
     assert.equal((await get('/b')).headers.get('location'), null)
     assert.equal((await get('/c')).headers.get('location'), '/app/todos/abs?z=1#h')
   })
+})
+
+test('STAGE retains its alias on static requests and redirects, including relative locations', async () => {
+  await withServers((req, res) => {
+    const locations = {
+      '/app/orders-stage/path/one': '/app/orders/next?q=1#part',
+      '/app/orders-stage/path/two': '/app/orders-stage/next',
+      '/app/orders-stage/path/three': 'next',
+    }
+    res.writeHead(302, { location: locations[req.url] ?? '/missing' })
+    res.end()
+  }, async front => {
+    const get = async name => (await fetch(`${front}/app/orders-stage/path/${name}`, { redirect: 'manual' })).headers.get('location')
+    assert.equal(await get('one'), '/app/orders-stage/next?q=1#part')
+    assert.equal(await get('two'), '/app/orders-stage/next')
+    assert.equal(await get('three'), '/app/orders-stage/path/next')
+  }, { previewApp: 'orders' })
 })
 
 test('maps api redirects from the upstream path into the api prefix', async () => {

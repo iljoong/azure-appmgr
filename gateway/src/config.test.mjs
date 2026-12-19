@@ -12,6 +12,16 @@ const base = {
   REGISTRY_FILE: 'registry.json',
 }
 
+test('direct deployment separates the app group from the environment and pull identity', () => {
+  const env = { ...base, RESOURCE_GROUP: 'platform', APPS_RESOURCE_GROUP: ' apps ' }
+  const { appDeploy } = loadConfig(env)
+  assert.equal(appDeploy.resourceGroup, 'apps')
+  assert.equal(appDeploy.environmentResourceGroup, 'platform')
+  assert.equal(appDeploy.pullIdentityResourceGroup, 'platform')
+  assert.equal(loadConfig({ ...env, APPS_RESOURCE_GROUP: '  ' }).appDeploy.resourceGroup, 'platform')
+  assert.throws(() => loadConfig({ ...env, APPS_RESOURCE_GROUP: '/subscriptions/other' }), /APPS_RESOURCE_GROUP/)
+})
+
 test('defaults', () => {
   const config = loadConfig(base)
   assert.equal(config.redirectUri, 'https://gw.example.io/auth/callback')
@@ -35,6 +45,15 @@ test('cloud deployments are opt-in and require a managed identity and private cr
     AZURE_CLIENT_ID: '11111111-1111-1111-1111-111111111111', DEPLOYMENTS_ENABLED: 'true',
     DEPLOYMENT_QUEUE_URL: 'https://acct.queue.core.windows.net/builds',
     DEPLOYMENT_UPLOAD_CONTAINER_URL: 'https://acct.blob.core.windows.net/upload' }
+  assert.equal(loadConfig(env).deployments.managedApps.size, 0)
+  const enabled = { ...env, DEPLOYMENT_MANAGED_APPS: 'orders, shop', DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'true' }
+  assert.throws(() => loadConfig(enabled), /Task/)
+  enabled.DEPLOYMENT_ACR_TASK_ID = `/subscriptions/${env.AZURE_CLIENT_ID}/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/buildacr/tasks/build`
+  enabled.DEPLOYMENT_ACR_LOCATION = 'koreacentral'
+  assert.deepEqual([...loadConfig(enabled).deployments.managedApps], ['orders', 'shop'])
+  assert.equal(loadConfig({ ...enabled, DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'false' }).deployments.managedApps.size, 0)
+  assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_MANAGED_APPS: '*' }), /MANAGED_APPS/)
+  assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_MANAGED_APPS: 'orders,' }), /MANAGED_APPS/)
   assert.equal(loadConfig(env).deployments.queueUrl, env.DEPLOYMENT_QUEUE_URL)
   assert.equal(loadConfig(env).deployments.tableName, 'deployments')
   const isolated = { ...env, DEPLOYMENT_TABLE_NAME: 'relay012345abcdef',
