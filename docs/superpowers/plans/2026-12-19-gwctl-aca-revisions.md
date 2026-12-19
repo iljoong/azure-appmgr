@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- 앱별 명시적 전환만 허용한다. 기본은 기존 후보 방식이며 미전환 앱의 승인·삭제 의미를 바꾸지 않는다.
+- 앱별 명시적 전환만 허용한다. 기본은 기존 후보 방식이며 미전환 앱의 승인·삭제 의미를 바꾸지 않는다. 신규 앱의 대상 그룹 규칙은 배포 방식과 무관하게 공통 적용한다.
 - 내부 ingress, `prod`/`stage`, 명시적 리비전명, 운영 100%. `latestRevision`이나 외부 공개로 우회하지 않는다.
 - 관리형 앱의 개발·운영 권한은 독립적이다. CLI에 관리자 권한이나 ARM 자격 증명을 추가하지 않는다.
 - 명령은 저장소 루트 기준이다. 각 단계에서 지정한 테스트를 먼저 추가하고 같은 명령으로 실패 원인과 구현 후 통과를 확인한 뒤 해당 파일만 커밋한다.
@@ -27,7 +27,16 @@
 
 ---
 
-### 1. 비운영 검증과 중단 기준
+### 1a. 모든 신규 앱의 리소스 그룹 선택
+
+**파일:** `infra/.env.example`, `infra/{deployment,deployment-platform,trusted-app-group,gateway,app}.bicep`, `gateway/src/{config,developer}.mjs`, `gateway-worker/azure.mjs`, `infra/{README,SETUP-GUIDE}.md`, `gateway-worker/test/azure.test.mjs`, `gateway/src/developer.test.mjs`.
+
+- [ ] `node --test gateway-worker/test/azure.test.mjs gateway/src/developer.test.mjs`에 전용 그룹 지정, 누락·빈 값·공백의 공통 그룹 대체, 잘못된 이름·타 구독·기존 매핑 불일치 거부 사례를 추가하고 현재 `test-app-rg` 고정 조건의 실패를 확인한다.
+- [ ] 환경별 `.env`의 `APPS_RESOURCE_GROUP?.trim() || RESOURCE_GROUP?.trim()`을 배포 입력 `appsResourceGroupName`으로 전달한다. 이름만 허용한다. 공통 그룹이 선택되면 기존 그룹을 재사용하고 별도 그룹은 없을 때만 준비한다. 환경 식별용 `RESOURCE_GROUP`은 변경하지 않는다.
+- [ ] `trusted-app-group.bicep`의 고정 이름과 Worker의 하드코딩된 비교를 함께 교체한다. 선택한 그룹의 전체 ARM ID를 `DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID`와 고정 ACA 대상 및 RBAC에 일관되게 적용한다. 신뢰된 배포 설정과 대조하고 요청 본문에서 대상을 받지 않는다. 이전 그룹은 기존 매핑 확인에만 사용한다.
+- [ ] 직접 배포 `app.config.json`과 배포 명령도 앱 대상 그룹을 사용하되 ACA 환경·ACR·pull ID의 원본 그룹은 보존한다. 두 설정의 Bicep `what-if`에서 앱·역할 대상과 플랫폼 불변을 확인한다. 위 테스트 통과 후 커밋한다.
+
+### 1b. 비운영 검증과 중단 기준
 
 **대상:** [선행 연구](../../research/aca-fixed-app-name-revision-rollout.md), `gateway-worker/azure.mjs`, `infra/deployment-platform.bicep`, `infra/trusted-app-group.bicep`.
 
@@ -46,15 +55,17 @@
 - [ ] 개발 목록·설정·멤버·페어링·위임 정책이 개발 투영을 사용하도록 한다. 관리형 주소와 소유 필드 수정은 차단한다. 두 저장소의 조건부 쓰기 후에도 세대가 유지되어야 한다.
 - [ ] 같은 테스트와 `node --test gateway/src/{management-api,dev-sessions}.test.mjs` 통과 후 커밋한다.
 
-### 3. 호스트별 요청 격리
+### 3. 같은 호스트의 `-stage` 별칭과 미리보기
 
-**파일:** `gateway/src/{server,auth,sessions,config,proxy}.mjs`, `infra/gateway.bicep`, `gateway/src/server.test.mjs`.
+**파일:** `gateway/src/{server,proxy,developer,registry/validate,registry/registry}.mjs`, `gateway/public/admin.js`, `gateway/src/{server,proxy,developer}.test.mjs`, `apps/{starter-template,starter-openai}/vite.config.ts` 및 각 `src/gateway/client.ts`.
 
-- [ ] 동일 `/app/orders/`에 대해 `assert.equal(prodBeforeApproval.status, 404)`, `assert.equal(stageForProdOnly.status, 403)`, `assert.equal(duringSwitch.status, 503)`을 추가한다. 위조 Host, 교차 쿠키·Origin, API 허용 목록 차이, 두 인스턴스의 캐시와 장기 요청을 포함한다.
-- [ ] `node --test gateway/src/server.test.mjs`로 현재 단일 호스트 처리의 실패를 확인한다.
-- [ ] `resolveSlot(host, config): 'prod'|'stage'|null`을 구현한다. `STAGE_PUBLIC_ORIGIN`에 별도 DNS·TLS·로그인 리디렉션을 등록하고 호스트 전용 쿠키와 캐시를 구분한다. 미리보기 호스트는 로그인과 앱 정적·API 경로만 허용한다.
+- [ ] `/app/orders/` 첫 승인 전 404, `/app/orders-stage/` 개발 멤버 200·운영 전용 사용자 403, 전환 중 503을 검증한다. 기존 동명 앱 충돌, 최대 길이 ID, 중복 접미사, 로그인 복귀, API 허용 목록 차이, 두 인스턴스 캐시와 장기 요청을 포함한다.
+- [ ] `node --test gateway/src/{server,proxy,developer}.test.mjs`로 현재 별칭 미지원과 미리보기 링크 불일치를 확인한다.
+- [ ] `parseAppPath`에서 공개 경로를 보존하고 `resolveSlot(publicName, registry): Promise<{app, slot, prefix}|null>`로 등록된 별칭만 원래 앱과 연결한다. 등록·이관 시 별칭을 예약한다. 인증·앱 조회는 원래 ID와 역할로, 로그인 복귀·forwarded prefix·API rewrite·캐시는 공개 경로로 처리한다.
+- [ ] `gateway/public/admin.js`의 기존 개발 앱 Preview 링크를 관리형 앱에 한해 `/app/${encodeURIComponent(key)}-stage/`로 지정한다. 미배포 시 비활성화하고 운영 홈·미전환 앱 링크는 유지한다.
+- [ ] 두 스타터의 지침을 읽고 Vite 자산·동적 import·클라이언트 라우터·API base가 현재 요청의 `/app/{공개 이름}/`를 사용하도록 한다. 동일 digest로 두 경로의 깊은 링크를 새로고침해 자산 및 API 요청이 상대 역할로 넘어가지 않는지 확인한다. 기존 고정 경로 빌드는 이관을 차단한다.
 - [ ] 관리형 요청마다 권위 행에서 역할·상태·접근을 검사한다. 요청 시작부터 응답 종료까지 강제 제한을 두고 Worker와 동일한 상한을 사용한다. 차단 확인 후 상한을 기다리기 전에는 ingress를 변경하지 않는다.
-- [ ] `node --test gateway/src/{server,auth,sessions,proxy}.test.mjs` 통과 후 커밋한다.
+- [ ] `node --test gateway/src/{server,developer,proxy}.test.mjs` 및 두 스타터의 경로 계약 테스트 통과 후 커밋한다.
 
 ### 4. STAGE 전용 배포와 CLI 결과
 
@@ -64,7 +75,7 @@
 - [ ] `node --test gateway-worker/test/*.test.mjs gateway-cli/deployment.test.mjs gateway/src/deployments.test.mjs`에서 새 계약 실패를 확인한다.
 - [ ] 기존 빌드·접수·잠금은 유지하고 `runRelease(job, store, cloud): Promise<void>`로 관리형 작업만 분기한다. `job`은 저장된 ID·종류·세대·행위자·기대 버전으로 재구성한다. 대상 그룹과 승인된 전체 ARM ID를 대조하고 앱명 규칙·환경·소유·관리 ID·FQDN을 검사한다.
 - [ ] `deploy`는 배포 ID에서 안정적인 리비전 접미사를 만들고 digest와 설정 버전을 저장한다. 이전 가중치를 고정해 후보를 검사한 뒤 `stage`만 갱신한다. 첫 생성은 초기본을 고정한다. 원격 쓰기 전 의도를 저장하고 재개 시 이름·digest·실제 상태가 모두 맞아야 성공 처리한다.
-- [ ] 관리형 성공 결과에 `previewUrl`을 추가하고 CLI가 STAGE 링크를 명시하도록 한다. 기존 `appPath`는 운영 경로이며 미게시 앱에는 생략한다. 기존 후보 응답은 그대로 둔다.
+- [ ] 관리형 성공 결과에 `previewUrl: '/app/orders-stage/'` 형식의 경로를 추가하고 CLI가 선택한 Gateway 기준 STAGE 링크를 표시하도록 한다. 기존 `appPath`는 운영 경로이며 미게시 앱에는 생략한다. 기존 후보 응답은 그대로 둔다.
 - [ ] 같은 명령 통과 및 기존 `pilot` 회귀 없음 확인 후 커밋한다.
 
 ### 5. 관리자 승인·롤백
@@ -73,6 +84,7 @@
 
 - [ ] 첫 승인 A, 승인 B, 배포 C, 롤백 순서로 `assert.deepEqual([prod, stage], ['A', 'C'])`를 검증한다. C가 없을 때는 `['A', 'B']`다. 오래된 승인, 권한 회수, 응답 유실, 설정 충돌, 검사 실패와 복원 중 외부 변경을 추가한다.
 - [ ] `node --test gateway/src/admin.test.mjs gateway-worker/test/release.test.mjs`로 기존 `ALREADY_LIVE` 및 전환 부재를 확인한다.
+- [ ] 관리자 앱 행에 **[승인] [롤백]** 버튼을 나란히 렌더링한다. 최초 승인 후에도 유지하고 유효한 변경 후보 또는 직전 운영본 부재 시 해당 버튼만 비활성화한다. 진행 중·상태 불일치 시 둘 다 잠근다. 확인창에 현재/대상 리비전과 STAGE 영향을 표시한다. DOM 테스트로 취소 시 요청 0건, 확인 시 해당 작업 1건, 완료 후 목록 갱신과 개발자 화면 버튼 부재를 검증한다.
 - [ ] 관리형 `POST /gw/api/apps/{app}/promote`와 `/rollback`에서 `If-Match`, `revision`, `digest`, `configVersion`을 대조한다. 최초 공개 정책은 명시 입력한다. 관리자 화면에 전후 대상과 접근 범위를 표시하고 202 작업 ID로 `GET /gw/api/apps/{app}/operations/{id}`를 조회한다.
 - [ ] `runRelease`의 `promote`/`rollback`은 세대 잠금 아래 최신 권한과 대상을 재검사한다. 승인 시 이전 PROD와 교환하고 최초만 STAGE가 PROD를 참조한다. 복구는 직전 성공 전환에서 이전 설정과 대상을 읽어 재활성화·검사한다. 별도 STAGE는 보존한다.
 - [ ] 차단·배출 → ingress 교환 → 재조회·검사 → ETag로 게시 스냅샷과 전환 ID 확정 순으로 진행한다. 전환 ID가 가리키는 불변 기록만 복구 근거로 쓴다. 결과 불명은 `needsOperator`, 안전한 실패만 조건부 복원한다.

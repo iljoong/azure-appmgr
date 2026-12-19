@@ -11,7 +11,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
-| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/plans/2026-12-19-gwctl-aca-revisions.md) | 미구현 · 검증 대기 | 내부 레이블·쓰기 보호 검증부터 전체 리비전 표시, 승인·복구, 삭제·이관까지의 구현 순서입니다. |
+| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/plans/2026-12-19-gwctl-aca-revisions.md) | 미구현 · 검증 대기 | `APPS_RESOURCE_GROUP` 선택, 내부 레이블·쓰기 보호 검증, 경로 분리, 전체 리비전 표시, 승인·복구, 삭제·이관. |
 | [2026-12-18 · 신규 테넌트 인프라 구축](superpowers/plans/2026-12-18-new-tenant-infra.md) | 수동 구축 절차·기본 개발 앱 배포 통합 구현 | [사전 결정표 및 직접 배포](../infra/SETUP-GUIDE.md), [기본 개발 앱 배포 모듈](../infra/deployment.bicep), [환경별 이력](../infra/environments/README.md), [공통 변경 목록](../infra/CHANGELOG.md). 신뢰 팀용 Worker·Task·Queue·Blob·배포 Table·RBAC를 기본 포함합니다. GitHub 미연동은 유지하며 빈 구독 기반 리소스 생성과 환경 선택 자동화는 후속 작업입니다. |
 | [2026-12-13 · gwctl Gateway 업로드 중계](superpowers/plans/2026-12-13-gwctl-gateway-upload.md) | 구현됨 | 개발 앱 소스를 인증된 Gateway를 통해 업로드할 수 있습니다. |
 | [2026-12-13 · gwctl 개발 앱 클라우드 배포](superpowers/plans/2026-12-13-gwctl-cloud-app-deployment.md) | 신뢰 팀 공유 모드 구현(선택) | Gateway가 고정 ACR Task에 빌드를 제출하고 작업자가 [공용 `test-app-rg`](../infra/README.md#개발-앱-공용-그룹-전환)의 후보를 검증한 뒤 연결합니다. 앱을 보존할 때와 [이전 그룹을 폐기할 때](../infra/README.md#이전-후보-그룹-폐기)의 절차를 구분합니다. 게시는 관리자 승격으로 유지합니다. |
@@ -29,7 +29,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
-| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 미구현 · 검증 대기 | 관리자 승인·롤백, 개발 앱 유지와 전체 리비전 조회, 통합 삭제. |
+| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 미구현 · 검증 대기 | `/app/{app}-stage/` 미리보기, 관리자 승인·롤백 버튼, 개발 앱 유지와 전체 리비전 조회, 통합 삭제. |
 | [2026-12-13 · gwctl 개발 앱 클라우드 배포 명세](superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md) | 부분 구현 | SAS·Gateway 중계 업로드, 후보 ACA와 Table ETag 기반 연결 전환·롤백을 지원합니다. 앱별 Azure 권한 격리·ACA 단독 작성 보장은 없으며 영속 GUID 기반 식별은 향후 연구입니다. |
 | [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/specs/2026-12-13-member-directory-design.md) | 구현됨 | 파일/Table 영속 디렉터리·ETag·관리자 API·Graph 조회 신뢰 경계와 기존 멤버 보존 규칙. |
 | [2026-12-04 · BFF 게이트웨이 설계](superpowers/specs/2026-12-04-bff-gateway-design.md) | 대체됨 | 중앙 로그인과 토큰 처리는 유지합니다. 앱·API 프록시와 로컬 개발은 후속 설계를 따릅니다. |
