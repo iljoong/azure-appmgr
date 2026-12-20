@@ -93,6 +93,8 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   const managed = new Set((env.DEPLOYMENT_MANAGED_APPS ?? '').split(',').map(s => s.trim()))
   for (const name of managed) check(/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) &&
     !name.endsWith('-stage') && name !== 'ikgw-build-input')
+  const cleanup = new Set((env.DEPLOYMENT_CLEANUP_APPS ?? '').split(',').map(s => s.trim()).filter(Boolean))
+  for (const name of cleanup) check(managed.has(name))
   const registryId = task.slice(0, task.toLowerCase().lastIndexOf('/tasks/'))
   const targetId = app => {
     check(managed.has(app), 'APP_NOT_AUTHORIZED')
@@ -159,18 +161,20 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     await arm(cur.id, acaApi, { method: 'PATCH', body: { tags, properties: properties(cur) } })
   }
   return {
-    registry, targetId, app: readApp,
+    registry, targetId, app: readApp, cleanupAllowed: app => cleanup.has(app),
     async activate(r, revision, snapshot) {
       check(r.operation === 'rollback' && r.requesterAdmin && revision === r.targetRevision &&
         revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'UNSAFE_TARGET')
       const current = await unchanged(r, snapshot)
       await arm(`${current.id}/revisions/${revision}/activate`, acaApi, { method: 'POST' })
     },
-    async deactivate(r, revision, snapshot) {
+    async deactivate(r, revision, snapshot, guard) {
+      if (r.operation === 'cleanup' || r.operation === 'deactivate') check(cleanup.has(r.app), 'APP_NOT_AUTHORIZED')
       const current = await unchanged(r, snapshot)
       check(revision.startsWith(`${r.app}--`) &&
         /^[a-z0-9-]+$/.test(revision) && current.revision !== revision &&
         !current.traffic.some(t => t.revisionName === revision), 'TARGET_CHANGED')
+      await guard?.()
       await arm(`${current.id}/revisions/${revision}/deactivate`, acaApi, { method: 'POST' })
     },
     async removeApp(r, snapshot) {

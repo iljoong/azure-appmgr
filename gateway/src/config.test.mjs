@@ -52,6 +52,11 @@ test('cloud deployments are opt-in and require a managed identity and private cr
   enabled.DEPLOYMENT_ACR_TASK_ID = `/subscriptions/${env.AZURE_CLIENT_ID}/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/buildacr/tasks/build`
   enabled.DEPLOYMENT_ACR_LOCATION = 'koreacentral'
   assert.deepEqual([...loadConfig(enabled).deployments.managedApps], ['orders', 'shop'])
+  assert.equal(loadConfig(enabled).deployments.cleanupApps.size, 0)
+  assert.deepEqual([...loadConfig({ ...enabled, DEPLOYMENT_CLEANUP_APPS: ' shop ' }).deployments.cleanupApps], ['shop'])
+  for (const value of ['*', 'orders,', 'other']) {
+    assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_CLEANUP_APPS: value }), /DEPLOYMENT_CLEANUP_APPS/)
+  }
   for (const flag of ['DEPLOYMENT_ACA_TAGS_VERIFIED', 'DEPLOYMENT_SINGLE_WRITER_VERIFIED']) {
     for (const value of [undefined, 'false', 'TRUE']) {
       const blocked = loadConfig({ ...enabled, [flag]: value, DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'true' }).deployments

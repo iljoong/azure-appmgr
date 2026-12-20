@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appFromDeploymentId } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeactivate } from './deployment-api.mjs'
 
 const minute = 60_000
 const day = 24 * 60 * minute
@@ -17,7 +17,7 @@ const condition = row => {
   return { etag: row.etag }
 }
 
-export function createDeployments({ table, blobs, enqueue, cleanup = false, now = Date.now, log = () => {} }) {
+export function createDeployments({ table, blobs, enqueue, getApp, cleanupApps = new Set(), cleanup = false, now = Date.now, log = () => {} }) {
   async function get(app, id) {
     try { return await table.getEntity(app, id) } catch (e) {
       if (e.statusCode === 404 && e.code !== 'TableNotFound') return
@@ -76,24 +76,30 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
   async function blocked(app) {
     const active = await get(app, 'active')
     if (!active) return false
+    if (active.reservationUntil) return active.operation === 'delete' && Date.parse(active.reservationUntil) > now()
     const job = await get(app, active.deploymentId)
     if (!job || job.operation === 'delete' || job.status === 'linking') return true
     if (job.status !== 'needsOperator') return false
     const state = JSON.parse(job.workerStateJson || '{}')
     return Boolean(state.switch || state.committing || state.pending === 'switch' || state.pending === 'restore')
   }
-  async function acquire(action) {
+  async function acquire(action, reserve = false) {
     const { partitionKey: app, rowKey: deploymentId, operation, generation } = action[1]
     const refreshOnly = operation === 'refresh'
     const lock = { partitionKey: app, rowKey: 'active', deploymentId }
+    if (reserve) Object.assign(lock, { operation, reservationUntil: iso(now() + 5 * minute) })
     for (let attempt = 0; ; attempt++) {
-      const current = refreshOnly ? null : await get(app, 'active')
+      const current = await get(app, 'active')
       if (operation === 'promote' || operation === 'rollback') {
         const inventory = await get(app, 'revisions')
         if (inventory?.generation === generation && inventory?.status === 'mismatch') throw error(409, 'REVISION_MISMATCH')
       }
-      const actions = [['create', lock], action]
-      if (current) {
+      const actions = [['create', lock]]
+      if (!reserve) actions.push(action)
+      if (current && Date.parse(current.reservationUntil) <= now()) {
+        actions[0] = ['update', lock, 'Replace', condition(current)]
+      } else if (current) {
+        if (refreshOnly || operation === 'deactivate' || operation === 'cleanup') throw error(409, 'DEPLOYMENT_ACTIVE')
         if (!current.deploymentId || appFromDeploymentId(current.deploymentId) !== app) throw error(409, 'DEPLOYMENT_ACTIVE')
         const job = await get(app, current.deploymentId)
         if (job?.operation === 'refresh' && finishedStates.includes(job.status) && attempt < 2) continue
@@ -110,13 +116,53 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
       }
     }
   }
-  async function transition({ app, requesterOid, operation, targetRevision, appEtag, promotionJson, generation }) {
+  // Reserve the same partition lock before crossing to the registry table.
+  // Only its owner can hand it to a queued operation; abandoned reservations expire.
+  async function withReservation(row, { run, schedule } = {}) {
+    const { app, deploymentId, appEtag, generation } = row
+    try { await acquire(['create', { ...keys(row), ...row }], true) }
+    catch (e) {
+      if (conflict(e)) throw error(409, 'DEPLOYMENT_ACTIVE')
+      throw e
+    }
+    const lock = await get(app, 'active')
+    if (lock?.deploymentId !== deploymentId) throw error(409, 'DEPLOYMENT_ACTIVE')
+    let handedOff = false
+    try {
+      const current = await getApp(app)
+      if (!current || !appEtag || appEtag === '*' || current.etag !== appEtag ||
+          (!run && (!generation || current.release?.generation !== generation)))
+        throw error(412, 'RECORD_MODIFIED')
+      if (row.operation === 'deactivate' && !canDeactivate(await inventory(app, generation), JSON.parse(row.targetsJson)))
+        throw error(409, 'REVISION_MISMATCH')
+      if (!(Date.parse(lock.reservationUntil) > now())) throw error(409, 'DEPLOYMENT_ACTIVE')
+      if (run) return await run()
+      await table.submitTransaction([
+        ['update', { partitionKey: app, rowKey: 'active', deploymentId }, 'Replace', condition(lock)],
+        ['create', { ...keys(row), ...row }],
+        ...(schedule ? [schedule] : []),
+      ])
+      handedOff = true
+    } finally {
+      if (!handedOff) await table.deleteEntity(app, 'active', condition(lock)).catch(e => {
+        if (!conflict(e) && e.statusCode !== 404) log('deployment: reservation release deferred')
+      })
+    }
+  }
+  function saveSettings(app, appEtag, run) {
+    return withReservation({ app, appEtag, deploymentId: `${app}.${randomUUID()}`, operation: 'settings' }, { run })
+  }
+  async function transition({ app, requesterOid, operation, targetRevision, appEtag, promotionJson, generation, targetsJson }, schedule) {
+    if (operation === 'cleanup' && (!cleanupApps.has(app) || !schedule)) throw error(403, 'DEPLOYMENT_DISABLED')
+    if (operation === 'deactivate' && !cleanupApps.has(app)) throw error(403, 'DEPLOYMENT_DISABLED')
     const deploymentId = `${app}.${randomUUID()}`
     const createdAt = iso(now())
-    const row = { app, deploymentId, requesterOid, requesterAdmin: operation !== 'refresh', operation, targetRevision, appEtag,
+    const row = { app, deploymentId, requesterOid, requesterAdmin: !['refresh', 'cleanup'].includes(operation), operation, targetRevision, appEtag,
+      ...(operation === 'deactivate' && { targetsJson }),
       ...(generation && { generation }), ...(promotionJson && { promotionJson }), createdAt, ...eventPatch({ eventsJson: '[]' }, 'queued', createdAt) }
     try {
-      await acquire(['create', { ...keys(row), ...row }])
+      if (['cleanup', 'deactivate', 'delete'].includes(operation)) await withReservation(row, { schedule })
+      else await acquire(['create', { ...keys(row), ...row }])
     } catch (e) {
       if (conflict(e)) throw error(409, 'DEPLOYMENT_ACTIVE')
       throw e
@@ -133,11 +179,15 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
     }
   }
   async function revisions(app, generation) {
-    const [active, snapshot] = await Promise.all([get(app, 'active'), get(app, 'revisions')])
-    const job = active && await get(app, active.deploymentId)
-    const pending = job?.status === 'needsOperator' ? 'blocked' : active ? 'refreshing' : null
+    const [active, snapshot] = await Promise.all([get(app, 'active'), inventory(app, generation)])
+    if (!active || Date.parse(active.reservationUntil) <= now()) return snapshot
+    const job = await get(app, active.deploymentId)
+    return { ...snapshot, status: job?.status === 'needsOperator' ? 'blocked' : 'refreshing' }
+  }
+  async function inventory(app, generation) {
+    const snapshot = await get(app, 'revisions')
     if (!snapshot || snapshot.generation !== generation)
-      return { status: pending ?? 'empty', observedAt: null, items: [] }
+      return { status: 'empty', observedAt: null, items: [] }
     const { prefix, count, observedAt } = snapshot
     const items = []
     if (prefix) {
@@ -150,7 +200,7 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
         return { status: 'error', observedAt: null, items: [] }
       }
     }
-    return { status: pending ?? snapshot.status, observedAt: observedAt ?? null, items }
+    return { status: snapshot.status, observedAt: observedAt ?? null, items }
   }
   async function start(app, requesterOid, requesterAdmin, commit, uploadMode = 'sas', appEtag) {
     const deploymentId = `${app}.${randomUUID()}`
@@ -213,6 +263,23 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
     try { await enqueue(row.deploymentId) } catch { log('deployment: queue send deferred') }
     return { ...row, ...patch }
   }
+  async function reconcileCleanup(app) {
+    const [current, last, active] = await Promise.all([getApp(app), get(app, 'cleanup-schedule'), get(app, 'active')])
+    if (active && !(Date.parse(active.reservationUntil) <= now())) return
+    const { generation, change, resourceId } = current?.release ?? {}
+    if (!generation || !change || !resourceId || !current.etag || current.etag === '*') return
+    const daily = last?.generation !== generation || !(Date.parse(last.scheduledAt) > now() - day)
+    if (!daily && last.change === change) return
+    // Worker commits <deploymentId>/switch before publishing its terminal status.
+    // Never trigger from an edit, an unsuccessful operation or cleanup itself.
+    const id = change.endsWith('/switch') ? change.slice(0, -7) : ''
+    const source = appFromDeploymentId(id) === app && await get(app, id)
+    if (source && (source.status !== 'succeeded' || !['deploy', 'promote', 'rollback'].includes(source.operation))) return
+    if (!source && !daily) return
+    const marker = { partitionKey: app, rowKey: 'cleanup-schedule', generation, change, scheduledAt: iso(now()) }
+    const schedule = last ? ['update', marker, 'Replace', condition(last)] : ['create', marker]
+    await transition({ app, operation: 'cleanup', requesterOid: 'system', generation, appEtag: current.etag }, schedule)
+  }
   let scanning = false
   async function reconcile() {
     if (scanning) return
@@ -244,7 +311,12 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
           }
         } catch { log('deployment: reconciliation deferred') }
       }
+      for (const app of cleanupApps) {
+        try { await reconcileCleanup(app) } catch (e) {
+          if (e.code !== 'DEPLOYMENT_ACTIVE') log('deployment: revision cleanup deferred')
+        }
+      }
     } finally { scanning = false }
   }
-  return { start, transition, enter, blocked, refresh, revisions, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
+  return { start, transition, saveSettings, enter, blocked, refresh, revisions, cleanupApps, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
 }

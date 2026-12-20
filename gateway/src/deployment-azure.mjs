@@ -56,7 +56,8 @@ export function createAzureDeployments(config, log, getApp) {
   const blobs = createDeploymentBlobs(new BlobServiceClient(endpoint.origin, credential), endpoint.pathname.slice(1))
   const table = new TableClient(config.tableEndpoint, config.tableName, credential)
   const queue = new QueueClient(config.queueUrl, credential)
-  const service = createDeployments({ table, blobs, enqueue: id => queue.sendMessage(id), cleanup: true, log })
+  const service = createDeployments({ table, blobs, getApp, enqueue: id => queue.sendMessage(id), cleanup: true, log,
+    cleanupApps: config.acaVerified === true ? config.cleanupApps : undefined })
   service.managedApps = config.managedApps
   service.acaVerified = config.acaVerified
   if (config.acaVerified === true && config.managedApps.size) {

@@ -55,6 +55,8 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 `/gw/admin`과 `/gw/dev`에서 관리 앱의 **리비전**을 펼치면 `GET /gw/api/dev/apps/{app}/revisions`로 저장된 목록을 읽습니다. **새로고침**을 눌러야 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202)로 갱신을 요청합니다. 두 경로는 개발 관리 권한이 있는 Web 세션 전용입니다. Worker가 비활성·실패 항목까지 수집하며, 일부 페이지 실패 시 마지막 완전본과 `stale`을 반환합니다. 기존 `mismatch`는 재확인 전까지 유지합니다. [관리자 삭제와 복구](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)는 일반 레코드 삭제와 다릅니다.
 
+`DEPLOYMENT_CLEANUP_APPS`에 명시한 관리 앱만 [온라인 리비전 비활성화](../manual/gateway-worker-guide.md#온라인-리비전-비활성화)를 허용합니다. Web 관리자는 `POST /gw/api/apps/{app}/deactivate`에 등록 `If-Match`와 `{ "revisions": ["orders--v1"] }`을 보내 최대 50개를 접수합니다(202). 자동 정리는 별도 작업이며 개발자는 보호 사유와 정리 가능 시각만 조회합니다.
+
 관리 앱은 앱 ID와 같은 이름의 내부 ACA 하나를 사용합니다. 개발자 페이지의 미리보기는 `/app/<app-id>-stage/`입니다. `gwctl apps deploy`는 STAGE만 갱신하며 첫 승인 전에는 PROD `/app/<app-id>/`가 열리지 않습니다. `Gateway.Admin`만 운영 승인·직전 운영본 롤백을 요청합니다. 승인 뒤에도 개발 목록에서 같은 앱을 재배포할 수 있습니다. 직접 배포 앱은 기존 `/app/<app-id>/`와 등록·승격 절차를 따릅니다.
 
 기본값은 **꺼짐**입니다. [플랫폼 준비](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼) 및 [기존 작업 배출·명시적 이관](../manual/gateway-worker-guide.md#기존-설치-이관) 후에만 접수를 엽니다. STAGE 배포는 위임 Bearer(`MANAGEMENT_API_ENABLED=true`) 또는 Web 쿠키를 사용하며 개발 세션 토큰은 허용하지 않습니다. 관리자도 앱 멤버 OID 없이는 배포할 수 없습니다.

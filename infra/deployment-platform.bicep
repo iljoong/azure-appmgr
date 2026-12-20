@@ -20,6 +20,8 @@ param gatewayAppName string
 @description('Same-subscription group name, not an ARM ID. Blank uses the platform group.')
 param appsResourceGroupName string = ''
 param deploymentManagedApps string = ''
+param existingDeleteAssignmentIds object = {}
+param deploymentCleanupApps string = ''
 param deploymentAcaTagsVerified bool = false
 param deploymentSingleWriterVerified bool = false
 @description('ACR hosting the worker image, if different from the app build registry.')
@@ -71,6 +73,11 @@ var platformNames = [toLower(trim(gatewayAppName)), toLower(jobName), toLower(en
 var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contains(platformNames, toLower(trim(app)))))
   ? fail('A managed app ID conflicts with a platform resource name.')
   : deploymentManagedApps
+var managedAppIds = empty(trim(managedApps)) ? [] : map(split(managedApps, ','), app => trim(app))
+var requestedCleanup = empty(trim(deploymentCleanupApps)) ? [] : map(split(deploymentCleanupApps, ','), app => trim(app))
+var cleanupApps = !empty(filter(requestedCleanup, app => empty(app) || !contains(managedAppIds, app)))
+  ? fail('Cleanup requires an explicit subset of managed apps.')
+  : union(requestedCleanup, [])
 
 module appsGroup 'apps-group.bicep' = {
   scope: subscription()
@@ -78,7 +85,9 @@ module appsGroup 'apps-group.bicep' = {
   params: {
     location: location
     appsResourceGroupName: appsGroupName
-    managedApps: deploymentAcaTagsVerified && deploymentSingleWriterVerified && !empty(trim(managedApps)) ? map(split(managedApps, ','), app => trim(app)) : []
+    managedApps: deploymentAcaTagsVerified && deploymentSingleWriterVerified ? managedAppIds : []
+    existingDeleteAssignmentIds: existingDeleteAssignmentIds
+    cleanupApps: deploymentAcaTagsVerified && deploymentSingleWriterVerified ? cleanupApps : []
     workerPrincipalId: workerIdentity.properties.principalId
   }
 }
@@ -187,6 +196,7 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_ACA_DOMAIN', value: environment.properties.defaultDomain }
             { name: 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID', value: appsGroup.outputs.groupId }
             { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+            { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
             { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
             { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
           ]

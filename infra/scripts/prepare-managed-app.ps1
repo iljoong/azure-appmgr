@@ -74,6 +74,9 @@ $target = Read-Target
 $generation = $target.tags.'appmgr-generation'
 if ($null -eq $target) {
     if (!$Apply) { Write-Output "MISSING $id"; return }
+    if ($App -in ([string]$worker.DEPLOYMENT_CLEANUP_APPS).Split(',').Trim()) {
+        throw '초기 생성 전 Worker의 DEPLOYMENT_CLEANUP_APPS에서 해당 앱을 제외하고 기존 비활성화 권한을 회수하세요.'
+    }
     $generation = "$App.$([guid]::NewGuid())"
     $body = @{
         location = $location

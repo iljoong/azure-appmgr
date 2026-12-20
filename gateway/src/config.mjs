@@ -139,8 +139,11 @@ function parseDeployments(env, registry) {
   const acaVerified = env.DEPLOYMENT_ACA_TAGS_VERIFIED === 'true' && env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true'
   // Keep managed names protected from legacy edits even when operations are disabled.
   const managedApps = new Set(names)
+  const cleanup = env.DEPLOYMENT_CLEANUP_APPS?.trim()
+  const cleanupApps = new Set(cleanup ? cleanup.split(',').map(name => name.trim()) : [])
+  for (const name of cleanupApps) if (!managedApps.has(name)) fail('Invalid DEPLOYMENT_CLEANUP_APPS.')
   if (acaVerified && managedApps.size && !task) fail('Managed deployments require a fixed Gateway build Task.')
-  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps, acaVerified,
+  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps, cleanupApps, acaVerified,
     containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
 }
 

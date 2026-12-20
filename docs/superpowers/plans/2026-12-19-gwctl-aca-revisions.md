@@ -1,5 +1,31 @@
 # gwctl STAGE/PROD 리비전 교환 Implementation Plan
 
+### 2026-12-20 · [관리 리비전 비활성화](../specs/2026-12-19-gwctl-aca-revisions-design.md#관리-리비전-비활성화)
+
+**연동 계약:** `DEPLOYMENT_CLEANUP_APPS`는 관리 허용 목록의 부분집합이며 기본은 빈 목록이다. `gateway/src/admin.mjs`의 Web 관리자 `POST /gw/api/apps/{app}/deactivate`는 `If-Match`, `{ revisions: string[] }`를 받고 `gateway/src/deployments.mjs`의 `transition`으로 202 작업을 발행한다. `operation=deactivate`, `generation`, `appEtag`, `targetsJson`(확인한 이름 배열), `requesterOid`, `requesterAdmin=true`를 저장한다. 자동 요청은 `operation=cleanup`으로 구분하고 사용자 지정 대상은 받지 않는다.
+
+**검증 경계:** `gateway-worker/job.mjs`의 목록 행에 `protectedReason`, `eligibleAt`(UTC), `canDeactivate`를 제공한다. `gateway/public/admin.js`는 최신 정상 목록에서만 확인한 대상을 보낸다. `gateway/index.mjs`의 기존 주기와 `reconcile`에서 앱별 중복을 막고 접수한다. `infra/apps-group.bicep`의 기존 권한을 일괄 확대하지 않는다. 각 단계는 아래 실패 사례를 먼저 해당 패키지 테스트에 추가한 뒤 구현하고 `npm --prefix gateway test`, `npm --prefix gateway-worker test`, `npm --prefix gateway run lint`, `node --test infra/tests/deployment-infra.test.mjs`로 검증한다.
+
+- [x] 첫 배포 중 삭제 및 설정 저장과 삭제 접수 경합을 보완했다.
+- [x] Worker의 보호 판정과 세대별 시각 기록을 구현했다. 24시간 경계, 역할 복귀, 최초 관측, Bootstrap, 최신·직전·0% 지정 대상을 검증했다.
+- [x] 관리자 개별·일괄 요청과 Worker를 연결했다. 권한·잠금·재전달·부분 성공·대상 교체·비활성 확인·감사 이력을 대역으로 검증했다.
+- [x] 성공한 전환 후 재평가와 일일 정리를 별도 작업으로 연결하고 중복 실행과 작업 충돌을 검증했다.
+- [x] 관리자·개발자 목록에 보호 사유와 정리 가능 시각, 비활성 접기를 표시했다. 로컬 Playwright와 모의 API로 확인했다.
+- [x] 앱별 권한과 기본 차단 설정, 운영 매뉴얼·변경 목록을 갱신하고 Gateway·Worker 테스트, 린트와 인프라 검사를 실행했다.
+- [x] 격리 Azure의 두 앱 중 한 앱에만 비활성화 권한을 부여했다. 로컬 Gateway 배포 서비스와 실제 Table·Queue·수동 실행 Worker Job에서 개별 1개, 일괄 2개, 자동 2개(최초 비보호 관측을 25시간 전으로 조정한 대상과 Bootstrap)의 비활성을 확인했다. 최근 대상·PROD·STAGE·직전 PROD와 미선택 앱은 유지됐다. Web 로그인, 이벤트 트리거와 실제 24시간 경과는 이 시험의 범위가 아니다.
+- [x] 별도 승인한 앱에 한해 운영 적용했다. 실제 이벤트 기반 Worker의 초기 리비전 자동 비활성화와 관리자 Web 개별 비활성화, PROD·STAGE 보존을 확인했다.
+- [x] 보호된 PROD·STAGE 기동 중 다른 대상의 정리가 차단되는 문제를 로컬에서 재현·수정했다. 운영 일괄 재시도에서 대상 1개 비활성화와 두 역할 유지를 확인했다. 기동과의 동시 발생은 로컬에서만 검증했다.
+- [x] [배포 절차](../../../manual/app-deployment-guide.md)에 기존 삭제·재활성화 할당 조회를 추가했다. 앱 그룹 구독 범위 what-if에서 기존 역할 정의·할당이 모두 NoChange였다. 실제 재배포는 하지 않았다.
+
+### 2026-12-20 최종 리뷰 후속 과제 (운영 검증본에 미반영)
+
+- [ ] **높음 — 설정 저장과 삭제:** `gateway/src/deployments.mjs`에서 설정 쓰기가 5분을 넘어도 삭제가 예약을 인수하지 않도록 한다. 중단된 프로세스의 예약 복구와 느린 쓰기 경합을 두 인스턴스로 검증한다.
+- [ ] **높음 — 비활성화 미확정:** `gateway-worker/job.mjs`가 `DEACTIVATION_PENDING`을 실패로 종료하면 다음 자동 작업이 같은 대상을 다시 요청할 수 있다. 운영자 확인 전 재접수를 막고 다음 정리 주기까지 ARM 요청이 한 번인지 검증한다.
+- [ ] **중간 — 세션 취소:** `gateway/src/admin.mjs`에서 관리 앱 삭제 접수가 409·412로 거절될 때 개발 세션이 유지되도록 하고, 성공 시에는 접근 차단을 보장한다.
+- [ ] **중간 — 정리 시각:** `gateway-worker/job.mjs`에서 `stale` 복구 시 최초 비보호 시각이 초기화되어 정리가 지연된다. 동일 세대·대상과 보호 이력을 신뢰할 수 있는 경우에만 시각을 유지하도록 검토한다.
+- [ ] **낮음 — 배포 예시:** `manual/app-deployment-guide.md`의 플랫폼·Gateway 예시에 `deploymentCleanupApps` 전달을 추가한다. 현재는 재배포 시 기존 정리 허용 목록을 양쪽에 명시해야 한다.
+- [ ] **낮음 — Bicep 중복:** `infra/gateway.bicep`과 `infra/deployment-platform.bicep`의 정리 허용 목록 부분집합 검증을 공통화할지 검토한다.
+
 ### 2026-12-20 · [인수 후 보완](../specs/2026-12-19-gwctl-aca-revisions-design.md#인수-후-보완-변경-작업-우선)
 
 - [x] `gateway/src/deployments.test.mjs`에서 갱신 중 승인과 업로드 완료, 변경 간 409를 재현했다. `deployments.mjs`에서 갱신 취소와 잠금 인계를 한 트랜잭션으로 처리하고 `gateway-worker/job.mjs`에서 선점된 갱신의 결과를 폐기한다.
@@ -19,8 +45,8 @@
 - [x] 두 번째 승인 후 경로 검증 실패와 자동 복원을 확인했다. 이전 PROD가 STAGE로 이동할 때 첫 HTML 시간 초과에 한해 한 번 재요청하고 신규 관리 리비전의 기본 복제본 범위를 1~2로 변경했다.
 - [x] 재승인 성공과 다음 신규 리비전의 1~2 설정을 확인했다. 기존 템플릿이 이미 1~2여서 0~10 변환 자체는 회귀 테스트로 확인했다. 관리자 승인 후 롤백하여 직전 PROD와 신규 STAGE를 복원했다.
 - [x] 시험 운영 종료 시 [단일 작성자 정책을 재검토](../../../manual/gateway-worker-guide.md#단일-작성자-운영-규칙)했다. Worker 단독 변경 규칙을 유지하고 직접 쓰기 재발 시 재검토한다.
-- [ ] 첫 배포 확정 전 관리 앱 삭제가 `release` 부재로 등록만 삭제하지 않도록 한다. 첫 배포 중 삭제 경합에서 등록과 ACA가 분리되지 않는지 검증한다.
-- [ ] 관리 앱 설정 저장과 삭제 접수를 직렬화한다. 저장이 잠금 확인을 통과한 직후 삭제가 접수돼도 ETag 충돌로 `needsOperator`와 접근 차단이 남지 않는지 검증한다.
+- [x] 첫 배포 확정 전 관리 앱 삭제가 `release` 부재로 등록만 삭제하지 않도록 차단했다.
+- [x] 관리 앱 설정 저장과 삭제 접수를 직렬화하고 잠금 획득 후 등록 ETag를 재확인한다.
 
 ### 추가 작업: 운영자 준비 및 접수 진단
 

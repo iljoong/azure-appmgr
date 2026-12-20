@@ -88,7 +88,7 @@ test('only development members can read and refresh the published app revision i
   assert.equal((await call(path, { cookie })).status, 404)
   assert.equal((await call(`${path}/refresh`, { cookie, method: 'POST' })).status, 404)
   assert.equal(request, undefined)
-  assert.deepEqual(await (await call(path)).json(), { status: 'empty', items: [], observedAt: null })
+  assert.deepEqual(await (await call(path)).json(), { status: 'empty', items: [], observedAt: null, cleanupEnabled: false })
   assert.equal((await call(`${path}/refresh`, { method: 'POST' })).status, 202)
   assert.equal(request.requesterOid, ann.oid)
   assert.equal(request.app, 'orders')

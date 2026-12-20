@@ -10,6 +10,12 @@ export function canDeploy(deployments, name) {
   return deployments?.acaVerified === true && deployments.managedApps?.has(name) === true
 }
 
+export function canDeactivate(snapshot, targets) {
+  if (snapshot.status !== 'ready') return false
+  const allowed = new Set(snapshot.items.filter(item => item.active === true && item.canDeactivate === true).map(item => item.name))
+  return targets.every(name => allowed.has(name))
+}
+
 export function appFromDeploymentId(id) {
   const [app, uuid, extra] = id.split('.')
   return isRegistryName(app) && guid.test(uuid) && extra === undefined ? app : undefined

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createDeployments } from './deployments.mjs'
 
 const conflict = statusCode => Object.assign(new Error('storage error'), { statusCode })
-function fixture(cleanup = false) {
+function fixture(cleanup = false, options = {}) {
   const removed = []
   const rows = new Map(), messages = []
   let time = Date.UTC(2026, 11, 13)
@@ -21,7 +21,7 @@ function fixture(cleanup = false) {
     async updateEntity(patch, mode, { etag }) {
       const current = rows.get(patch.rowKey)
       if (!current || etag !== current.etag) throw conflict(412)
-      rows.set(patch.rowKey, { ...current, ...patch, etag: `"${Number(JSON.parse(etag)) + 1}"` })
+      rows.set(patch.rowKey, { ...(mode === 'Replace' ? {} : current), ...patch, etag: `"${Number(JSON.parse(etag)) + 1}"` })
     },
     async submitTransaction(actions) {
       for (const [type, entity, , options] of actions) {
@@ -41,13 +41,41 @@ function fixture(cleanup = false) {
     },
   }
   const properties = { contentLength: 100, etag: '"blob"', blobType: 'BlockBlob' }
-  const service = createDeployments({ table, cleanup, blobs: {
+  const service = createDeployments({ ...options, table, cleanup, blobs: {
     remove: async (name, etag) => removed.push([name, etag]),
     uploadUrl: async name => `https://account.blob.core.windows.net/uploads/${name}?sig=secret`,
     properties: async () => { if (properties.missing) throw conflict(404); return { ...properties } },
   }, enqueue: async id => { if (!available) throw Error('unavailable'); messages.push(id) }, now: () => time })
   return { table, rows, messages, removed, service, properties, tick: ms => { time += ms }, online: () => { available = true } }
 }
+
+test('settings writes exclude delete admission, which rechecks the reviewed ETag under lock', async () => {
+  const app = 'orders', generation = 'g'
+  const record = { etag: 'v1', release: { generation } }
+  const { service, rows, messages, online, table } = fixture(false, { getApp: async () => record })
+  const other = createDeployments({ table, now: () => Date.UTC(2026, 11, 13), getApp: async () => record, enqueue: async id => messages.push(id) })
+  online()
+  const remove = () => other.transition({ app, operation: 'delete', generation, appEtag: 'v1' })
+  await service.saveSettings(app, 'v1', async () => {
+    await assert.rejects(remove(), { code: 'DEPLOYMENT_ACTIVE' })
+    record.etag = 'v2'
+  })
+  await assert.rejects(remove(), { code: 'RECORD_MODIFIED' })
+  assert.equal(rows.has('active'), false)
+  assert.deepEqual(messages, [])
+  await other.transition({ app, operation: 'delete', generation, appEtag: 'v2' })
+  await assert.rejects(service.saveSettings(app, 'v2', () => assert.fail('saved during deletion')), { code: 'DEPLOYMENT_ACTIVE' })
+})
+
+test('an abandoned delete admission cannot keep refresh blocked after the reservation expires', async () => {
+  const { rows, service, messages, online } = fixture()
+  online()
+  rows.set('active', { partitionKey: 'orders', rowKey: 'active', operation: 'delete', etag: '"1"',
+    deploymentId: 'orders.44444444-4444-4444-4444-444444444444', reservationUntil: '2026-12-12T00:00:00.000Z' })
+  await service.refresh({ app: 'orders' })
+  assert.equal(messages.length, 1)
+  assert.equal(rows.get('active').deploymentId, messages[0])
+})
 
 test('request registrations span proxy work and reject racing switches without leaking rows', async () => {
   const { rows, service } = fixture()
@@ -83,13 +111,13 @@ test('refresh coalesces and only a complete snapshot from this generation is vis
 
 test('changes supersede only a refresh, including when the upload completes', async () => {
   for (const operation of ['promote', 'rollback', 'delete', 'deploy']) {
-    const { service, rows } = fixture()
+    const { service, rows } = fixture(false, { getApp: async () => ({ etag: 'v1', release: { generation: 'g' } }) })
     const app = 'orders'
     await service.refresh({ app, appEtag: 'v1' })
     const old = rows.get('active').deploymentId
     const result = operation === 'deploy'
       ? await service.complete(await service.get(app, (await service.start(app, 'developer', false)).deploymentId))
-      : await service.transition({ app, operation })
+      : await service.transition({ app, operation, appEtag: 'v1', generation: 'g' })
     assert.equal(rows.get(old).status, 'expired')
     assert.equal(rows.get('active').deploymentId, result.deploymentId)
     await assert.rejects(service.transition({ app, operation: 'delete' }), { code: 'DEPLOYMENT_ACTIVE' })
@@ -134,8 +162,8 @@ test('refresh completion during admission retries against the newly published in
 })
 
 test('all instances see deletion and the traffic switch window but a build does not close production', async () => {
-  const { service, rows } = fixture()
-  const { deploymentId } = await service.transition({ app: 'orders', operation: 'delete', generation: 'g' })
+  const { service, rows } = fixture(false, { getApp: async () => ({ etag: 'v1', release: { generation: 'g' } }) })
+  const { deploymentId } = await service.transition({ app: 'orders', operation: 'delete', generation: 'g', appEtag: 'v1' })
   const row = rows.get(deploymentId)
   assert.equal(row.generation, 'g')
   assert.equal(await service.blocked('orders'), true)
@@ -148,6 +176,23 @@ test('all instances see deletion and the traffic switch window but a build does 
   assert.equal(await service.blocked('orders'), true)
   row.status = 'linking'
   assert.equal(await service.blocked('orders'), true)
+})
+
+test('deactivation shares the lock, rejects a concurrent refresh and persists exact targets', async () => {
+  const app = 'orders', generation = 'g'
+  const { rows, service } = fixture(false, { cleanupApps: new Set([app]), getApp: async () => ({ etag: 'v1', release: { generation } }) })
+  const command = { app, generation, operation: 'deactivate', appEtag: 'v1', requesterOid: 'admin', targetsJson: '["orders--a"]' }
+  await service.refresh({ app })
+  await assert.rejects(service.transition(command), { code: 'DEPLOYMENT_ACTIVE' })
+  rows.delete('active')
+  rows.set('revisions', { partitionKey: app, generation, status: 'mismatch' })
+  await assert.rejects(service.transition(command), { code: 'REVISION_MISMATCH' })
+  rows.set('revisions', { partitionKey: app, rowKey: 'revisions', generation, status: 'ready', prefix: 'rev.1.', count: 1 })
+  rows.set('rev.1.0', { partitionKey: app, rowKey: 'rev.1.0', data: '{"name":"orders--a","active":true,"canDeactivate":true}' })
+  const { deploymentId } = await service.transition(command)
+  assert.equal(rows.get(deploymentId).targetsJson, command.targetsJson)
+  assert.equal(rows.get(deploymentId).requesterAdmin, true)
+  assert.equal(rows.get('active').deploymentId, deploymentId)
 })
 
 test('release commands share the app lock with deploys and never create upload tickets', async () => {
@@ -242,6 +287,71 @@ test('relay ticket skips SAS; old and expired tickets cannot upload through Gate
   await assert.rejects(service.upload(await service.get('own', sas.deploymentId), []), { status: 409 })
   tick(600_001)
   await assert.rejects(service.upload(await service.get('own', relay.deploymentId), []), { status: 410 })
+})
+
+test('reconcile queues separate system cleanup after successful switches and once daily across replicas', async () => {
+  const app = 'orders', generation = 'g'
+  const record = { app, etag: 'v1', release: { generation, resourceId: 'resource' } }
+  const options = { cleanupApps: new Set([app]), getApp: async () => record }
+  const { service, rows, messages, table, online, tick } = fixture(false, options)
+  online()
+  const replica = createDeployments({ ...options, table, now: () => Date.UTC(2026, 11, 13), enqueue: async id => messages.push(id) })
+  for (const operation of ['deploy', 'promote', 'rollback']) {
+    const { deploymentId } = operation === 'deploy'
+      ? await service.complete(await service.get(app, (await service.start(app, 'owner', false)).deploymentId))
+      : await service.transition({ app, operation })
+    const source = rows.get(deploymentId)
+    record.release.change = `${deploymentId}/switch`
+    record.etag += 'x'
+    const before = messages.length
+    await service.reconcile()
+    assert.equal(messages.length, before)
+    rows.delete('active')
+    source.status = 'succeeded'
+    await Promise.all([service.reconcile(), replica.reconcile()])
+    assert.equal(messages.length, before + 1)
+    const job = rows.get(messages.at(-1))
+    assert.equal(job.operation, 'cleanup')
+    assert.equal(job.requesterOid, 'system')
+    assert.equal(job.requesterAdmin, false)
+    assert.equal(job.generation, generation)
+    assert.equal(job.appEtag, record.etag)
+    assert.equal(job.targetsJson, undefined)
+    job.status = 'failed'
+    rows.delete('active')
+    await replica.reconcile()
+    assert.equal(messages.length, before + 1)
+    assert.equal(source.status, 'succeeded')
+  }
+  tick(86400_000 - 1)
+  await service.reconcile()
+  assert.equal(messages.length, 6)
+  tick(1)
+  await service.refresh({ app })
+  await service.reconcile()
+  assert.equal(rows.get(rows.get('active').deploymentId).operation, 'refresh')
+  rows.delete('active')
+  rows.get(messages.at(-1)).status = 'succeeded'
+  await service.reconcile()
+  assert.equal(messages.length, 8)
+  assert.equal(rows.get(messages.at(-1)).operation, 'cleanup')
+})
+
+test('cleanup defaults off and a missed queue send retries the original job, not another cleanup', async () => {
+  const app = 'orders'
+  const options = { getApp: async () => ({ app, etag: 'v1', release: { generation: 'g', change: 'migration', resourceId: 'r' } }) }
+  const { service, rows, online, messages, tick } = fixture(false, { ...options, cleanupApps: new Set([app]) })
+  const disabled = fixture(false, options)
+  await disabled.service.reconcile()
+  assert.equal(disabled.rows.size, 0)
+  await assert.rejects(disabled.service.transition({ app, operation: 'cleanup' }), { code: 'DEPLOYMENT_DISABLED' })
+  await service.reconcile()
+  const id = rows.get('active').deploymentId
+  online()
+  tick(6 * 60_000)
+  await service.reconcile()
+  assert.deepEqual(messages, [id])
+  assert.equal(rows.get(id).operation, 'cleanup')
 })
 
 test('reconciliation ignores live leases and operator holds, expires idle uploads and retains outcomes 30 days', async () => {

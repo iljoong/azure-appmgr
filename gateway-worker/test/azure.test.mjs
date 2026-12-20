@@ -14,6 +14,14 @@ const record = { app: 'demo', deploymentId: id, blobName: `${id}.tar.gz`, source
 const client = (handler, extra = {}) => createAzureCloud({ env, credential: { getToken: async () => ({ token: 'test' }) },
   fetcher: handler, ...extra })
 
+test('online deactivation is opt-in within the managed set', async () => {
+  await assert.rejects(client(async () => Response.json({})).deactivate({ ...record, operation: 'cleanup' }, 'demo--old', 'snapshot'), /APP_NOT_AUTHORIZED/)
+  assert.throws(() => client(fetch, { env: { ...env, DEPLOYMENT_CLEANUP_APPS: 'foreign' } }))
+  const enabled = client(fetch, { env: { ...env, DEPLOYMENT_CLEANUP_APPS: 'demo' } })
+  assert.equal(enabled.cleanupAllowed('demo'), true)
+  assert.equal(enabled.cleanupAllowed('other'), false)
+})
+
 test('a healthy active revision scaled to zero can be probed without waiting for a running replica', async () => {
   const name = 'demo--bootstrap'
   const properties = { active: true, replicas: 0, runningState: 'ScaledToZero', healthState: 'Healthy',

@@ -330,7 +330,17 @@ $tableEndpoint = $reg.tableEndpoint.value
      az identity show --subscription $subscriptionId -g $rg -n $appPullIdentityId -o json | ConvertFrom-Json
    }
    if ($LASTEXITCODE -ne 0 -or !$pull.id) { throw 'App pull identity lookup failed' }
+   $workerName = "$prefix-worker-mi" # 별도 지정 시 실제 DEPLOYMENT_WORKER_IDENTITY_NAME
+   $deleteIds = '{}'
+   if ($managedApps.Trim() -and $acaTagsVerified -eq 'true' -and $singleWriterVerified -eq 'true') {
+     $workerOid = az identity show --subscription $subscriptionId -g $rg -n $workerName --query principalId -o tsv
+     if ($LASTEXITCODE -ne 0 -or !$workerOid) { throw 'Worker identity lookup failed' }
+     $deleteIds = & ./infra/scripts/resolve-delete-assignments.ps1 -SubscriptionId $subscriptionId `
+       -AppsResourceGroup $appsRg -WorkerPrincipalId $workerOid -ManagedApps $managedApps
+     if (!$deleteIds) { throw 'Assignment lookup failed' }
+   }
    $platform = Invoke-Bicep infra\deployment.bicep @(
+     "workerIdentityName=$workerName", "existingDeleteAssignmentIds=$deleteIds",
      "prefix=$prefix", "location=$location", "environmentName=$environment",
      "storageAccountName=$storageAccountName", "registryName=$registry",
      "registryResourceGroup=$($acr.resourceGroup)", "registryPermissionMode=$mode",
@@ -340,6 +350,8 @@ $tableEndpoint = $reg.tableEndpoint.value
      "deploymentSingleWriterVerified=$singleWriterVerified",
      "helperImage=$helperImage", "workerImage=$workerImage")
    ```
+
+   기존 관리 앱은 PowerShell 7.4 이상에서 매번 할당 ID를 조회합니다. 앱 그룹 이름은 최초 배포와 대소문자까지 일치시킵니다. 조회 실패·중복·불일치 시 빈 값으로 우회하지 않습니다. `deployment-platform.bicep`, `apps-group.bicep`, `app-writer-assignment.bicep`을 별도로 미리 볼 때도 같은 `existingDeleteAssignmentIds`를 전달합니다.
 
    중첩 What-If가 관리 ID의 principal ID를 해석하지 못해 `Unsupported`를 표시하면 **적용을 중단**합니다. Worker ID와 `deployment-task.bicep`의 Task를 먼저 준비한 뒤 실제 principal ID로 `deployment-acr-access.bicep`, `deployment-pull-access.bicep`, `deployment-platform.bicep`을 개별 미리 보기합니다. 앱 그룹 역할도 남으면 `app-writer-assignment.bicep`에 실제 역할 ID·Worker principal ID를 전달해 별도 확인합니다. 확인한 범위만 통합 모듈로 적용합니다.
 

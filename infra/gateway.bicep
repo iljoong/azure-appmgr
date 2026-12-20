@@ -24,6 +24,7 @@ param deploymentEndpoints { queueUrl: string, uploadContainerUrl: string }?
 @description('Fixed Task for Gateway-submitted builds. Required to enable deployment endpoints.')
 param gatewayBuild { taskId: string, location: string }?
 param deploymentManagedApps string = ''
+param deploymentCleanupApps string = ''
 param deploymentAcaTagsVerified bool = false
 param deploymentSingleWriterVerified bool = false
 @description('Optional operator-verified user identities for adding app members by UPN. Does not grant membership.')
@@ -62,6 +63,11 @@ var platformNames = [toLower(trim(gatewayAppName)), toLower(environmentName)]
 var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contains(platformNames, toLower(trim(app)))))
   ? fail('A managed app ID conflicts with a platform resource name.')
   : deploymentManagedApps
+var managedAppIds = empty(trim(managedApps)) ? [] : map(split(managedApps, ','), app => trim(app))
+var requestedCleanup = empty(trim(deploymentCleanupApps)) ? [] : map(split(deploymentCleanupApps, ','), app => trim(app))
+var cleanupApps = !empty(filter(requestedCleanup, app => empty(app) || !contains(managedAppIds, app)))
+  ? fail('Cleanup requires an explicit subset of managed apps.')
+  : union(requestedCleanup, [])
 
 resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
   name: gatewayAppName
@@ -122,6 +128,7 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
               { name: 'DEPLOYMENT_ACR_TASK_ID', value: gatewayBuild!.taskId }
               { name: 'DEPLOYMENT_ACR_LOCATION', value: gatewayBuild!.location }
               { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+              { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
               { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
               { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
             ] : [])

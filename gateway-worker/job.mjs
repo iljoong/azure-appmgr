@@ -38,7 +38,85 @@ async function discardInventory(deployments, app, inventory) {
     await deployments.deleteEntity(app, inventory.prefix + i).catch(() => {})
 }
 
-export async function prepareInventory({ record, apps, deployments, cloud, previous, guard }) {
+async function priorItems(deployments, app, generation, previous) {
+  const items = new Map()
+  if (previous?.generation !== generation || previous.status !== 'ready' || !previous.prefix) return items
+  const { prefix, count } = previous
+  const filter = `PartitionKey eq '${app}' and RowKey ge '${prefix}' and RowKey lt '${prefix}:'`
+  for await (const row of deployments.listEntities({ queryOptions: { filter } })) {
+    if (row.partitionKey !== app || !row.rowKey.startsWith(prefix)) continue
+    const item = JSON.parse(row.data)
+    items.set(item.name, item)
+  }
+  return items.size === count ? items : new Map()
+}
+
+function protection(item, release, target, unsafe) {
+  const { name } = item
+  if (name === release.prodRevision) return '현재 운영(PROD)'
+  if (name === release.stageRevision) return '현재 미리보기(STAGE)'
+  if (item.previous) return '직전 운영(PROD)'
+  if (name === target.revision) return '최신 리비전'
+  if (!release.prodRevision && name === release.bootstrapRevision) return '첫 승인 전 초기 리비전'
+  if (target.traffic.some(t => t.revisionName === name)) return '트래픽 또는 레이블 지정'
+  if (item.active === false) return '이미 비활성'
+  if (unsafe) return '등록 또는 리비전 상태 확인 필요'
+  return null
+}
+
+async function observeRevisions({ record, cloud, release, prior, now }) {
+  const { app } = record
+  const { generation, prodRevision, stageRevision, previousRevision } = release
+  if (cloud.targetId(app) !== release.resourceId) throw fail('TARGET_CHANGED')
+  const before = await cloud.app(record)
+  if (!before?.ready || before.id !== release.resourceId || before.generation !== generation ||
+      !concrete(before.snapshot)) throw fail('TARGET_CHANGED')
+  const revisions = await cloud.listRevisions(record)
+  const after = await cloud.app(record)
+  if (!after?.ready || after.snapshot !== before.snapshot || after.id !== before.id ||
+      after.generation !== generation || after.change !== before.change || after.revision !== before.revision)
+    throw fail('TARGET_CHANGED')
+  const names = new Set()
+  const items = revisions.map(({ name, properties: p }) => {
+    if (!name?.startsWith(`${app}--`) || !/^[a-z0-9-]+$/.test(name) || names.has(name) || !p) throw fail('INVALID_REVISION_PAGE')
+    names.add(name)
+    const traffic = before.traffic.filter(t => t.revisionName === name)
+    const roles = []
+    if (traffic.some(t => t.label === 'prod')) roles.push('PROD')
+    if (traffic.some(t => t.label === 'stage') || (name === prodRevision && name === stageRevision && roles.includes('PROD'))) roles.push('STAGE')
+    const digest = p.template?.containers?.[0]?.image?.split('@')[1]
+    return { name, roles, previous: name === previousRevision, weight: traffic.reduce((sum, t) => sum + t.weight, 0),
+      active: p.active, replicas: p.replicas, provisioningState: p.provisioningState, runningState: p.runningState,
+      healthState: p.healthState, createdAt: p.createdTime ? new Date(p.createdTime).toISOString() : null,
+      digest: validDigest(digest) ? digest : null }
+  }).sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || a.name.localeCompare(b.name))
+  const mismatch = !matchesRelease(before, release) || !matchesRelease(after, release) ||
+    before.traffic.some(t => t.latestRevision || !names.has(t.revisionName)) ||
+    !names.has(stageRevision) || (prodRevision && !names.has(prodRevision)) ||
+    items.some(i => i.roles.includes('PROD') !== (i.name === prodRevision) ||
+      i.roles.includes('STAGE') !== (i.name === stageRevision) || (prodRevision && i.weight !== (i.name === prodRevision ? 100 : 0)))
+  // A labeled route can wake from zero without changing the cleanup target.
+  const wakingRoute = i => i.roles.length > 0 && i.provisioningState === 'Provisioned' && i.runningState === 'Activating'
+  const unsafe = mismatch || !concrete(release.change) || !names.has(before.revision) ||
+    (previousRevision && !names.has(previousRevision)) || items.some(i => typeof i.active !== 'boolean' ||
+      (i.active && (!i.createdAt || !['Provisioned', 'Failed', 'ProvisioningFailed'].includes(i.provisioningState) ||
+        (!wakingRoute(i) && !['Running', 'RunningAtMaxScale', 'ScaledToZero', 'Failed', 'ActivationFailed'].includes(i.runningState)))) ||
+      (!i.active && before.traffic.some(t => t.revisionName === i.name)))
+  const observedAt = new Date(now()).toISOString()
+  for (const item of items) {
+    item.protectedReason = protection(item, release, before, unsafe)
+    item.canDeactivate = !item.protectedReason
+    const old = prior.get(item.name)
+    const since = old?.canDeactivate && old.createdAt === item.createdAt && old.digest === item.digest &&
+      Date.parse(old.unprotectedAt) <= Date.parse(observedAt) ? old.unprotectedAt : observedAt
+    item.unprotectedAt = item.canDeactivate ? since : null
+    const delay = item.name === release.bootstrapRevision ? 0 : 86400000
+    item.eligibleAt = item.canDeactivate ? new Date(Date.parse(since) + delay).toISOString() : null
+  }
+  return { items, observedAt, mismatch, unsafe, snapshot: before.snapshot }
+}
+
+export async function prepareInventory({ record, apps, deployments, cloud, previous, guard, now = Date.now }) {
   const { app } = record
   const read = async () => {
     const entity = await optional(apps, 'v1', app)
@@ -49,35 +127,10 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
   if (!release?.resourceId || !concrete(start.etag)) return null
   if (record.operation === 'refresh' && start.etag !== record.appEtag) return null
   const generation = release.generation ?? release.resourceId
-  const { prodRevision, stageRevision, previousRevision } = release
   const staged = { prefix: `rev.${randomUUID()}.`, count: 0 }
   try {
-    if (cloud.targetId(app) !== release.resourceId) throw fail('TARGET_CHANGED')
-    const before = await cloud.app(record)
-    if (!before?.ready || before.id !== release.resourceId || before.generation !== generation ||
-        !concrete(before.snapshot)) throw fail('TARGET_CHANGED')
-    const revisions = await cloud.listRevisions(record)
-    const after = await cloud.app(record)
-    if (!after?.ready || after.snapshot !== before.snapshot)
-      throw fail('TARGET_CHANGED')
-    const names = new Set()
-    const items = revisions.map(({ name, properties: p }) => {
-      if (!name?.startsWith(`${app}--`) || names.has(name) || !p) throw fail('INVALID_REVISION_PAGE')
-      names.add(name)
-      const traffic = before.traffic.filter(t => t.revisionName === name)
-      const roles = []
-      if (traffic.some(t => t.label === 'prod')) roles.push('PROD')
-      if (traffic.some(t => t.label === 'stage') || (name === prodRevision && name === stageRevision && roles.includes('PROD'))) roles.push('STAGE')
-      const digest = p.template?.containers?.[0]?.image?.split('@')[1]
-      return { name, roles, previous: name === previousRevision, weight: traffic.reduce((sum, t) => sum + t.weight, 0),
-        active: p.active, replicas: p.replicas, provisioningState: p.provisioningState, runningState: p.runningState,
-        healthState: p.healthState, createdAt: p.createdTime ? new Date(p.createdTime).toISOString() : null,
-        digest: validDigest(digest) ? digest : null }
-    }).sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || a.name.localeCompare(b.name))
-    const mismatch = !matchesRelease(before, release) || before.traffic.some(t => t.latestRevision || !names.has(t.revisionName)) ||
-      !names.has(stageRevision) || (prodRevision && !names.has(prodRevision)) ||
-      items.some(i => i.roles.includes('PROD') !== (i.name === prodRevision) ||
-        i.roles.includes('STAGE') !== (i.name === stageRevision) || (prodRevision && i.weight !== (i.name === prodRevision ? 100 : 0)))
+    const prior = await priorItems(deployments, app, generation, previous)
+    const { items, observedAt, mismatch } = await observeRevisions({ record, cloud, release, prior, now })
     await guard?.()
     for (const item of items) {
       await deployments.createEntity({ partitionKey: app, rowKey: staged.prefix + staged.count, data: JSON.stringify(item) })
@@ -88,7 +141,7 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
       await discardInventory(deployments, app, staged)
       return null
     }
-    return { generation, ...staged, observedAt: new Date().toISOString(), status: mismatch ? 'mismatch' : 'ready' }
+    return { generation, ...staged, observedAt, status: mismatch ? 'mismatch' : 'ready' }
   } catch (error) {
     await discardInventory(deployments, app, staged)
     if (error.safeCode === 'LEASE_LOST') throw error
@@ -178,6 +231,101 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
   await save({ status: 'succeeded', workerState: { removed: true } })
 }
 
+export async function deactivateRevisions({ record, apps, deployments, cloud, guard, save, now = Date.now,
+  polls = 11, pause = () => sleep(3000) }) {
+  const { app, generation, requesterAdmin, requesterOid } = record
+  const state = structuredClone(record.workerState)
+  state.results ??= []
+  const checkpoint = () => save({ status: 'deploying', workerState: state })
+  const read = async () => {
+    await guard()
+    const entity = await optional(apps, 'v1', app)
+    const row = entity && JSON.parse(entity.data)
+    if (!concrete(entity?.etag) || entity.etag !== record.appEtag || row?.app !== app ||
+        !['dev', 'live'].includes(row.stage) || row.release?.generation !== generation ||
+        !concrete(row.release.change) || row.release.resourceId !== cloud.targetId(app) ||
+        (state.change && state.change !== row.release.change)) throw fail('TARGET_CHANGED')
+    state.change ??= row.release.change
+    return row.release
+  }
+  let errorCode, current
+  try {
+    const automatic = record.operation === 'cleanup'
+    const authorized = automatic
+      ? requesterOid === 'system' && requesterAdmin === false && record.targetsJson == null
+      : record.operation === 'deactivate' && requesterAdmin === true && typeof requesterOid === 'string' &&
+        validId(`${app}.${requesterOid.toLowerCase()}`)
+    if (!cloud.cleanupAllowed(app) || !concrete(generation) || !authorized || record.targetRevision != null)
+      throw fail('APP_NOT_AUTHORIZED')
+    const previous = await optional(deployments, app, 'revisions')
+    const prior = await priorItems(deployments, app, generation, previous)
+    const observe = async () => {
+      const release = await read()
+      const result = await observeRevisions({ record, cloud, release, prior, now })
+      if (result.unsafe || (state.snapshot && state.snapshot !== result.snapshot)) throw fail('TARGET_CHANGED')
+      return { ...result, bootstrap: release.bootstrapRevision }
+    }
+    let targets
+    const initial = await observe()
+    state.snapshot ??= initial.snapshot
+    if (automatic) {
+      if (!state.targets) {
+        const { items, bootstrap, observedAt } = initial
+        const due = items.filter(i => i.canDeactivate && i.eligibleAt <= observedAt)
+        const base = due.find(i => i.name === bootstrap)
+        // Bound the target list and audit results in the same 64 KiB Table property.
+        due.sort((a, b) => a.eligibleAt.localeCompare(b.eligibleAt))
+        state.targets = [...new Set([...(base ? [bootstrap] : []), ...due.map(i => i.name)])].slice(0, 50)
+        if (base) state.bootstrap = { name: base.name, createdAt: base.createdAt, digest: base.digest }
+      }
+      targets = state.targets
+    } else {
+      targets = JSON.parse(record.targetsJson)
+      if (!Array.isArray(targets) || !targets.length || targets.length > 50 || new Set(targets).size !== targets.length) throw fail('INVALID_DEPLOYMENT')
+      if (targets.some(name => !prior.get(name)?.canDeactivate)) throw fail('TARGET_CHANGED')
+    }
+    const active = (name, { items, observedAt }) => {
+      const expected = automatic && state.bootstrap?.name === name ? state.bootstrap : prior.get(name)
+      const item = items.find(i => i.name === name)
+      if (!item || !expected || item.createdAt !== expected.createdAt || item.digest !== expected.digest ||
+          (item.active && (!item.canDeactivate || (automatic && item.eligibleAt > observedAt)))) throw fail('TARGET_CHANGED')
+      return item.active
+    }
+    const remaining = targets.filter(name => !state.results.some(r => r.name === name))
+    for (const name of remaining) active(name, initial)
+    for (const name of remaining) {
+      current = name
+      if (state.pending && state.pending !== name) throw fail('TARGET_CHANGED')
+      if (!state.pending && active(name, initial)) {
+        state.pending = name
+        await checkpoint()
+        if (active(name, await observe())) {
+          await read()
+          try {
+            await cloud.deactivate(record, name, state.snapshot, read)
+          } catch (error) {
+            if (error.safeCode && error.safeCode !== 'REMOTE_INDETERMINATE') throw error
+          }
+        }
+      }
+      // A checkpointed request may have reached ARM even when the response was lost.
+      for (let i = 1; state.pending && active(name, await observe()); i++) {
+        if (i >= polls) throw fail('DEACTIVATION_PENDING')
+        await pause()
+      }
+      state.results.push({ name, result: state.pending ? 'deactivated' : 'inactive', at: new Date(now()).toISOString() })
+      delete state.pending
+      current = null
+      await checkpoint()
+    }
+  } catch (error) {
+    if (error.safeCode === 'LEASE_LOST') throw error
+    errorCode = error.safeCode ?? 'REMOTE_INDETERMINATE'
+    if (current) state.results.push({ name: current, result: 'failed', errorCode, at: new Date(now()).toISOString() })
+  }
+  await save({ status: errorCode ? 'failed' : 'succeeded', ...(errorCode && { errorCode }), workerState: state })
+}
+
 export async function processMessage({ queue, message, deployments, apps, cloud, credential, endpoint, run = runDeployment }) {
   const id = message.messageText, app = id?.split('.')[0]
   let receipt = message.popReceipt
@@ -261,6 +409,8 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
       await deleteManagedApp({ record, apps, deployments, cloud, guard, save })
     }
     else if (record.operation === 'refresh') await save({ workerState: {}, status: 'succeeded' })
+    else if (record.operation === 'deactivate' || record.operation === 'cleanup')
+      await deactivateRevisions({ record, apps, deployments, cloud, guard, save })
     else await run({ record, save, guard, cloud, drain: () => drain(deployments, app, guard),
       authorize: async r => {
         const current = await currentApp(apps, r)

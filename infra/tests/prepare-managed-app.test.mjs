@@ -81,7 +81,9 @@ test('operator preparation checks the target and never updates existing apps', a
       & ./infra/scripts/prepare-managed-app.ps1 -EnvFile $env:INPUT_FILE -App orders -Image '${image}' ${flags}
     `], { cwd: new URL('../../', import.meta.url), encoding: 'utf8', timeout: 10000, env: {
       ...process.env, INPUT_FILE: mode === 'misplaced' ? misplaced : env, MODE: mode,
-      JOB: JSON.stringify(Object.entries(settings).map(([name, value]) => ({ name, value: mode === 'wrong' && name.endsWith('GROUP_ID') ? 'wrong' : value }))),
+      JOB: JSON.stringify(Object.entries({
+        ...settings, DEPLOYMENT_CLEANUP_APPS: mode === 'cleanup' ? 'inventory, orders' : 'inventory',
+      }).map(([name, value]) => ({ name, value: mode === 'wrong' && name.endsWith('GROUP_ID') ? 'wrong' : value }))),
     } })
     assert.ifError(result.error)
     return result
@@ -91,7 +93,7 @@ test('operator preparation checks the target and never updates existing apps', a
   assert.match(preview.stdout, /MISSING/)
   assert.doesNotMatch(preview.stdout, /WRITE/)
   const apply = '-Apply -SingleWriterVerified'
-  for (const mode of ['misplaced', 'null', 'race']) {
+  for (const mode of ['misplaced', 'null', 'race', 'cleanup']) {
     await t.test(`rejects ${mode} before PUT`, () => {
       const result = run(mode, apply)
       assert.doesNotMatch(result.stdout, /WRITE/)

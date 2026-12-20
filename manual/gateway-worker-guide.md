@@ -89,7 +89,7 @@ PowerShell 7과 Azure CLI가 필요합니다. `.env`의 `DEPLOYMENT_WORKER_JOB_N
 
 ## 별도 운영자 명령
 
-Worker 이미지의 `/worker`에서 실행합니다. 전용 Job에 Worker와 동일한 대상·허용 목록·검증 설정 및 `REGISTRY_TABLE_ENDPOINT`를 지정하고 **별도** `MAINTENANCE_CLIENT_ID`의 관리 ID를 연결합니다. `apps` 읽기(이관 시 쓰기), `deployments` 읽기·쓰기·삭제, 대상 ACA와 리비전 읽기가 필요합니다. 정리 시 해당 ACA에만 `Microsoft.App/containerApps/revisions/deactivate/action`을, 이미지 정리 시 전용 저장소에만 manifest 조회·삭제를 별도 승인합니다. 범위 제한 불가 시 이미지 삭제를 사용하지 않습니다. 일반 Worker에는 이 권한을 부여하지 않습니다.
+Worker 이미지의 `/worker`에서 실행합니다. 전용 Job에 Worker와 동일한 대상·허용 목록·검증 설정 및 `REGISTRY_TABLE_ENDPOINT`를 지정하고 **별도** `MAINTENANCE_CLIENT_ID`의 관리 ID를 연결합니다. `apps` 읽기(이관 시 쓰기), `deployments` 읽기·쓰기·삭제, 대상 ACA와 리비전 읽기가 필요합니다. 정리 시 해당 ACA에만 `Microsoft.App/containerApps/revisions/deactivate/action`을, 이미지 정리 시 전용 저장소에만 manifest 조회·삭제를 별도 승인합니다. 범위 제한 불가 시 이미지 삭제를 사용하지 않습니다. 일반 Worker에는 이미지 삭제 권한을 부여하지 않습니다.
 
 기본 조회 전용입니다. 출력의 대상·버전·후보를 검토하고 **같은 명령에 `--apply <출력의 confirm>`**을 붙여야 적용됩니다. 변경된 계획은 다시 검토합니다. 작업 동안 해당 앱에 503이 반환될 수 있습니다.
 
@@ -106,6 +106,15 @@ node operator.mjs unlock orders --stopped maintenance.<UUID>
 - `retain`: 단독 작성자 확인 후 30일이 지난 활성 리비전 중 PROD·STAGE·직전 PROD·최신·트래픽 지정 대상을 제외하고 비활성화합니다. 보존 한도에 따른 영구 삭제는 ACA 정책입니다. 도중 대상이 바뀌면 중단하고 계획을 다시 검토합니다.
 - `purge-images`: **외부 참조와 동시 쓰기가 없는 앱 전용 저장소만** 사용합니다. 30일이 지난 태그 없는 manifest 중 모든 활성·비활성 리비전, 복구 대상, 다중 플랫폼 목록에서 참조하지 않는 digest만 재검사 후 삭제합니다. 불명확한 이미지 참조가 있으면 삭제하지 않습니다. 복원 불가이며 자동 스케줄은 설치하지 않습니다.
 - `unlock`: 프로세스 종료 및 원격 변경 결과를 직접 확인한 경우에만 사용합니다. `active` 행의 `deploymentId`가 정확히 일치하고 시작 후 30분이 지난 운영자 잠금만 ETag 조건으로 해제합니다. 일반 배포·삭제 잠금은 해제하지 않습니다.
+
+## 온라인 리비전 비활성화
+
+기본은 꺼져 있습니다. [앱별 설정 및 권한](../infra/README.md#리비전-비활성화-선택)을 비운영에서 검증한 뒤 별도 승인하세요. `DEPLOYMENT_CLEANUP_APPS`에 지정하면 **관리자 작업과 자동 정리가 함께** 열립니다. 비활성화는 복제본을 중지하며 ACA나 ACR 이미지를 삭제하지 않습니다.
+
+1. **리비전 → 새로고침**으로 관측 시각·보호 사유를 확인합니다. PROD·STAGE·직전 PROD·최신·트래픽 또는 레이블 지정·첫 승인 전 초기 리비전은 제외합니다. 비활성 목록은 접혀 있습니다.
+2. 관리자는 **비활성화** 또는 **일괄 비활성화**로 확인한 이름만 즉시 처리합니다. 개발자는 조회만 가능합니다. 등록 변경 시 새 목록에서 다시 확인합니다. 작업당 최대 50개이며 처리 후 남은 대상을 다시 확인합니다.
+3. Gateway는 시작 시와 5분마다 성공한 전환과 일일 정리 시점을 확인합니다. Worker는 보호가 풀린 것을 처음 관측한 뒤 24시간부터 정리합니다. 다시 보호되면 시간을 초기화합니다. 최초 승인 후 보호가 풀린 Bootstrap은 대기하지 않습니다. 표시 시각은 실행 예약이 아닙니다.
+4. `deployments`에서 `deactivate`(관리자) 또는 `cleanup`(자동)의 작업 ID·요청자와 `workerStateJson.results`를 확인합니다. 일반 완료 작업의 보존 기간은 30일입니다. 일부 성공 후 실패할 수 있습니다. `DEACTIVATION_PENDING`이면 실제 활성 여부와 활동 로그를 대조하고 요청을 반복하지 마세요.
 
 ## 관리 앱 삭제와 복구
 

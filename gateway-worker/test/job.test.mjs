@@ -16,7 +16,9 @@ test('inventory sorts complete rows and retains the previous pointer after page 
       provisioningState: x === 'c' ? 'Failed' : 'Provisioned', replicas: 0,
     } })),
   }
-  const options = { record, apps: registry({ release }), cloud, deployments: { createEntity: async row => rows.push(JSON.parse(row.data)) } }
+  const options = { record, apps: registry({ release }), cloud, deployments: {
+    listEntities: () => [], createEntity: async row => rows.push(JSON.parse(row.data)),
+  } }
   const previous = await prepareInventory(options)
   assert.equal(previous.count, 3)
   assert.deepEqual(rows.map(x => x.name), ['demo--c', 'demo--a', 'demo--b'])

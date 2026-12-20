@@ -127,10 +127,11 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
     const managed = isManagedApp(row, deployments)
     if (id === 'list-revisions' || id === 'refresh-revisions') {
       if (!canDeploy(deployments, name)) return fail(res, 404, 'NOT_FOUND')
-      if (!row.release) return json(res, id === 'list-revisions' ? 200 : 202, { status: 'empty', observedAt: null, items: [] })
+      const cleanupEnabled = deployments.cleanupApps?.has(name) === true
+      if (!row.release) return json(res, id === 'list-revisions' ? 200 : 202, { status: 'empty', observedAt: null, items: [], cleanupEnabled })
       if (id === 'list-revisions') {
         const snapshot = await deployments.revisions(name, row.release.generation ?? row.release.resourceId)
-        return json(res, 200, snapshot, { 'Cache-Control': 'private, no-store' })
+        return json(res, 200, { ...snapshot, cleanupEnabled }, { 'Cache-Control': 'private, no-store' })
       }
       await deployments.refresh({ app: name, appEtag: row.etag, requesterOid: user.oid })
       audit(name)
@@ -145,7 +146,8 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
         input.staticUpstream = row.staticUpstream?.href ?? null
         input.release = row.release
       }
-      return projectDevelopment(await registry.updateApp(input, actor, row.etag))
+      const write = () => registry.updateApp(input, actor, row.etag)
+      return projectDevelopment(await (managed && deployments?.saveSettings ? deployments.saveSettings(name, row.etag, write) : write()))
     }
     if (id === 'method-not-allowed') return methodNotAllowed(res, allow)
     if (id === 'get-config') {

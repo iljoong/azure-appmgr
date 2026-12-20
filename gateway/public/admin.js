@@ -108,7 +108,30 @@ function setActionIcon(control, name, action, title) {
   control.setAttribute('aria-label', `${title} ${action}`)
 }
 
-function revisionPanel(key, actions) {
+function revisionTable(items, cleanup) {
+  const table = document.createElement('table')
+  const header = table.createTHead().insertRow()
+  for (const title of ['리비전', '역할', '보호 사유', '자동 정리 가능 시각 (UTC)', '트래픽', '활성', '복제본', '프로비저닝', '실행', '건강', '생성 (UTC)', 'Digest']) {
+    const th = document.createElement('th')
+    th.textContent = title
+    header.append(th)
+  }
+  const body = table.createTBody()
+  for (const item of items) {
+    const line = body.insertRow()
+    const roles = item.previous ? [...item.roles, '직전 PROD'] : item.roles
+    const name = cell(line, item.name)
+    if (cleanup?.targets.has(item.name)) name.append(cleanup.button([item.name], '비활성화'))
+    for (const value of [roles.join(', ') || '—', item.protectedReason || '—', item.eligibleAt || '—',
+      `${item.weight}%`, item.active == null ? null : item.active ? '예' : '아니요',
+      item.replicas, item.provisioningState, item.runningState, item.healthState, item.createdAt, item.digest])
+      cell(line, value ?? '미상')
+  }
+  return table
+}
+
+function revisionPanel(record, actions, group) {
+  const key = record.app
   const toggle = document.createElement('button')
   toggle.type = 'button'
   toggle.textContent = '리비전'
@@ -123,16 +146,49 @@ function revisionPanel(key, actions) {
   refresh.textContent = '새로고침'
   const status = document.createElement('p')
   status.setAttribute('role', 'status')
-  const table = document.createElement('table')
-  panel.append(refresh, status, table)
+  const inventory = document.createElement('div')
+  panel.append(refresh, status, inventory)
   const path = `dev/apps/${encodeURIComponent(key)}/revisions`
   const labels = { ready: '조회 완료', empty: '배포 기록 없음', refreshing: '갱신 중', stale: '갱신 실패 · 이전 목록',
     error: '조회 실패', mismatch: '실제 트래픽과 등록된 역할 불일치', blocked: '운영자 확인 필요' }
   let sequence = 0
+  function cleanupActions(snapshot, current) {
+    if (developer || !record.etag || snapshot.status !== 'ready' || snapshot.cleanupEnabled !== true) return
+    const targets = new Set(snapshot.items.filter(item => item.active === true && item.canDeactivate === true && !item.protectedReason)
+      .map(item => item.name))
+    if (!targets.size) return
+    function button(revisions, text) {
+      const action = document.createElement('button')
+      action.type = 'button'
+      action.className = 'button compact danger'
+      action.dataset.operation = 'deactivate'
+      action.textContent = text
+      action.addEventListener('click', () => {
+        if (busy || !current() || !allowDiscard()) return
+        if (!confirm(`${key}: 다음 리비전을 24시간 대기 없이 비활성화할까요?\n${revisions.join('\n')}`)) return
+        mutate(async () => {
+          const appPath = apiPath('apps', key)
+          try {
+            const { deploymentId } = await call('POST', `${appPath}/deactivate`, { revisions }, record.etag)
+            if (await waitOperation(appPath, deploymentId))
+              message('message', `${key} 리비전 비활성화 완료: ${revisions.join(', ')}`)
+          } catch (error) {
+            if (error.status !== 412) throw error
+            await reload(group, key, false)
+          } finally {
+            if (current()) load(false)
+          }
+        }, 'message')
+      })
+      return action
+    }
+    return { targets, button }
+  }
   async function load(requestRefresh) {
     const token = ++sequence
     const current = () => token === sequence && row.isConnected && !row.hidden
     refresh.disabled = true
+    inventory.replaceChildren()
     status.textContent = requestRefresh ? labels.refreshing : '목록 조회 중'
     try {
       if (requestRefresh) await call('POST', `${path}/refresh`)
@@ -140,20 +196,20 @@ function revisionPanel(key, actions) {
         const snapshot = await call('GET', path)
         if (!current()) return
         status.textContent = `${labels[snapshot.status]} · 마지막 관측: ${snapshot.observedAt ?? '없음'}`
-        table.replaceChildren()
-        const header = table.createTHead().insertRow()
-        for (const title of ['리비전', '역할', '트래픽', '활성', '복제본', '프로비저닝', '실행', '건강', '생성 (UTC)', 'Digest']) {
-          const th = document.createElement('th')
-          th.textContent = title
-          header.append(th)
+        const inactive = snapshot.items.filter(item => item.active === false)
+        const cleanup = cleanupActions(snapshot, current)
+        inventory.replaceChildren(revisionTable(snapshot.items.filter(item => item.active !== false), cleanup))
+        if (cleanup) {
+          const batch = [...cleanup.targets].slice(0, 50)
+          const count = cleanup.targets.size > batch.length ? `전체 ${cleanup.targets.size}개 중 첫 ${batch.length}개` : batch.length
+          inventory.prepend(cleanup.button(batch, `일괄 비활성화 (${count})`))
         }
-        const body = table.createTBody()
-        for (const item of snapshot.items) {
-          const line = body.insertRow()
-          const roles = item.previous ? [...item.roles, '직전 PROD'] : item.roles
-          for (const value of [item.name, roles.join(', ') || '—', `${item.weight}%`, item.active ? '예' : '아니요',
-            item.replicas, item.provisioningState, item.runningState, item.healthState, item.createdAt, item.digest])
-            cell(line, value ?? '미상')
+        if (inactive.length) {
+          const details = document.createElement('details')
+          const summary = document.createElement('summary')
+          summary.textContent = `비활성 리비전 (${inactive.length})`
+          details.append(summary, revisionTable(inactive))
+          inventory.append(details)
         }
         if (snapshot.status !== 'refreshing') return
         await new Promise(resolve => setTimeout(resolve, 2000))
@@ -250,7 +306,7 @@ function displayTable(group) {
       promote.addEventListener('click', () => openPromote(record, promote))
       actions.append(promote)
     }
-    return app && record.managed && record.revisions?.allowed !== false ? [row, revisionPanel(key, actions)] : [row]
+    return app && record.managed && record.revisions?.allowed !== false ? [row, revisionPanel(record, actions, group)] : [row]
   })
   $(group).tBodies[0].replaceChildren(...(rows.length ? rows : [emptyRow(app ? 7 : 5, emptyText(group))]))
 }
@@ -537,7 +593,7 @@ const operationHints = {
 async function waitOperation(path, deploymentId) {
   const controls = document.querySelectorAll('button[data-operation]:enabled')
   for (const button of controls) button.disabled = true
-  const names = { promote: '승인', rollback: '롤백', delete: '삭제' }
+  const names = { promote: '승인', rollback: '롤백', delete: '삭제', deactivate: '리비전 비활성화' }
   const phases = { queued: '대기 중', verifying: '리비전 검증 중', linking: '트래픽 전환 중', deploying: 'ACA 삭제 확인 중' }
   message('message', `작업을 접수했습니다: ${deploymentId}`)
   try {
@@ -553,7 +609,8 @@ async function waitOperation(path, deploymentId) {
         const hint = operationHints[error] ?? '리비전과 작업 이력을 확인하세요.'
         throw new Error(`${name} ${state} (${error ?? status}): ${hint} 작업 ID: ${deploymentId}`)
       }
-      message('message', `${name} · ${phases[status] ?? '처리 중'} · ${deploymentId}`)
+      const phase = operation === 'deactivate' && status === 'deploying' ? '비활성화 확인 중' : phases[status]
+      message('message', `${name} · ${phase ?? '처리 중'} · ${deploymentId}`)
     }
     message('message', `아직 처리 중입니다. 작업을 반복하지 말고 잠시 후 새로고침하세요: ${deploymentId}`)
     return false

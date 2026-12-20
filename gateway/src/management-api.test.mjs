@@ -122,6 +122,14 @@ test('unverified allowlisted apps cannot fall back to direct promotion or deleti
   assert.equal((await store.getApp('own')).stage, 'dev')
 })
 
+test('first deploy cannot lose the registration to a direct admin delete before release commit', async t => {
+  const deployments = { managedApps: new Set(['own']), acaVerified: true, blocked: async () => false }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const auth = { cookie, origin, 'if-match': await store.putApp({ ...app, staticUpstream: null }) }
+  assert.equal((await call('/gw/api/apps/own', 'DELETE', auth, { confirm: 'own' })).status, 409)
+  assert.equal((await store.getApp('own')).etag, auth['if-match'])
+})
+
 test('managed promotion is pinned to the reviewed revision and cannot silently publish as a legacy app', async t => {
   const commands = []
   const deployments = { managedApps: new Set(['own']), transition: async command => {
@@ -160,6 +168,46 @@ test('managed promotion is pinned to the reviewed revision and cannot silently p
   assert.equal(commands[1].targetRevision, 'own--a')
 })
 
+test('Web admin deactivation pins only confirmed active unprotected names on a ready inventory', async t => {
+  const accepted = { deploymentId: `own.${randomUUID()}`, status: 'queued' }
+  const commands = []
+  const items = ['own--a', 'own--b', 'own--c'].map((name, i) => ({ name, active: true, canDeactivate: i !== 2 }))
+  const snapshot = { status: 'ready', items }
+  const deployments = { managedApps: new Set(['own']), acaVerified: true, cleanupApps: new Set(),
+    revisions: async () => snapshot, transition: async command => { commands.push(command); return accepted },
+    get: async () => ({ ...commands[0], ...accepted }) }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const etag = await store.putApp({ ...app, staticUpstream: null, release: {
+    generation: 'g', resourceId: 'resource', stageRevision: 'own--c', change: 'change',
+  } })
+  const path = '/gw/api/apps/own/deactivate'
+  const auth = { cookie, origin, 'if-match': etag }
+  const revisions = ['own--b', 'own--a']
+  const post = (body = { revisions }, headers = auth) => call(path, 'POST', headers, body)
+  assert.equal((await post()).status, 403)
+  deployments.cleanupApps.add('own')
+  assert.equal((await (await call(`${apps}/own/revisions`, 'GET', { cookie })).json()).cleanupEnabled, true)
+  assert.equal((await post(undefined, { authorization: 'Bearer admin' })).status, 403)
+  assert.equal((await post(undefined, { cookie, origin })).status, 428)
+  assert.equal((await post(undefined, { ...auth, 'if-match': '"old"' })).status, 412)
+  for (const invalid of [[], 'own--a', ['own--a', 'own--a'], ['other--a'], [null]]) {
+    assert.equal((await post({ revisions: invalid })).status, 400)
+  }
+  assert.equal((await post({ revisions, operation: 'cleanup' })).status, 400)
+  assert.equal((await post({ revisions: Array.from({ length: 51 }, (_, i) => `own--r${i}`) })).status, 413)
+  assert.equal((await post({ revisions: ['own--c'] })).status, 409)
+  assert.equal((await post({ revisions: ['own--missing'] })).status, 409)
+  snapshot.status = 'stale'
+  assert.equal((await post()).status, 409)
+  assert.equal(commands.length, 0)
+  snapshot.status = 'ready'
+  assert.equal((await post()).status, 202)
+  assert.deepEqual(commands[0], { app: 'own', operation: 'deactivate', requesterOid: oid, appEtag: etag,
+    generation: 'g', targetsJson: JSON.stringify(revisions) })
+  assert.deepEqual(await (await call(`/gw/api/apps/own/operations/${accepted.deploymentId}`, 'GET', { cookie })).json(),
+    { ...accepted, operation: 'deactivate' })
+})
+
 test('admin operation reports the phase and only allowlisted failure codes', async t => {
   const deploymentId = `own.${randomUUID()}`
   const row = { deploymentId, operation: 'rollback', status: 'verifying', errorCode: 'secret detail', workerStateJson: 'private' }
@@ -169,6 +217,9 @@ test('admin operation reports the phase and only allowlisted failure codes', asy
   row.status = 'failed'
   assert.equal((await read()).error, 'DEPLOYMENT_FAILED')
   row.errorCode = 'REVISION_PROBE_FAILED'
+  assert.equal((await read()).error, row.errorCode)
+  row.operation = 'deactivate'
+  row.errorCode = 'DEACTIVATION_PENDING'
   assert.equal((await read()).error, row.errorCode)
 })
 

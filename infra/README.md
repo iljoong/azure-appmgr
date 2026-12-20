@@ -102,7 +102,9 @@ $upload.uploadContainerUrl.value
 1. **신뢰된 이미지·Task.** `infra/build-input/`와 `gateway-worker/`를 각각 독립된 컨텍스트로 빌드·게시하고 digest를 기록합니다. 레지스트리 리소스 그룹에 [`deployment-task.bicep`](deployment-task.bicep)을 배포합니다. `helperImage`는 `registry/repository@sha256:…`, `uploadContainerUrl`은 SAS 없는 HTTPS URL입니다. Task는 고정된 [단계 정의](deployment-task.yaml)를 사용합니다. 다운로드 단계에서 자체 관리 ID와 `If-Match`로 Blob을 읽고, 검사된 일반 파일과 플랫폼 소유 Dockerfile·nginx 설정만 별도 컨텍스트에 씁니다. 업로드된 소스의 배포 스크립트·nginx 설정을 실행 경로로 사용하지 않습니다. 빌드된 앱 자체 및 npm 스크립트는 여전히 신뢰하지 않는 코드입니다.
 2. **권한.** Gateway만 고정 Task에 제출합니다. ACR에서 `taskRuns/write`, 지정 Task 하나에서만 `tasks/write`를 부여합니다. Worker는 실행·결과 이미지를 읽고, 앱에는 전용 이미지 pull ID만 연결합니다. Task의 별도 ID는 `upload`의 `*.tar.gz`를 읽고 ACR에 이미지를 씁니다. 이 권한은 앱별 격리를 제공하지 않습니다.
 3. **큐와 Job.** 플랫폼 그룹에 [`deployment-platform.bicep`](deployment-platform.bicep)을 포함한 배포를 미리 검토합니다. Table과 Queue 이름은 각각 `deployments`입니다. `location`은 ACA 환경 리전, `taskResourceId`는 고정 Task ID, `workerImage`는 검증한 digest 참조입니다. Gateway와 Worker의 네트워크·DNS 경로를 확인합니다. `upload` 전체 삭제 정책을 추가하지 않습니다.
-4. **개방 전 검증.** `deployment.bicep`과 `gateway.bicep`에 같은 `gatewayAppName`, `appsResourceGroupName`, `deploymentManagedApps`, `deploymentAcaTagsVerified`, `deploymentSingleWriterVerified`를 전달합니다. 비운영 환경에서 [이관 조건](#개발-앱-공용-그룹-전환)을 충족한 뒤에만 허용합니다. CLI 관리 API, 업로드 경로, 비멤버 거부, 작업자 재시작과 실패 시 기존 운영 연결 유지를 확인합니다.
+4. **개방 전 검증.** `deployment.bicep`과 `gateway.bicep`에 같은 `gatewayAppName`, `appsResourceGroupName`, `deploymentManagedApps`, `deploymentCleanupApps`, `deploymentAcaTagsVerified`, `deploymentSingleWriterVerified`를 전달합니다. 비운영 환경에서 [이관 조건](#개발-앱-공용-그룹-전환)을 충족한 뒤에만 허용합니다. CLI 관리 API, 업로드 경로, 비멤버 거부, 작업자 재시작과 실패 시 기존 운영 연결 유지를 확인합니다.
+
+기존 관리 앱의 플랫폼 재배포 전에는 [배포 절차](../manual/app-deployment-guide.md)에 따라 [조회 스크립트](scripts/resolve-delete-assignments.ps1)의 `existingDeleteAssignmentIds`를 `deployment.bicep`에 전달합니다. 기존 삭제·재활성화 할당이 `NoChange`인지 확인하고, 중복 생성 예측 시 권한을 삭제하지 말고 중단합니다.
 5. **복구.** `needsOperator`일 때는 재접수하거나 잠금 행부터 삭제하지 않습니다. `deploymentId`에 연결된 ACR run·digest, 실제 ACA 리비전/트래픽, Gateway 앱 ETag와 저장된 직전 상태를 비교합니다. 경쟁 변경이 없다는 것을 확인한 뒤에만 조건부 복구하고, 운영 기록에 근거를 남깁니다. 기능을 내릴 때는 새 접수를 먼저 막고 진행 중인 실행을 대조한 뒤 Job을 중지합니다.
 
 **ACR 실행 복구:** Gateway가 배포 ID에 대응하는 이름 있는 TaskRun을 조회해 같은 실행을 재개합니다. 검증 스크립트의 `scheduleRun`과는 다른 경로입니다. 작업자 이미지가 별도 레지스트리에 있으면 `workerRegistryLoginServer`를 지정합니다.
@@ -122,6 +124,13 @@ $upload.uploadContainerUrl.value
 3. **태그는 잠금이 아닙니다.** [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙)에 따라 상속 권한은 유지하되 관리 ACA의 평상시 변경은 Worker만 수행합니다. 최초 준비와 유지보수 시 Worker를 포함한 다른 작성자를 중단합니다. [준비 스크립트](scripts/prepare-managed-app.ps1)는 기본 조회이며 `-Apply -SingleWriterVerified`로만 미존재를 재확인한 뒤 생성합니다. `appmgr-managed=true`, `appmgr-app=<app>`, `appmgr-generation=<app>.<UUID>`, `appmgr-change=<generation>/bootstrap`을 대조하고 기존 앱은 수정하지 않습니다. 재조회와 PUT 사이의 경쟁은 방지할 수 없습니다. 결과가 불명확하면 재시도하지 말고 실제 상태와 기록을 대조합니다.
    비운영 환경에서 실제 Worker ID로 관리 태그 보존과 세대·변경 ID 불일치 시 중단, 내부 레이블·실제 ingress 트래픽 및 복구를 검증하고 단일 작성자 통제 근거와 함께 [환경 이력](environments/README.md)에 기록합니다. `DEPLOYMENT_ACA_TAGS_VERIFIED`와 `DEPLOYMENT_SINGLE_WRITER_VERIFIED`는 기본 `false`이며 **두 값 모두 `true`**여야 앱별 삭제·활성화 권한 할당과 배포가 열립니다. 기존 역할은 별도 회수합니다.
 4. 승인된 앱 ID만 `DEPLOYMENT_MANAGED_APPS`에 쉼표로 구분합니다(예: `orders,inventory`). 기본 빈 목록은 전체 차단이며 기존 등록을 허용목록으로 복사하지 않습니다. 양쪽의 목록과 검증 결과가 같은지 확인하고 승인한 앱만 개방합니다. 첫 승인 전 STAGE와 승인 후 운영 경로를 각각 검증합니다. 실패 시 접수를 막고 이전 정상 연결·트래픽을 복원합니다.
+
+### 리비전 비활성화 선택
+
+1. 초기 준비와 기존 설치 갱신 시 `DEPLOYMENT_CLEANUP_APPS`는 비워 둡니다. 준비 스크립트는 Worker 정리 목록에 남아 있는 이름의 신규 생성을 거부합니다. 같은 이름을 재사용하기 전 이전 세대의 작업과 역할 할당도 확인하세요.
+2. 비운영 환경에서 관리 앱 중 한 앱만 선택해 두 템플릿의 `deploymentCleanupApps`에 동일하게 전달합니다(예: 관리 `orders,inventory`, 정리 `orders`). 관리 목록 밖의 값은 배포 오류입니다. 태그·단일 작성자 검증이 모두 참일 때만 선택한 ACA 범위에 Worker 전용 `Microsoft.App/containerApps/revisions/deactivate/action` 역할을 할당합니다. 그룹 쓰기 및 기존 삭제·활성화 역할은 변경하지 않습니다.
+3. What-If와 실제 역할에서 대상·주체·상속 권한을 확인합니다. 미선택 앱 차단, 보호 대상 보존, 관리자 확인 후 개별·일괄 처리와 보호 해제 관측 후 24시간 자동 정리를 검증합니다. 결과를 기록하고 **별도 운영 승인** 후 접수 중지·작업 배출, Worker 갱신, Gateway 개방 순으로 적용합니다.
+4. 철회 시 Gateway에서 먼저 접수를 닫고 작업 배출 후 Worker에서도 앱을 제외합니다. **증분 배포는 기존 역할 할당을 제거하지 않습니다.** 해당 ACA의 Worker 정리 역할을 별도로 회수하고 유효 권한과 실제 리비전을 재확인합니다. 설정 복구만으로 리비전이 재활성화되지는 않습니다.
 
 ### 이전 후보 그룹 폐기
 

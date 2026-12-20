@@ -7,6 +7,8 @@ param appsResourceGroupName string
 @description('Leave empty to prepare the group before the platform What-If.')
 param workerPrincipalId string = ''
 param managedApps string[] = []
+param existingDeleteAssignmentIds object = {}
+param cleanupApps string[] = []
 
 var allowedChars = 'abcdefghijklmnopqrstuvwxyz0123456789_().-'
 var invalidChars = filter(range(0, length(appsResourceGroupName)), i => !contains(allowedChars, toLower(substring(appsResourceGroupName, i, 1))))
@@ -56,13 +58,32 @@ resource remover 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
   }
 }
 
+resource cleaner 'Microsoft.Authorization/roleDefinitions@2022-04-01' = if (!empty(cleanupApps)) {
+  name: guid(group.id, 'appmgr-revision-cleaner')
+  properties: {
+    roleName: 'App Manager revision cleaner ${uniqueString(group.id)}'
+    type: 'CustomRole'
+    assignableScopes: [group.id]
+    permissions: [
+      {
+        actions: [
+          'Microsoft.App/containerApps/revisions/deactivate/action'
+        ]
+      }
+    ]
+  }
+}
+
 module assignment 'app-writer-assignment.bicep' = if (!empty(workerPrincipalId)) {
   scope: group
   name: 'appmgr-writer-${uniqueString(workerPrincipalId)}'
   params: {
     roleDefinitionId: writer.id
     deleteRoleDefinitionId: remover.id
+    cleanupRoleDefinitionId: !empty(cleanupApps) ? cleaner.id : ''
+    cleanupApps: cleanupApps
     managedApps: managedApps
+    existingDeleteAssignmentIds: existingDeleteAssignmentIds
     workerPrincipalId: workerPrincipalId
   }
 }
