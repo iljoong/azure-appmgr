@@ -1,9 +1,10 @@
-import { appFromDeploymentId } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeploy } from './deployment-api.mjs'
 import { guid, matchesOid } from './registry/members.mjs'
 
-export async function submitGatewayBuild({ row, table, task, location, managedApps, getApp, credential, fetcher = fetch }) {
+export async function submitGatewayBuild(options) {
+  const { row, table, task, location, getApp, credential, fetcher = fetch } = options
   const { app, deploymentId: id } = row
-  if (!managedApps?.has(app) || row.operation !== 'deploy' || app === 'ikgw-build-input' || row.partitionKey !== app || row.rowKey !== id || appFromDeploymentId(id) !== app ||
+  if (!canDeploy(options, app) || row.operation !== 'deploy' || app === 'ikgw-build-input' || row.partitionKey !== app || row.rowKey !== id || appFromDeploymentId(id) !== app ||
     row.status !== 'building' || !row.gatewayBuildRequested || row.runId || !guid.test(row.requesterOid) ||
     !(Date.parse(row.leaseUntil) > Date.now()) || row.blobName !== `${id}.tar.gz` || !/^"0x[0-9a-f]+"$/i.test(row.sourceEtag)) return
   const lock = await table.getEntity(app, 'active')

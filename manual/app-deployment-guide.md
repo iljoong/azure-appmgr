@@ -64,7 +64,7 @@ $deploymentsEnabled = 'true'             # DEPLOYMENTS_ENABLED (플랫폼 구성
 $appsResourceGroup = ''                  # APPS_RESOURCE_GROUP
 $appsRg = if ($appsResourceGroup.Trim()) { $appsResourceGroup.Trim() } else { $rg }
 $managedApps = ''                        # DEPLOYMENT_MANAGED_APPS (기본 전부 차단)
-$acaVerified = 'false'                   # DEPLOYMENT_ACA_CONDITIONS_VERIFIED
+$acaTagsVerified = 'false'               # DEPLOYMENT_ACA_TAGS_VERIFIED
 $singleWriterVerified = 'false'          # DEPLOYMENT_SINGLE_WRITER_VERIFIED
 $graphEnabled = 'false'                  # REGISTRY_MEMBER_GRAPH_ENABLED
 $workloadProfile = ''                    # 지정 시 실제 프로필 이름 (예: Consumption)
@@ -274,7 +274,7 @@ $tableEndpoint = $reg.tableEndpoint.value
 
 기본 설치에는 **ACA Worker Job, 고정 ACR Task, Storage Queue `deployments`, 비공개 Blob 컨테이너 `upload`, Table `deployments`와 필요한 관리 ID·RBAC**를 포함합니다. 기존 `apps`, `apis` Table과 ACA 환경·ACR은 재사용합니다. 웹 전용 설치는 `$deploymentsEnabled='false'`로 설정하고 이 단계를 건너뜁니다.
 
-**설치와 접수는 별개입니다.** 기본 빈 허용 목록은 전부 차단합니다. [기존 작업 배출·명시적 이관 및 ACA 선행 검증](gateway-worker-guide.md#기존-설치-이관)을 마친 뒤에만 `$managedApps`에 쉼표 구분 앱 ID를, `$acaVerified`에 `'true'`를 설정해 Worker와 Gateway에 같은 값을 적용합니다. 대상 그룹은 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`)입니다. 플랫폼과 같은 그룹을 쓰면 Worker 권한 범위에 Gateway도 포함될 수 있습니다. 환경·Gateway·Job 이름과 충돌하는 ID는 사용하지 않습니다.
+**설치와 접수는 별개입니다.** 기본 빈 허용 목록은 전부 차단합니다. [기존 작업 배출·명시적 이관 및 ACA 선행 검증](gateway-worker-guide.md#기존-설치-이관)을 마치고 내부 레이블·태그 왕복 및 Worker 외 쓰기 차단을 확인한 뒤에만 `$managedApps`에 쉼표 구분 앱 ID를, `$acaTagsVerified`와 `$singleWriterVerified` 모두에 `'true'`를 설정해 Worker와 Gateway에 같은 값을 적용합니다. 대상 그룹은 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`)입니다. 플랫폼과 같은 그룹을 쓰면 Worker 권한 범위에 Gateway도 포함될 수 있습니다. 환경·Gateway·Job 이름과 충돌하는 ID는 사용하지 않습니다.
 
 1. `infra/build-input/`와 `gateway-worker/`를 **각각 커밋된 트리에서** 빌드합니다. 기존 승인된 digest가 있으면 재빌드 대신 `.env`의 `DEPLOYMENT_HELPER_IMAGE`, `DEPLOYMENT_WORKER_IMAGE`를 사용합니다. 두 값은 태그가 아닌 전체 `@sha256:...` 참조여야 합니다.
 
@@ -336,7 +336,7 @@ $tableEndpoint = $reg.tableEndpoint.value
      "registryResourceGroup=$($acr.resourceGroup)", "registryPermissionMode=$mode",
      "gatewayPrincipalId=$gatewayPrincipalId", "pullIdentityId=$($pull.id)",
      "gatewayAppName=$gatewayApp", "appsResourceGroupName=$appsRg",
-     "deploymentManagedApps=$managedApps", "deploymentAcaConditionsVerified=$acaVerified",
+     "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
      "deploymentSingleWriterVerified=$singleWriterVerified",
      "helperImage=$helperImage", "workerImage=$workerImage")
    ```
@@ -376,7 +376,8 @@ if ($deploymentsEnabled -ceq 'true') {
   $endpoints = ConvertTo-Json $platform.deploymentEndpoints.value -Compress
   $build = ConvertTo-Json $platform.gatewayBuild.value -Compress
   $gatewayArgs += @("deploymentEndpoints=$endpoints", "gatewayBuild=$build",
-    "deploymentManagedApps=$managedApps", "deploymentAcaConditionsVerified=$acaVerified")
+    "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
+    "deploymentSingleWriterVerified=$singleWriterVerified")
 } elseif ($deploymentsEnabled -cne 'false') {
   throw 'DEPLOYMENTS_ENABLED must be lowercase true or false'
 }

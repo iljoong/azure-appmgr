@@ -66,9 +66,16 @@ const orders = {
 }
 const managed = {
   env: { GATEWAY_STATIC_UPSTREAM_SUFFIX: '.internal.example.com' },
-  deployments: { managedApps: new Set(['orders']) },
+  deployments: { acaVerified: true, managedApps: new Set(['orders']) },
   seed: { apps: [orders] },
 }
+
+test('unverified managed apps cannot enqueue a revision refresh', async t => {
+  const { call } = await setup(t, { ...managed, deployments: { ...managed.deployments,
+    acaVerified: false, refresh: async () => assert.fail('queued refresh'),
+  } })
+  assert.equal((await call('/gw/api/dev/apps/orders/revisions/refresh', { method: 'POST' })).status, 404)
+})
 
 test('only development members can read and refresh the published app revision inventory', async t => {
   let request

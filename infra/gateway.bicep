@@ -24,7 +24,8 @@ param deploymentEndpoints { queueUrl: string, uploadContainerUrl: string }?
 @description('Fixed Task for Gateway-submitted builds. Required to enable deployment endpoints.')
 param gatewayBuild { taskId: string, location: string }?
 param deploymentManagedApps string = ''
-param deploymentAcaConditionsVerified bool = false
+param deploymentAcaTagsVerified bool = false
+param deploymentSingleWriterVerified bool = false
 @description('Optional operator-verified user identities for adding app members by UPN. Does not grant membership.')
 param registryMemberDirectory { oid: string, upn: string }[] = []
 @description('Enable Graph UPN lookup. Requires a separately granted Graph User.Read.All application role on the gateway identity.')
@@ -121,7 +122,8 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
               { name: 'DEPLOYMENT_ACR_TASK_ID', value: gatewayBuild!.taskId }
               { name: 'DEPLOYMENT_ACR_LOCATION', value: gatewayBuild!.location }
               { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
-              { name: 'DEPLOYMENT_ACA_CONDITIONS_VERIFIED', value: deploymentAcaConditionsVerified ? 'true' : 'false' }
+              { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
+              { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
             ] : [])
             { name: 'REGISTRY_STORE', value: 'table' }
             { name: 'REGISTRY_MEMBER_GRAPH_ENABLED', value: registryMemberGraphEnabled ? 'true' : 'false' }

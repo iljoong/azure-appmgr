@@ -7,10 +7,11 @@ const digest = `sha256:${'a'.repeat(64)}`
 const other = `sha256:${'b'.repeat(64)}`
 const oid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const row = { app: 'demo', stage: 'live', access: 'all', enabled: true, members: [], staticUpstream: 'https://old/', apis: [] }
-const aca = { id: 'target', upstream: 'https://demo.internal.example', stageUpstream: 'https://demo---stage.internal.example',
+const aca = { id: 'target', generation: `demo.${oid}`, upstream: 'https://demo.internal.example', stageUpstream: 'https://demo---stage.internal.example',
   change: `demo.${oid}/switch`, traffic: [{ revisionName: 'demo--a', weight: 100, label: 'prod' }] }
 test('migration keeps live policy independent, requires explicit developer and preserves dev-only routing', () => {
   assert.throws(() => migrate(row, aca, digest))
+  assert.throws(() => migrate(row, { ...aca, generation: 'foreign' }, digest, [oid]), /INVALID_MIGRATION/)
   const live = migrate(row, aca, digest, [oid])
   assert.equal(live.release.prodRevision, 'demo--a')
   assert.deepEqual(live.members, [])
@@ -103,7 +104,7 @@ test('operator ties migration to reviewed source and target, locks only on apply
       },
       deleteEntity: async () => { lock = null },
     },
-    cloud: { registry: 'r', targetId: () => aca.id, app: async () => ({ ...aca, ready: true, etag: 'a' }),
+    cloud: { registry: 'r', targetId: () => aca.id, app: async () => ({ ...aca, ready: true, snapshot: 'a' }),
       revision: async () => ({ ready: true, image: `r/demo@${digest}` }), probe: async () => {}, probeRoute: async () => {} },
   }
   const plan = await maintain(opts)
@@ -128,13 +129,13 @@ test('purge rechecks the exact digest before deletion and skips newly tagged ima
   let lock, scans = 0
   const opts = { action: 'purge-images', app: 'demo',
     apps: { getEntity: async () => ({ etag: 'v1', data: JSON.stringify({ ...row,
-      release: { generation: 'g', resourceId: aca.id, change: aca.change, prodDigest: digest } }) }) },
+      release: { generation: aca.generation, resourceId: aca.id, change: aca.change, prodDigest: digest, prodRevision: 'demo--a', stageRevision: 'demo--a' } }) }) },
     deployments: {
       getEntity: async () => { if (lock) return lock; throw Object.assign(Error(), { statusCode: 404 }) },
       createEntity: async item => (lock = { ...item, etag: 'l' }), listEntities: () => [],
       deleteEntity: async () => { lock = null },
     },
-    cloud: { targetId: () => aca.id, app: async () => ({ ...aca, ready: true, etag: 'a' }),
+    cloud: { targetId: () => aca.id, app: async () => ({ ...aca, ready: true, snapshot: 'a' }),
       listRevisions: async () => [{ name: 'demo--a', properties: { template: { containers: [{ image: `r/demo@${digest}` }] } } }] },
     repository: {
       listManifestProperties: () => [{ digest: other, tags: ++scans === 3 ? ['keep'] : [], lastUpdatedOn: new Date(0) }],

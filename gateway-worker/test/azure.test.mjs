@@ -4,7 +4,8 @@ import { createAzureCloud, verifySite } from '../azure.mjs'
 
 const group = '/subscriptions/12345678-0000-4000-8000-0123456789ab/resourceGroups/dev'
 const env = { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group + '-apps', DEPLOYMENT_MANAGED_APPS: 'other, demo',
-  DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'true', DEPLOYMENT_ACR_TASK_ID: `${group}/providers/Microsoft.ContainerRegistry/registries/images/tasks/build`,
+  DEPLOYMENT_ACA_TAGS_VERIFIED: 'true', DEPLOYMENT_SINGLE_WRITER_VERIFIED: 'true',
+  DEPLOYMENT_ACR_TASK_ID: `${group}/providers/Microsoft.ContainerRegistry/registries/images/tasks/build`,
   DEPLOYMENT_ACR_LOGIN_SERVER: 'images.azurecr.io', DEPLOYMENT_ACA_ENVIRONMENT_ID: `${group}/providers/Microsoft.App/managedEnvironments/dev`,
   DEPLOYMENT_ACA_LOCATION: 'westus', DEPLOYMENT_ACA_DOMAIN: 'sample.westus.azurecontainerapps.io',
   DEPLOYMENT_PULL_IDENTITY_ID: `${group}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/pull` }
@@ -37,7 +38,7 @@ test('reads every revision page including inactive and failed revisions and reje
 
 test('requires an explicit same-subscription group, verified conditions and allowlisted fixed app', () => {
   for (const delta of [{ DEPLOYMENT_APPS_RESOURCE_GROUP_ID: undefined }, { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group.replace('1234','9876') },
-    { DEPLOYMENT_MANAGED_APPS: ' ' }, { DEPLOYMENT_MANAGED_APPS: '*' }, { DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'false' }])
+    { DEPLOYMENT_MANAGED_APPS: ' ' }, { DEPLOYMENT_MANAGED_APPS: '*' }, { DEPLOYMENT_ACA_TAGS_VERIFIED: 'false' }])
     assert.throws(() => client(fetch, { env: { ...env, ...delta } }))
   const cloud = client(fetch)
   assert.equal(cloud.targetId('demo'), `${group}-apps/providers/Microsoft.App/containerApps/demo`)
@@ -45,36 +46,46 @@ test('requires an explicit same-subscription group, verified conditions and allo
   assert.equal(cloud.startRun, undefined)
 })
 
-test('revision actions require independent exclusive-writer verification', async () => {
-  const cloud = client(async () => { throw Error('unexpected Azure request') })
-  await assert.rejects(cloud.activate({ ...record, operation: 'rollback', requesterAdmin: true, targetRevision: 'demo--a' },
-    'demo--a', 'e'), /SINGLE_WRITER_REQUIRED/)
-  await assert.rejects(cloud.deactivate(record, 'demo--a', 'e'), /SINGLE_WRITER_REQUIRED/)
+test('all operations require independent exclusive-writer verification', () => {
+  assert.throws(() => client(fetch, { env: { ...env, DEPLOYMENT_SINGLE_WRITER_VERIFIED: undefined } }), /SINGLE_WRITER_REQUIRED/)
 })
 
-test('revision update only patches the template of the verified existing ACA with its ETag', async () => {
+test('tagged ACA without ETag preserves tags and rejects changed traffic and replaced apps before writing', async () => {
   const calls = [], pull = env.DEPLOYMENT_PULL_IDENTITY_ID
+  const tags = { owner: 'ops', 'appmgr-managed': 'true', 'appmgr-app': 'demo', 'appmgr-generation': id, 'appmgr-change': `${id}/bootstrap` }
+  const traffic = [{ revisionName: 'demo--a', weight: 100 }]
   const cloud = client(async (url, init) => {
     calls.push(init)
     assert.equal(new URL(url).pathname, `${group}-apps/providers/Microsoft.App/containerApps/demo`)
     if (init.method === 'PATCH') return new Response(null, { status: 202 })
-    return Response.json({ id: new URL(url).pathname, etag: 'abc', identity: { type: 'UserAssigned', userAssignedIdentities: { [pull]: {} } },
+    return Response.json({ id: new URL(url).pathname, tags, identity: { type: 'UserAssigned', userAssignedIdentities: { [pull]: {} } },
       properties: { environmentId: env.DEPLOYMENT_ACA_ENVIRONMENT_ID, provisioningState: 'Succeeded', configuration: {
         activeRevisionsMode: 'Multiple', registries: [{ server: env.DEPLOYMENT_ACR_LOGIN_SERVER, identity: pull }],
-        ingress: { external: false, targetPort: 8080, fqdn: `demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}`, traffic: [{revisionName:'demo--a', weight:100}] } },
+        ingress: { external: false, targetPort: 8080, fqdn: `demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}`, traffic } },
         template: { containers: [{ name: 'demo', image: 'old', env: [{ name: 'KEEP', value: 'yes' }] }] } } })
   })
   const digest = `sha256:${'b'.repeat(64)}`
-  await cloud.createRevision(record, digest, 'demo--rev', 'abc')
-  assert.deepEqual(calls.map(c => c.method), ['GET', 'PATCH'])
-  assert.equal(calls[1].headers['If-Match'], 'abc')
-  const body = JSON.parse(calls[1].body)
+  const { snapshot } = await cloud.app(record)
+  await cloud.createRevision(record, digest, 'demo--rev', snapshot)
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'GET', 'PATCH'])
+  assert.equal(calls[2].headers['If-Match'], undefined)
+  const body = JSON.parse(calls[2].body)
+  assert.equal(body.tags.owner, 'ops')
+  assert.equal(body.tags['appmgr-operation'], `${id}/revision`)
+  traffic[0].revisionName = 'demo--other'
+  await assert.rejects(cloud.traffic(record, [], snapshot, 'switch'), /TARGET_CHANGED/)
+  traffic[0].revisionName = 'demo--a'
+  tags['appmgr-generation'] = id.replace('1234', '4321')
+  await assert.rejects(cloud.removeApp(record, snapshot))
+  delete tags['appmgr-managed']
+  await assert.rejects(cloud.app(record))
+  assert.equal(calls.filter(c => c.method !== 'GET').length, 1)
   assert.equal(body.properties.configuration, undefined)
   assert.equal(body.properties.template.containers[0].image, `images.azurecr.io/demo@${digest}`)
   assert.equal(body.properties.template.containers[0].env[0].value, 'yes')
 })
 
-test('an ACA without a concrete ETag cannot receive a traffic PATCH', async () => {
+test('a traffic PATCH requires a prior snapshot', async () => {
   let calls = 0
   const cloud = client(async () => { calls++; throw Error() })
   await assert.rejects(cloud.traffic(record, [{ revisionName: 'demo--old', weight: 100 }], undefined))

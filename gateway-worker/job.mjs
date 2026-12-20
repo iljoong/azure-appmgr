@@ -5,7 +5,7 @@ import { ManagedIdentityCredential } from '@azure/identity'
 import { QueueClient } from '@azure/storage-queue'
 import { createAzureCloud } from './azure.mjs'
 import { drain, restorePrevious } from './maintenance.mjs'
-import { fail, runDeployment, terminal, validDigest, validId } from './worker.mjs'
+import { fail, matchesRelease, runDeployment, terminal, validDigest, validId } from './worker.mjs'
 
 const seconds = 120
 const concrete = v => typeof v === 'string' && v && v !== '*' && !/[\r\n]/.test(v)
@@ -47,10 +47,11 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
   try {
     if (cloud.targetId(app) !== release.resourceId) throw fail('TARGET_CHANGED')
     const before = await cloud.app(record)
-    if (!before?.ready || before.id !== release.resourceId || !concrete(before.etag)) throw fail('TARGET_CHANGED')
+    if (!before?.ready || before.id !== release.resourceId || before.generation !== generation ||
+        !concrete(before.snapshot)) throw fail('TARGET_CHANGED')
     const revisions = await cloud.listRevisions(record)
     const after = await cloud.app(record)
-    if (!after?.ready || after.etag !== before.etag || JSON.stringify(after.traffic) !== JSON.stringify(before.traffic))
+    if (!after?.ready || after.snapshot !== before.snapshot)
       throw fail('TARGET_CHANGED')
     const names = new Set()
     const items = revisions.map(({ name, properties: p }) => {
@@ -66,7 +67,7 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
         healthState: p.healthState, createdAt: p.createdTime ? new Date(p.createdTime).toISOString() : null,
         digest: validDigest(digest) ? digest : null }
     }).sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || a.name.localeCompare(b.name))
-    const mismatch = before.traffic.some(t => t.latestRevision || !names.has(t.revisionName)) ||
+    const mismatch = !matchesRelease(before, release) || before.traffic.some(t => t.latestRevision || !names.has(t.revisionName)) ||
       !names.has(stageRevision) || (prodRevision && !names.has(prodRevision)) ||
       items.some(i => i.roles.includes('PROD') !== (i.name === prodRevision) ||
         i.roles.includes('STAGE') !== (i.name === stageRevision) || (prodRevision && i.weight !== (i.name === prodRevision ? 100 : 0)))
@@ -126,11 +127,12 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
   if (release && !workerState.removed) {
     const target = await cloud.app(record)
     if (target) {
-      if (!target.ready || target.id !== release.resourceId || target.change !== release.change ||
-          !concrete(target.etag) || (workerState.deleting && target.etag !== workerState.deleting)) throw fail('TARGET_CHANGED')
-      await save({ status: 'deploying', workerState: { deleting: target.etag } })
+      if (!matchesRelease(target, release) || !concrete(target.snapshot)) throw fail('TARGET_CHANGED')
+      if (workerState.deleting) throw fail('DELETE_PENDING')
+      if (!target.ready) throw fail('TARGET_CHANGED')
+      await save({ status: 'deploying', workerState: { deleting: target.snapshot } })
       await read()
-      await cloud.removeApp(record, target.etag)
+      await cloud.removeApp(record, target.snapshot)
       if (await cloud.app(record)) throw fail('DELETE_PENDING')
     } else if (!workerState.deleting) throw fail('TARGET_CHANGED')
     await save({ status: 'deploying', workerState: { removed: true } })

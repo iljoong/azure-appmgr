@@ -81,6 +81,11 @@ test('deployment endpoints require current dev app access; completing also binds
   const complete = `${start}/${deploymentId}/complete`
   const source = `${start}/${deploymentId}/source`
   const gzip = { ...headers, 'content-type': 'application/gzip' }
+  deployments.acaVerified = false
+  assert.equal((await call(start, 'POST', headers, {})).status, 503)
+  assert.equal((await call(source, 'PUT', gzip, 'abc')).status, 404)
+  assert.equal((await call(complete, 'POST', headers, {})).status, 404)
+  deployments.acaVerified = true
   assert.equal((await call(source, 'PUT', { ...gzip, authorization: 'Bearer other-admin' }, 'abc')).status, 404)
   assert.equal((await call(source, 'PUT', headers, 'abc')).status, 415)
   assert.equal((await call(source, 'PUT', gzip, 'abc')).status, 201)
@@ -108,6 +113,15 @@ test('deployment endpoints require current dev app access; completing also binds
   assert.doesNotMatch(JSON.stringify(logs), /sig=private/)
 })
 
+test('unverified allowlisted apps cannot fall back to direct promotion or deletion before first release', async t => {
+  const { call, cookie, store } = await setup(t, true, undefined, { managedApps: new Set(['own']), acaVerified: false })
+  const auth = { cookie, origin, 'if-match': await store.putApp({ ...app, staticUpstream: null }) }
+  const path = '/gw/api/apps/own'
+  assert.equal((await call(`${path}/promote`, 'POST', auth, { access: 'all' })).status, 403)
+  assert.equal((await call(path, 'DELETE', auth)).status, 409)
+  assert.equal((await store.getApp('own')).stage, 'dev')
+})
+
 test('managed promotion is pinned to the reviewed revision and cannot silently publish as a legacy app', async t => {
   const commands = []
   const deployments = { managedApps: new Set(['own']), transition: async command => {
@@ -119,6 +133,10 @@ test('managed promotion is pinned to the reviewed revision and cannot silently p
     stageRevision: 'own--a', stageDigest: `sha256:${'a'.repeat(64)}`,
   } }) }
   const path = '/gw/api/apps/own/promote'
+  deployments.acaVerified = false
+  assert.equal((await call(path, 'POST', auth, { access: 'all', revision: 'own--a' })).status, 403)
+  assert.equal((await (await call('/gw/api/apps/own', 'GET', auth)).json()).revisions.allowed, false)
+  deployments.acaVerified = true
   assert.equal((await call(path, 'POST', auth, { access: 'all', revision: 'own--old' })).status, 412)
   assert.equal((await call(path, 'POST', auth, { access: 'all', revision: 'own--a', enabled: false })).status, 202)
   assert.equal(JSON.parse(commands[0].promotionJson).enabled, false)
@@ -134,6 +152,9 @@ test('managed promotion is pinned to the reviewed revision and cannot silently p
   const live = await store.getApp('own')
   live.release.historyId = `own.${randomUUID()}`
   auth['if-match'] = await store.putApp(live)
+  deployments.acaVerified = false
+  assert.equal((await call(rollback, 'POST', auth, { revision: 'own--a' })).status, 403)
+  deployments.acaVerified = true
   assert.equal((await call(rollback, 'POST', auth, { revision: 'own--a' })).status, 202)
   assert.equal(commands[1].operation, 'rollback')
   assert.equal(commands[1].targetRevision, 'own--a')
@@ -150,6 +171,9 @@ test('managed delete needs explicit admin confirmation and pins the reviewed gen
     generation: 'g', resourceId: 'resource', stageRevision: 'own--a', change: 'change',
   } }) }
   const path = '/gw/api/apps/own'
+  deployments.acaVerified = false
+  assert.equal((await call(path, 'DELETE', auth, { confirm: 'own' })).status, 409)
+  deployments.acaVerified = true
   assert.equal((await call(path, 'DELETE', auth)).status, 409)
   assert.equal((await call(path, 'DELETE', { ...auth, 'if-match': '"old"' }, { confirm: 'own' })).status, 412)
   assert.equal(commands.length, 0)

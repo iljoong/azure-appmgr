@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { developerPage } from './developer-page.mjs'
-import { deploymentRoute, handleDeployment } from './deployment-api.mjs'
+import { canDeploy, deploymentRoute, handleDeployment } from './deployment-api.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { developerPolicy } from './management-policy.mjs'
 import { memberForUser } from './registry/members.mjs'
@@ -126,7 +126,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
     if (name && (!existing || !policy.canManage(existing))) return fail(res, 404, 'NOT_FOUND')
     const managed = isManagedApp(row, deployments)
     if (id === 'list-revisions' || id === 'refresh-revisions') {
-      if (!deployments?.managedApps?.has(name)) return fail(res, 404, 'NOT_FOUND')
+      if (!canDeploy(deployments, name)) return fail(res, 404, 'NOT_FOUND')
       if (!row.release) return json(res, id === 'list-revisions' ? 200 : 202, { status: 'empty', observedAt: null, items: [] })
       if (id === 'list-revisions') {
         const snapshot = await deployments.revisions(name, row.release.generation ?? row.release.resourceId)

@@ -20,7 +20,7 @@ param gatewayAppName string
 @description('Same-subscription group name, not an ARM ID. Blank uses the platform group.')
 param appsResourceGroupName string = ''
 param deploymentManagedApps string = ''
-param deploymentAcaConditionsVerified bool = false
+param deploymentAcaTagsVerified bool = false
 param deploymentSingleWriterVerified bool = false
 @description('ACR hosting the worker image, if different from the app build registry.')
 param workerRegistryLoginServer string = registryLoginServer
@@ -78,7 +78,7 @@ module appsGroup 'apps-group.bicep' = {
   params: {
     location: location
     appsResourceGroupName: appsGroupName
-    managedApps: deploymentAcaConditionsVerified && !empty(trim(managedApps)) ? map(split(managedApps, ','), app => trim(app)) : []
+    managedApps: deploymentAcaTagsVerified && deploymentSingleWriterVerified && !empty(trim(managedApps)) ? map(split(managedApps, ','), app => trim(app)) : []
     workerPrincipalId: workerIdentity.properties.principalId
   }
 }
@@ -187,7 +187,7 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_ACA_DOMAIN', value: environment.properties.defaultDomain }
             { name: 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID', value: appsGroup.outputs.groupId }
             { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
-            { name: 'DEPLOYMENT_ACA_CONDITIONS_VERIFIED', value: deploymentAcaConditionsVerified ? 'true' : 'false' }
+            { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
             { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
           ]
         }

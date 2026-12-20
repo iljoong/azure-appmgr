@@ -1,5 +1,7 @@
 import { pathToFileURL } from 'node:url'
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { ManagedIdentityCredential } from '@azure/identity'
 import { verifySite } from './azure.mjs'
 
@@ -7,15 +9,19 @@ function check(value, error) {
   if (!value) throw new Error(error)
 }
 
-export async function preflight({ id, confirm, request, read }) {
+export async function preflight({ id, confirm, request, read, pause = () => sleep(3000) }) {
   const match = /^\/subscriptions\/[a-f0-9-]{36}\/resourceGroups\/[\w.-]+\/providers\/Microsoft\.App\/containerApps\/(probe-[a-f0-9]{12})$/.exec(id)
   check(match && (!confirm || confirm === id), 'INVALID_PROBE')
   const app = match[1]
-  async function inspect() {
-    const resource = await request('GET')
+  async function snapshot() {
+    const { etag, systemData, ...resource } = await request('GET')
+    return resource
+  }
+  async function inspect(resource) {
     const config = resource.properties?.configuration, ingress = config?.ingress
     check(resource.id?.toLowerCase() === id.toLowerCase() && resource.tags?.['appmgr-disposable'] === app &&
-      !resource.tags['appmgr-change'] && resource.properties.provisioningState === 'Succeeded' &&
+      !Object.keys(resource.tags).some(k => /^appmgr-(managed|app|generation|change|operation)$/i.test(k)) &&
+      resource.properties?.provisioningState === 'Succeeded' &&
       config.activeRevisionsMode === 'Multiple' && ingress?.external === false && !ingress.allowInsecure &&
       ingress.targetPort === 8080 && ingress.traffic?.length === 2 && ingress.fqdn?.startsWith(`${app}.internal.`) &&
       /^[a-z0-9.-]+\.azurecontainerapps\.io$/.test(ingress.fqdn), 'UNSAFE_PROBE')
@@ -29,33 +35,32 @@ export async function preflight({ id, confirm, request, read }) {
       check(await read(host, label === 'prod' ? app : `${app}-stage`) === entry.revisionName, 'LABEL_MISMATCH')
       if (label === 'prod') check(await read(ingress.fqdn, app) === entry.revisionName, 'DEFAULT_MISMATCH')
     }
-    check(names.size === 2 && typeof resource.etag === 'string' && !/[\s*]/.test(resource.etag) && resource.etag, 'INVALID_ETAG_OR_ROLES')
-    return resource
+    check(names.size === 2, 'INVALID_ROLES')
+    check(isDeepStrictEqual(await snapshot(), resource), 'TARGET_CHANGED')
   }
-  const first = await inspect()
-  const stable = async etag => check((await inspect()).etag === etag, 'TARGET_CHANGED')
-  await stable(first.etag)
+  const first = await snapshot()
+  await inspect(first)
   if (!confirm) return 'READ_ONLY_OK'
-  const { location, identity, properties, tags } = first
-  check(await request('PUT', { 'If-None-Match': '*' }, { location, identity, properties, tags }) === 412, 'PUT_NOT_REJECTED')
-  await stable(first.etag)
-  const marker = tags['appmgr-probe'] === 'checked' ? 'again' : 'checked'
-  check([200, 202].includes(await request('PATCH', { 'If-Match': first.etag },
-    { tags: { ...tags, 'appmgr-probe': marker } })), 'PATCH_FAILED')
-  for (let i = 0; i < 30; i++) {
-    const result = await request('GET')
-    if (result.properties?.provisioningState === 'Succeeded' && result.tags?.['appmgr-probe'] === marker) break
-    check(!['Failed', 'Canceled'].includes(result.properties?.provisioningState), 'PATCH_FAILED')
-    await sleep(2000)
+  let previous = first
+  for (const tags of [{ ...first.tags, 'appmgr-probe': randomUUID() }, first.tags]) {
+    check([200, 202].includes(await request('PATCH', {}, { tags })), 'PATCH_FAILED')
+    const expected = { ...first, tags }
+    for (let attempt = 0; ; attempt++) {
+      const result = await snapshot()
+      if (isDeepStrictEqual(result, expected)) {
+        await inspect(result)
+        previous = result
+        break
+      }
+      const state = result.properties?.provisioningState
+      check(['Succeeded', 'InProgress', 'Updating'].includes(state), 'PATCH_FAILED')
+      const settled = { ...result, properties: { ...result.properties, provisioningState: 'Succeeded' } }
+      check(isDeepStrictEqual(settled, previous) || isDeepStrictEqual(settled, expected), 'TARGET_CHANGED')
+      check(attempt < 40, 'PATCH_UNCONFIRMED')
+      await pause()
+    }
   }
-  const changed = await inspect()
-  check(changed.etag !== first.etag && changed.tags['appmgr-probe'] === marker, 'NO_NEW_ETAG')
-  for (const method of ['PATCH', 'DELETE']) {
-    check(await request(method, { 'If-Match': first.etag }, method === 'PATCH' ? { tags } : undefined) === 412,
-      `${method}_NOT_REJECTED`)
-    await stable(changed.etag)
-  }
-  return 'CONDITIONS_OK'
+  return 'TAGS_OK'
 }
 
 async function main() {
@@ -70,8 +75,7 @@ async function main() {
     })
     if (method !== 'GET') return res.status
     check(res.status === 200, 'READ_FAILED')
-    const value = await res.json()
-    return { ...value, etag: res.headers.get('etag') ?? value.etag }
+    return res.json()
   }
   const read = async (host, path) => {
     await verifySite(`https://${host}`, path)

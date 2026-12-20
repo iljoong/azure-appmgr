@@ -6,6 +6,10 @@ import { isRegistryName } from './registry/validate.mjs'
 const knownStates = new Set(['awaitingUpload', 'expired', 'queued', 'building', 'deploying', 'verifying', 'linking', 'succeeded', 'failed', 'needsOperator'])
 const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
 
+export function canDeploy(deployments, name) {
+  return deployments?.acaVerified === true && deployments.managedApps?.has(name) === true
+}
+
 export function appFromDeploymentId(id) {
   const [app, uuid, extra] = id.split('.')
   return isRegistryName(app) && guid.test(uuid) && extra === undefined ? app : undefined
@@ -41,7 +45,7 @@ function publicStatus(row) {
 export async function handleDeployment(req, res, route, { user, registry, deployments }) {
   const { name, id, deploymentId } = route
   if (!deployments || !name || !guid.test(user.oid)) return fail(res, 404, 'NOT_FOUND')
-  const allowed = deployments.managedApps?.has(name)
+  const allowed = canDeploy(deployments, name)
   if (!allowed && id !== 'start-deployment') return fail(res, 404, 'NOT_FOUND')
   try {
     const current = await registry.authoritative.getApp(name)
@@ -51,7 +55,7 @@ export async function handleDeployment(req, res, route, { user, registry, deploy
     const oid = user.oid.toLowerCase()
     const body = async () => req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0 ? readJson(req) : {}
     if (id === 'start-deployment') {
-      if (deployments.acaVerified === false) return fail(res, 503, 'ACA_PRECONDITIONS_UNVERIFIED')
+      if (deployments.acaVerified !== true) return fail(res, 503, 'ACA_PRECONDITIONS_UNVERIFIED')
       if (!allowed) return fail(res, 409, 'APP_NOT_AUTHORIZED')
       if (await deployments.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
       if ((!current.release && current.staticUpstream) || !current.etag || current.etag === '*' ||

@@ -86,7 +86,8 @@ Gateway 관리 ID는 직접 업로드 시 Blob 위임 키를 발급하고, 중�
 | `DEPLOYMENT_QUEUE_URL`, `DEPLOYMENT_UPLOAD_CONTAINER_URL` | 운영자가 미리 만든 단일 Storage Queue 및 비공개 Blob 컨테이너의 HTTPS URL. SAS·쿼리 없이 입력합니다. |
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOCATION` | 배포 시 필수. Worker와 같은 고정 Task ARM ID와 ACR 지역. |
 | `DEPLOYMENT_MANAGED_APPS` | Worker와 동일한 쉼표 구분 앱 ID 허용 목록. 기본 빈 값은 전부 차단합니다. 앱별 Azure RBAC 격리는 아닙니다. |
-| `DEPLOYMENT_ACA_CONDITIONS_VERIFIED` | 내부 레이블 접근과 ACA 쓰기 보호 검증 후 Gateway와 Worker 모두 `true` 필수입니다. |
+| `DEPLOYMENT_ACA_TAGS_VERIFIED` | 비운영 환경에서 관리 태그·내부 레이블·트래픽 검증 후에만 `true`. 기본 `false`입니다. |
+| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | 앱 그룹의 ACA 쓰기를 Worker로 제한한 경우에만 `true`. 기본 `false`이며 Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. 미검증 시에도 목록에 있는 앱의 직접 변경 보호는 유지합니다. 태그는 잠금이 아닙니다. |
 | `APPS_RESOURCE_GROUP` | 같은 구독의 앱 대상 그룹. 비어 있으면 `RESOURCE_GROUP`을 사용합니다. Worker의 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`에는 해당 그룹의 전체 ARM ID를 지정합니다. |
 | `DEPLOYMENT_TABLE_NAME` | 기본 `deployments`. 작업자 없는 중계 인수 시험에만 `relay` + 12자리 소문자 16진수로 지정합니다. 큐 이름은 `relay-` + 같은 값이어야 하며 한쪽만 바꾸면 기동을 거부합니다. 이 큐에 작업자를 연결하지 마세요. |
 | `AZURE_CLIENT_ID` | Table 접근용 user-assigned managed identity client ID(`DefaultAzureCredential`) |

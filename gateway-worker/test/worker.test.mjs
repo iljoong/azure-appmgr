@@ -19,7 +19,7 @@ const stageUpstream = upstream.replace('demo.', 'demo---stage.')
 const policy = { access: 'all', members: [], enabled: false }
 function fixture() {
   const dev = { app, stage: 'dev', members: ['developer'], apis: ['todo'], staticUpstream: null, etag: 'r' }
-  const aca = { id: 'resource', etag: 'a', ready: true, upstream, stageUpstream, traffic: [{ revisionName: 'demo--initial', weight: 100 }] }
+  const aca = { id: 'resource', generation: id, change: `${id}/bootstrap`, snapshot: 'a', ready: true, upstream, stageUpstream, traffic: [{ revisionName: 'demo--initial', weight: 100 }] }
   const revisions = new Map([['demo--initial', digest]])
   const calls = []
   const f = { dev, aca, calls, record: {}, polls: 2, pause: async () => {}, guard: async () => {},
@@ -30,13 +30,14 @@ function fixture() {
       findRun: async () => f.record.gatewayBuildRequested ? run : null,
       getRun: async () => ({ status: 'Succeeded', runId: run, outputImages: [image] }), publishedDigest: async () => digest,
       revision: async (_r, name) => revisions.has(name) ? { ready: true, image: `${registry}/${app}@${revisions.get(name)}` } : null,
-      createRevision: async (r, d, revision, etag) => {
-        assert.equal(etag, aca.etag); calls.push('revision'); revisions.set(revision, d)
-        Object.assign(aca, { etag: etag + 'c', revision, change: `${r.deploymentId}/revision` })
+      createRevision: async (r, d, revision, snapshot) => {
+        assert.equal(snapshot, aca.snapshot); calls.push('revision'); revisions.set(revision, d)
+        Object.assign(aca, { snapshot: snapshot + 'c', revision, marker: `${r.deploymentId}/revision` })
       },
-      traffic: async (r, traffic, etag, step) => {
-        assert.equal(etag, aca.etag); calls.push(step)
-        Object.assign(aca, { traffic, etag: etag + 't', change: `${r.deploymentId}/${step}` })
+      traffic: async (r, traffic, snapshot, step, original) => {
+        assert.equal(snapshot, aca.snapshot); calls.push(step)
+        const marker = `${r.deploymentId}/${step}`
+        Object.assign(aca, { traffic, snapshot: snapshot + 't', marker, change: original ?? marker })
       },
       probe: async () => { calls.push('probe') },
       probeRoute: async (_r, { preview }) => { calls.push(preview ? 'stage' : 'prod') },
@@ -189,6 +190,19 @@ test('unknown targets, automatic traffic, unexpected groups, old operations and 
   }
 })
 
+test('a matching switch marker cannot hide a concurrent template change', async () => {
+  const f = fixture()
+  const write = f.cloud.traffic
+  f.aca.templateHash = 'original'
+  f.cloud.traffic = async (...args) => {
+    await write(...args)
+    f.aca.templateHash = 'foreign'
+  }
+  assert.equal(await f.execute(), 'needsOperator')
+  assert.equal(f.dev.release, undefined)
+  assert.equal(f.calls.includes('restore'), false)
+})
+
 test('probe failure leaves routes and app unchanged; lost request response is reconciled without a second PATCH', async () => {
   const f = fixture()
   f.cloud.probe = async () => { throw Error() }
@@ -205,13 +219,66 @@ test('missing Gateway TaskRun or unknown build status retains the active lock', 
   }
 })
 
-test('failed label probe restores only a confirmed own switch; changed ETag retains the lock', async () => {
+test('a different pinned default or a changed PROD image stops the next build', async () => {
+  for (const approved of [false, true]) {
+    const f = fixture()
+    await f.execute()
+    if (approved) {
+      await f.execute('promote', { promotionJson: JSON.stringify(policy) })
+      f.cloud.revision = async () => ({ ready: true, image: 'foreign' })
+    } else {
+      f.aca.traffic[0].revisionName = 'demo--other'
+      f.cloud.revision = async () => ({ ready: true })
+    }
+    assert.equal(await f.execute(), 'needsOperator')
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+  }
+})
+
+test('deploy binds the prepared generation and refuses changed ownership before another build', async () => {
+  for (const field of ['change', 'generation']) {
+    const f = fixture()
+    assert.equal(await f.execute(), 'succeeded')
+    assert.equal(f.dev.release.generation, id)
+    f.aca[field] = 'foreign'
+    f.calls.length = 0
+    assert.equal(await f.execute(), 'needsOperator')
+    assert.deepEqual(f.calls, [])
+  }
+})
+
+test('failed label probe restores only a confirmed own switch; changed snapshot retains the lock', async () => {
   for (const concurrent of [false, true]) {
     const f = fixture()
-    f.cloud.probeRoute = async () => { if (concurrent) f.aca.etag = 'foreign'; throw Error() }
+    f.cloud.probeRoute = async () => { if (concurrent) f.aca.snapshot = 'foreign'; throw Error() }
     assert.equal(await f.execute(), concurrent ? 'needsOperator' : 'failed')
     assert.equal(f.aca.traffic.length, concurrent ? 2 : 1)
+    if (!concurrent) assert.equal(f.aca.change, `${id}/bootstrap`)
     assert.equal(f.dev.release, undefined)
+  }
+})
+
+test('redelivered restore observes the original result and never publishes or retries the switch', async () => {
+  for (const applied of [false, true]) {
+    const f = fixture(), save = f.save, write = f.cloud.traffic
+    let lost = false
+    f.save = async patch => {
+      if (lost) throw Error('lost')
+      await save(patch)
+    }
+    f.cloud.probeRoute = async () => { throw Error('failed') }
+    f.cloud.traffic = async (...args) => {
+      if (args[3] !== 'restore' || applied) await write(...args)
+      if (args[3] === 'restore') lost = true
+    }
+    await assert.rejects(f.execute(), /LEASE_LOST/)
+    assert.equal(f.record.workerState.pending, 'restore')
+    f.save = save
+    f.cloud.probeRoute = async () => {}
+    await runDeployment(f)
+    assert.equal(f.record.status, applied ? 'failed' : 'needsOperator')
+    assert.equal(f.calls.includes('commit'), false)
+    assert.equal(f.calls.filter(c => c === 'restore').length, Number(applied))
   }
 })
 

@@ -8,13 +8,20 @@ const row = { partitionKey: app, rowKey: id, app, deploymentId: id, status: 'bui
 const task = `/subscriptions/${oid}/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/registry/tasks/build`
 function setup() {
   const lock = { deploymentId: id, etag: '"a"' }, requests = []
-  return { row, task, managedApps: new Set([app]), location: 'koreacentral', requests, getApp: async () => ({ app, stage: 'dev', members: [oid], etag: '"app"' }),
+  return { row, task, acaVerified: true, managedApps: new Set([app]), location: 'koreacentral', requests, getApp: async () => ({ app, stage: 'dev', members: [oid], etag: '"app"' }),
     table: { getEntity: async () => ({ ...lock }), updateEntity: async (delta, _mode, opts) => {
       assert.equal(opts.etag, lock.etag); Object.assign(lock, delta, { etag: '"b"' })
     } }, credential: { getToken: async () => ({ token: 'test' }) }, fetcher: async (url, opts) => {
       requests.push({ url, opts }); return new Response(null, { status: 201 })
     } }
 }
+test('unverified allowlisted apps cannot claim a build or submit a Task', async () => {
+  for (const acaVerified of [undefined, false]) {
+    const f = setup()
+    await submitGatewayBuild({ ...f, acaVerified, table: { ...f.table, updateEntity: () => assert.fail('claimed build') } })
+    assert.equal(f.requests.length, 0)
+  }
+})
 test('Gateway submits the fixed Task once, even if its ARM reply is lost', async () => {
   const f = setup()
   await assert.rejects(submitGatewayBuild({ ...f, fetcher: async (...args) => { await f.fetcher(...args); throw Error('lost') } }))

@@ -7,7 +7,7 @@ import { ContainerRegistryClient, KnownContainerRegistryAudience } from '@azure/
 import { createAzureCloud } from './azure.mjs'
 import { storageEndpoint } from './job.mjs'
 import { drain, migrate, retention } from './maintenance.mjs'
-import { fail } from './worker.mjs'
+import { fail, matchesRelease } from './worker.mjs'
 
 async function absent(table, pk, key) {
   try { await table.getEntity(pk, key) } catch (e) {
@@ -42,8 +42,8 @@ export async function maintain({ action, app, digest, developers, apply, stopped
   const row = JSON.parse(entity.data)
   const aca = await cloud.app(record)
   if (!entity.etag || entity.etag === '*' || row.app !== app || !aca?.ready || aca.id !== target ||
-      !aca.change || !aca.etag || aca.etag === '*') throw fail('TARGET_CHANGED')
-  const plan = { action, app, target, etag: entity.etag, targetEtag: aca.etag, change: aca.change }
+      !aca.change || !aca.generation || !aca.snapshot) throw fail('TARGET_CHANGED')
+  const plan = { action, app, target, etag: entity.etag, snapshot: aca.snapshot, generation: aca.generation, change: aca.change }
   let next
   async function candidates() {
     const revisions = await cloud.listRevisions(record)
@@ -66,8 +66,7 @@ export async function maintain({ action, app, digest, developers, apply, stopped
     if (live) await cloud.probeRoute(record, { preview: true, label: false })
     Object.assign(plan, { revision, digest, developers, stage: row.stage, source: new URL(row.staticUpstream).origin })
   } else {
-    if (row.release?.resourceId !== target || row.release.change !== aca.change || !row.release.generation ||
-        !aca.traffic?.length || aca.traffic.some(t => t.latestRevision || !t.revisionName)) throw fail('TARGET_CHANGED')
+    if (!matchesRelease(aca, row.release)) throw fail('TARGET_CHANGED')
     plan.candidates = await candidates()
   }
   const confirm = fingerprint(plan)
@@ -85,7 +84,7 @@ export async function maintain({ action, app, digest, developers, apply, stopped
   const verify = async () => {
     await guard()
     const current = await cloud.app(record)
-    if (!current?.ready || current.etag !== aca.etag || current.change !== aca.change) throw fail('TARGET_CHANGED')
+    if (!current?.ready || current.snapshot !== aca.snapshot) throw fail('TARGET_CHANGED')
   }
   try {
     await drain(deployments, app, guard)
@@ -103,7 +102,7 @@ export async function maintain({ action, app, digest, developers, apply, stopped
         if (!(await candidates()).includes(candidate)) throw fail('PLAN_CHANGED')
         await verify()
         if (purge) await repository.getArtifact(candidate).delete()
-        else await cloud.deactivate(record, candidate, aca.etag)
+        else await cloud.deactivate(record, candidate, aca.snapshot)
       }
     }
     return { action, app, applied: true }

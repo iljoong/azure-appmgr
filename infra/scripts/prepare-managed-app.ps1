@@ -4,9 +4,10 @@ param(
     [Parameter(Mandatory)][string]$App,
     [Parameter(Mandatory)][string]$Image,
     [switch]$Apply,
-    [switch]$CreateOnlyVerified
+    [switch]$SingleWriterVerified
 )
 . "$PSScriptRoot/verify-common.ps1"
+if ($Apply -and !$SingleWriterVerified) { throw '다른 작성자를 차단한 뒤 -SingleWriterVerified로 확인하세요.' }
 
 $cfg = @{}
 foreach ($line in Get-Content -LiteralPath $EnvFile) {
@@ -70,11 +71,18 @@ function Read-Target {
     return $resource
 }
 $target = Read-Target
+$generation = $target.tags.'appmgr-generation'
 if ($null -eq $target) {
     if (!$Apply) { Write-Output "MISSING $id"; return }
-    if (!$CreateOnlyVerified) { throw '비운영 환경에서 If-None-Match: * PUT 거부를 먼저 검증하세요.' }
+    $generation = "$App.$([guid]::NewGuid())"
     $body = @{
         location = $location
+        tags = @{
+            'appmgr-managed' = 'true'
+            'appmgr-app' = $App
+            'appmgr-generation' = $generation
+            'appmgr-change' = "$generation/bootstrap"
+        }
         identity = @{ type = 'UserAssigned'; userAssignedIdentities = @{ $pull = @{} } }
         properties = @{
             environmentId = $environment
@@ -92,7 +100,8 @@ if ($null -eq $target) {
             }
         }
     } | ConvertTo-Json -Depth 12
-    $res = Invoke-WebRequest -Method PUT -Uri $uri -Headers ($headers + @{'If-None-Match'='*'}) -Body $body `
+    if ($null -ne (Read-Target)) { throw 'UNSAFE_TARGET: 생성 직전에 동명 ACA가 확인되었습니다.' }
+    $res = Invoke-WebRequest -Method PUT -Uri $uri -Headers $headers -Body $body `
         -ContentType 'application/json' -MaximumRedirection 0 -SkipHttpErrorCheck -TimeoutSec 60
     if ($res.StatusCode -notin 201,202) { throw "ACA 생성 미확인: HTTP $($res.StatusCode). 재시도 전 대조하세요." }
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -105,6 +114,12 @@ if ($null -eq $target) {
     } while ($true)
 }
 
+$tags = $target.tags
+if ($tags.'appmgr-managed' -cne 'true' -or $tags.'appmgr-app' -cne $App -or
+    $generation -cnotmatch "^$App\.$guidPattern$" -or $tags.'appmgr-generation' -cne $generation -or
+    $tags.'appmgr-change' -cne "$generation/bootstrap") {
+    throw 'UNSAFE_TARGET: 초기 ACA 관리 태그 불일치. 자동 수정하지 않습니다.'
+}
 $p = $target.properties
 $c = $p.configuration
 $ing = $c.ingress
@@ -121,4 +136,4 @@ if (($p.environmentId ?? $p.managedEnvironmentId) -ne $environment -or
     $ing.traffic[0].label -or $ing.traffic[0].revisionName -ne $p.latestReadyRevisionName) {
     throw 'UNSAFE_TARGET: 초기 ACA 설정 불일치. 자동 수정하지 않습니다.'
 }
-Write-Output "CONFIG_OK $id (소유권, 조건부 변경, 레이블 및 배포 허용은 별도 확인)"
+Write-Output "CONFIG_OK $id generation=$generation (소유권, 단일 작성자, 레이블 및 배포 허용은 별도 확인)"

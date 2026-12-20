@@ -217,7 +217,7 @@ flowchart LR
 
 ### 선택 경로: 개발 앱 클라우드 배포
 
-`deployment.bicep`으로 배포용 Blob·Queue·Table, 고정 ACR Task와 Worker Job을 준비합니다. Gateway와 Worker 모두 `DEPLOYMENT_MANAGED_APPS`(쉼표 구분 앱 ID, 기본 빈 값은 전부 차단)와 `DEPLOYMENT_ACA_CONDITIONS_VERIFIED=true`가 필요합니다. 기존 설치는 [작업 배출·명시적 이관](gateway-worker-guide.md#기존-설치-이관)을 먼저 진행합니다. `gwctl`은 기존 Web 앱 대상 `Gateway.Management.ReadWrite` 위임 토큰을 Gateway에만 보냅니다. 관리자도 STAGE 배포에는 해당 앱의 OID 멤버여야 합니다.
+`deployment.bicep`으로 배포용 Blob·Queue·Table, 고정 ACR Task와 Worker Job을 준비합니다. Gateway와 Worker 모두 `DEPLOYMENT_MANAGED_APPS`(쉼표 구분 앱 ID, 기본 빈 값은 전부 차단), `DEPLOYMENT_ACA_TAGS_VERIFIED=true`, `DEPLOYMENT_SINGLE_WRITER_VERIFIED=true`가 필요합니다. 앱 그룹 쓰기는 Worker에만 허용합니다. ACA 세대·변경 태그와 실제 ingress는 변경 감지용이지 잠금이 아닙니다. 기존 설치는 [작업 배출·명시적 이관](gateway-worker-guide.md#기존-설치-이관)을 먼저 진행합니다. `gwctl`은 기존 Web 앱 대상 `Gateway.Management.ReadWrite` 위임 토큰을 Gateway에만 보냅니다. 관리자도 STAGE 배포에는 해당 앱의 OID 멤버여야 합니다.
 
 `deployments`라는 이름을 **Queue와 Table이 각각 사용**합니다. Queue는 작업을 알리고 Table은 상태를 보존합니다. [배포 플랫폼 Bicep](../infra/deployment-platform.bicep)의 이벤트 규칙은 30초마다 큐를 확인하며 동시 실행은 최대 1개입니다. Job은 한 번 실행할 때 배포 ID 하나를 읽습니다.
 

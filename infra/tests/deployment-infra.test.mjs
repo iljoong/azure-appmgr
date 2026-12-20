@@ -15,10 +15,13 @@ const resource = (template, match) => Object.values(template.resources).find(mat
 const module = (template, suffix) => resource(template, r => r.type === 'Microsoft.Resources/deployments' && r.name.includes(suffix))
 
 test('new installs opt no apps into deployment or unverified ACA writes', () => {
-  const config = readFileSync(new URL('.env.example', cwd), 'utf8')
-  assert.match(config, /^DEPLOYMENT_MANAGED_APPS=$/m)
-  assert.match(config, /^DEPLOYMENT_ACA_CONDITIONS_VERIFIED=false$/m)
-  assert.doesNotMatch(config, /DEPLOYMENT_TRUSTED_APPS/)
+  for (const file of ['.env.example', '../gateway/.env.example']) {
+    const config = readFileSync(new URL(file, cwd), 'utf8')
+    assert.match(config, /^DEPLOYMENT_MANAGED_APPS=$/m)
+    assert.match(config, /^DEPLOYMENT_ACA_TAGS_VERIFIED=false$/m)
+    assert.match(config, /^DEPLOYMENT_SINGLE_WRITER_VERIFIED=false$/m)
+    assert.doesNotMatch(config, /DEPLOYMENT_TRUSTED_APPS|DEPLOYMENT_ACA_CONDITIONS_VERIFIED/)
+  }
 })
 
 test('both containers use explicit deployment gates and only Gateway submits builds', { skip }, () => {
@@ -27,13 +30,15 @@ test('both containers use explicit deployment gates and only Gateway submits bui
   const platform = module(deployment, 'deployment-platform').properties
   for (const template of [deployment, gateway, platform.template]) {
     assert.equal(template.parameters.deploymentManagedApps.defaultValue, '')
-    assert.equal(template.parameters.deploymentAcaConditionsVerified.defaultValue, false)
+    assert.equal(template.parameters.deploymentAcaTagsVerified.defaultValue, false)
+    assert.equal(template.parameters.deploymentSingleWriterVerified.defaultValue, false)
     assert.doesNotMatch(JSON.stringify(template), /DEPLOYMENT_(?:TRUSTED_APPS|PILOT_ENABLED|BUILD_SUBMITTER|CANDIDATE_RESOURCE_GROUP_ID|PREVIOUS_RESOURCE_GROUP_ID)|test-app-rg/)
   }
   for (const template of [gateway, platform.template]) {
     const env = resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env
     assert.match(JSON.stringify(env), /DEPLOYMENT_MANAGED_APPS/)
-    assert.match(JSON.stringify(env), /DEPLOYMENT_ACA_CONDITIONS_VERIFIED/)
+    assert.match(JSON.stringify(env), /DEPLOYMENT_ACA_TAGS_VERIFIED[^}]*deploymentAcaTagsVerified/)
+    assert.match(JSON.stringify(env), /DEPLOYMENT_SINGLE_WRITER_VERIFIED[^}]*deploymentSingleWriterVerified/)
     assert.match(JSON.stringify(template.variables.platformNames), /gatewayAppName/)
     assert.match(template.variables.managedApps, /platformNames.*fail\(/)
   }
@@ -65,7 +70,7 @@ test('worker ARM target and ACA role use the same selected resource group', { sk
   assert.deepEqual(deletion.properties.permissions[0].actions, [
     'Microsoft.App/containerApps/delete', 'Microsoft.App/containerApps/revisions/activate/action',
   ])
-  assert.match(JSON.stringify(group.parameters.managedApps), /deploymentAcaConditionsVerified/)
+  assert.match(JSON.stringify(group.parameters.managedApps), /and\(parameters\('deploymentAcaTagsVerified'\), parameters\('deploymentSingleWriterVerified'\)/)
   const assignment = module(group.template, 'appmgr-writer').properties.template
   const scoped = resource(assignment, r => r.type === 'Microsoft.Authorization/roleAssignments' && r.scope)
   assert.match(scoped.scope, /Microsoft.App\/containerApps/i)

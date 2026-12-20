@@ -1,10 +1,14 @@
+import { createHash } from 'node:crypto'
 import { parse } from 'parse5'
 import { ContainerRegistryClient, KnownContainerRegistryAudience } from '@azure/container-registry'
 import { fail, validDigest, validId } from './worker.mjs'
 
 const acrApi = '2025-03-01-preview', acaApi = '2025-01-01'
 const check = (v, code = 'INVALID_CONFIGURATION') => { if (!v) throw fail(code); return v }
-const tag = v => typeof v === 'string' && v !== '*' && v.length > 0
+// Compare observations, not ARM response field order. This is not a server-side write condition.
+const fingerprint = value => createHash('sha256').update(JSON.stringify(value, (_, v) =>
+  v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v
+)).digest('hex')
 const sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase()
 
 async function boundedBody(response, limit) {
@@ -73,7 +77,8 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   const group = env.DEPLOYMENT_APPS_RESOURCE_GROUP_ID
   check(/^\/subscriptions\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/resourceGroups\/[\w().-]{1,90}$/i.test(group) &&
     !group.endsWith('.') && sameId(group.split('/')[2], environment.split('/')[2]))
-  check(env.DEPLOYMENT_ACA_CONDITIONS_VERIFIED === 'true', 'ACA_PRECONDITIONS_UNVERIFIED')
+  check(env.DEPLOYMENT_ACA_TAGS_VERIFIED === 'true', 'ACA_PRECONDITIONS_UNVERIFIED')
+  check(env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true', 'SINGLE_WRITER_REQUIRED')
   const managed = new Set((env.DEPLOYMENT_MANAGED_APPS ?? '').split(',').map(s => s.trim()))
   for (const name of managed) check(/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) &&
     !name.endsWith('-stage') && name !== 'ikgw-build-input')
@@ -93,20 +98,18 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       blob_name: r.blobName, source_etag: r.sourceEtag.slice(1, -1), image_name: r.app,
     }).map(([name, value]) => ({ name, value, isSecret: false })) } }
   }
-  async function arm(id, version, { method = 'GET', body, headers = {}, optional = false } = {}) {
+  async function arm(id, version, { method = 'GET', body, optional = false } = {}) {
     const token = await credential.getToken('https://management.azure.com/.default')
     const res = await fetcher(`https://management.azure.com${id}${version ? `?api-version=${version}` : ''}`, {
       method, redirect: 'error', signal: AbortSignal.timeout(45000),
-      headers: { Authorization: `Bearer ${token.token}`, 'Content-Type': 'application/json', ...headers },
+      headers: { Authorization: `Bearer ${token.token}`, 'Content-Type': 'application/json' },
       ...(body && { body: JSON.stringify(body) }),
     })
     if (res.status === 404 && optional) return null
     check(res.ok, res.status === 412 || res.status === 409 ? 'TARGET_CHANGED' : 'REMOTE_INDETERMINATE')
     if (method !== 'GET') return
-    const json = await res.json()
-    return { ...json, etag: res.headers.get('etag') ?? json.etag }
+    return res.json()
   }
-  const conditional = etag => { check(tag(etag), 'TARGET_CHANGED'); return { 'If-Match': etag } }
   async function readApp(r) {
     const id = targetId(r.app), cur = await arm(id, acaApi, { optional: true })
     if (!cur) return null
@@ -117,38 +120,51 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       c?.registries?.length === 1 && sameId(c.registries[0].identity, pull) && c.registries[0].server === registry &&
       c.activeRevisionsMode === 'Multiple' && ing?.external === false && !ing.allowInsecure && ing.targetPort === 8080 &&
       ing.fqdn === host(r.app) && p.template?.containers?.length === 1 && p.template.containers[0].name === r.app &&
-      !p.template.initContainers?.length && !p.template.volumes?.length && tag(cur.etag), 'UNSAFE_TARGET')
-    return { id, etag: cur.etag, upstream: `https://${ing.fqdn}`, stageUpstream: `https://${host(`${r.app}---stage`)}`,
+      !p.template.initContainers?.length && !p.template.volumes?.length, 'UNSAFE_TARGET')
+    const tags = cur.tags ?? {}, generation = tags['appmgr-generation'], change = tags['appmgr-change']
+    const owner = change?.split('/')[0]
+    check(tags['appmgr-managed'] === 'true' && tags['appmgr-app'] === r.app &&
+      validId(generation) && generation.startsWith(`${r.app}.`) &&
+      (change === `${generation}/bootstrap` || (validId(owner) && owner.startsWith(`${r.app}.`) && change === `${owner}/switch`)),
+    'TARGET_CHANGED')
+    const templateHash = fingerprint([p.template, p.latestRevisionName])
+    const snapshot = fingerprint([tags, cur.identity, c, templateHash])
+    return { id, snapshot, templateHash, generation, upstream: `https://${ing.fqdn}`, stageUpstream: `https://${host(`${r.app}---stage`)}`,
       revision: p.latestRevisionName, traffic: ing.traffic, template: p.template, ready: p.provisioningState === 'Succeeded',
-      tags: cur.tags ?? {}, change: cur.tags?.['appmgr-change'] }
+      tags, change, marker: tags['appmgr-operation'] }
   }
-  async function patch(r, etag, step, properties) {
-    const headers = conditional(etag)
+  async function unchanged(r, snapshot) {
+    check(snapshot, 'TARGET_CHANGED')
     const cur = await readApp(r)
-    check(cur?.ready && cur.etag === etag, 'TARGET_CHANGED')
-    const tags = { ...cur.tags, 'appmgr-change': `${r.deploymentId}/${step}` }
-    await arm(cur.id, acaApi, { method: 'PATCH', headers, body: { tags, properties: properties(cur) } })
+    check(cur?.ready && cur.snapshot === snapshot, 'TARGET_CHANGED')
+    return cur
+  }
+  async function patch(r, snapshot, step, properties, original) {
+    const cur = await unchanged(r, snapshot)
+    const marker = `${r.deploymentId}/${step}`
+    const tags = { ...cur.tags, 'appmgr-operation': marker }
+    if (step === 'switch') tags['appmgr-change'] = marker
+    if (step === 'restore') tags['appmgr-change'] = check(original, 'TARGET_CHANGED')
+    await arm(cur.id, acaApi, { method: 'PATCH', body: { tags, properties: properties(cur) } })
   }
   return {
     registry, targetId, app: readApp,
-    async activate(r, revision, etag) {
-      check(env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true', 'SINGLE_WRITER_REQUIRED')
+    async activate(r, revision, snapshot) {
       check(r.operation === 'rollback' && r.requesterAdmin && revision === r.targetRevision &&
         revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'UNSAFE_TARGET')
-      const current = await readApp(r)
-      check(current?.ready && current.etag === etag, 'TARGET_CHANGED')
+      const current = await unchanged(r, snapshot)
       await arm(`${current.id}/revisions/${revision}/activate`, acaApi, { method: 'POST' })
     },
-    async deactivate(r, revision, etag) {
-      check(env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true', 'SINGLE_WRITER_REQUIRED')
-      const current = await readApp(r)
-      check(current?.ready && current.etag === etag && revision.startsWith(`${r.app}--`) &&
+    async deactivate(r, revision, snapshot) {
+      const current = await unchanged(r, snapshot)
+      check(revision.startsWith(`${r.app}--`) &&
         /^[a-z0-9-]+$/.test(revision) && current.revision !== revision &&
         !current.traffic.some(t => t.revisionName === revision), 'TARGET_CHANGED')
       await arm(`${current.id}/revisions/${revision}/deactivate`, acaApi, { method: 'POST' })
     },
-    async removeApp(r, etag) {
-      await arm(targetId(r.app), acaApi, { method: 'DELETE', headers: conditional(etag) })
+    async removeApp(r, snapshot) {
+      const current = await unchanged(r, snapshot)
+      await arm(current.id, acaApi, { method: 'DELETE' })
     },
     async listRevisions(r) {
       const path = `${targetId(r.app)}/revisions`
@@ -185,15 +201,15 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       const client = acrClient ?? new ContainerRegistryClient(`https://${registry}`, credential, { audience: KnownContainerRegistryAudience.AzureResourceManagerPublicCloud })
       return (await client.getRepository(app).getArtifact(run).getManifestProperties()).digest
     },
-    async createRevision(r, digest, revision, etag) {
+    async createRevision(r, digest, revision, snapshot) {
       check(validDigest(digest) && revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'INVALID_DEPLOYMENT')
-      await patch(r, etag, 'revision', ({ template }) => ({ template: {
+      await patch(r, snapshot, 'revision', ({ template }) => ({ template: {
         ...template, revisionSuffix: revision.slice(r.app.length + 2),
         containers: [{ ...template.containers[0], image: `${registry}/${r.app}@${digest}` }],
       } }))
     },
-    async traffic(r, traffic, etag, step) {
-      await patch(r, etag, step, () => ({ configuration: { ingress: { traffic } } }))
+    async traffic(r, traffic, snapshot, step, original) {
+      await patch(r, snapshot, step, () => ({ configuration: { ingress: { traffic } } }), original)
     },
     async revision(r, revision) {
       check(revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'UNSAFE_TARGET')

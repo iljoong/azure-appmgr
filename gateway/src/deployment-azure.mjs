@@ -59,7 +59,7 @@ export function createAzureDeployments(config, log, getApp) {
   const service = createDeployments({ table, blobs, enqueue: id => queue.sendMessage(id), cleanup: true, log })
   service.managedApps = config.managedApps
   service.acaVerified = config.acaVerified
-  if (config.managedApps.size) {
+  if (config.acaVerified === true && config.managedApps.size) {
     let running = false
     service.submitPendingBuild = async () => {
       if (running) return

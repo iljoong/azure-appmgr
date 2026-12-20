@@ -22,7 +22,7 @@
 | 기반 구성 | `LOCATION`, `ACR_PERMISSION_MODE`, 다른 그룹의 ACR이면 `ACR_RESOURCE_GROUP` | 기존 ACA 리전, ACR 그룹·로그인 서버·권한 모드는 Azure에서 조회. `LegacyRegistryPermissions` → `rbac`, `AbacRepositoryPermissions` → `abac` |
 | 사설 연결 선택 | `VNET_NAME`, `ACA_INFRASTRUCTURE_SUBNET_NAME`, `PRIVATE_ENDPOINT_SUBNET_ID` | PE용 서브넷 이름으로 아래 명령을 실행해 전체 ID 획득. DNS 영역 ID는 생성 결과 또는 기존 영역에서 조회 |
 | 인증 및 기능 | `ENTRA_CLIENT_ID`, `MANAGEMENT_API_ENABLED`, 활성화 시 `MANAGEMENT_CLI_CLIENT_ID`, `REGISTRY_MEMBER_GRAPH_ENABLED` | 관리 ID의 client/principal ID, Vault 비밀 URI, Table URL은 Bicep 출력 사용. 앱 pull ID 기본 이름은 `<prefix>-acr-pull-mi`이며 이름만 지정해도 ID가 생성되는 것은 아님 |
-| 개발 앱 배포 | `DEPLOYMENTS_ENABLED=true`, `DEPLOYMENT_MANAGED_APPS=`(빈 목록), `DEPLOYMENT_ACA_CONDITIONS_VERIFIED=false`, 빌드한 `DEPLOYMENT_HELPER_IMAGE`·`DEPLOYMENT_WORKER_IMAGE`의 digest 참조 | Gateway·Worker가 같은 허용목록과 검증 값을 사용. 명시적 앱별 이관과 비운영 검증 전에는 배포 차단. Queue·Blob URL, Task ID·ACR 리전과 앱 그룹 ARM ID는 `deployment.bicep` 출력 |
+| 개발 앱 배포 | `DEPLOYMENTS_ENABLED=true`, `DEPLOYMENT_MANAGED_APPS=`(빈 목록), `DEPLOYMENT_ACA_TAGS_VERIFIED=false`, `DEPLOYMENT_SINGLE_WRITER_VERIFIED=false`, 빌드한 `DEPLOYMENT_HELPER_IMAGE`·`DEPLOYMENT_WORKER_IMAGE`의 digest 참조 | Gateway·Worker가 같은 허용목록과 검증 값을 사용. [관리 태그와 단일 작성자 검증](README.md#개발-앱-공용-그룹-전환)이 모두 끝나기 전에는 배포 차단. Queue·Blob URL, Task ID·ACR 리전과 앱 그룹 ARM ID는 `deployment.bicep` 출력 |
 
 기존 환경의 설정을 복사해 시작하지 않습니다. 실제 사용자·그룹 Object ID는 대상 디렉터리에서 조회하고 비밀값은 `.env`나 이력에 넣지 않습니다.
 

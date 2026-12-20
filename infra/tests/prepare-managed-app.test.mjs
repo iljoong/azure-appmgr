@@ -44,13 +44,22 @@ test('operator preparation checks the target and never updates existing apps', a
         if ($Uri -notlike 'https://management.azure.com${root}/apps/providers/Microsoft.App/containerApps/orders?api-version=2025-01-01') { throw 'wrong target' }
         if ($Method -eq 'PUT') {
           [Console]::WriteLine('WRITE')
-          if ($Headers['If-None-Match'] -ne '*') { throw 'missing condition' }
           $global:created = $Body | ConvertFrom-Json
+          $tags = $global:created.tags
+          if ($tags.'appmgr-managed' -cne 'true' -or $tags.'appmgr-app' -cne 'orders' -or
+              $tags.'appmgr-generation' -cnotmatch '^orders\\.[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
+              $tags.'appmgr-change' -cne ($tags.'appmgr-generation' + '/bootstrap')) { throw 'wrong tags' }
           if ($global:created.location -cne 'koreacentral') { throw 'wrong location' }
           return @{StatusCode=201}
         }
         if ($env:MODE -eq 'null') { return @{StatusCode=200; Content='null'} }
-        if (!$global:created) { return @{StatusCode=404} }
+        if (!$global:created) {
+          if ($env:MODE -eq 'race' -and $global:missing) {
+            return @{StatusCode=200; Content='{"id":"${root}/apps/providers/Microsoft.App/containerApps/orders"}'}
+          }
+          $global:missing = $true
+          return @{StatusCode=404}
+        }
         $a = $global:created
         $a | Add-Member id '${root}/apps/providers/Microsoft.App/containerApps/orders'
         $a.properties | Add-Member provisioningState Succeeded
@@ -58,6 +67,12 @@ test('operator preparation checks the target and never updates existing apps', a
         $a.properties | Add-Member latestRevisionName 'orders--bootstrap'
         $a.properties.configuration.ingress | Add-Member fqdn 'orders.internal.demo.azurecontainerapps.io'
         if ($env:MODE -eq 'drift') { $a.properties.configuration.ingress.traffic[0].weight = 50 }
+        if ($env:MODE -eq 'untagged') { $a.tags = $null }
+        if ($env:MODE -eq 'foreign') {
+          $a.tags.'appmgr-generation' = 'orders.12345678-1234-4234-8234-123456789abc'
+          $a.tags.'appmgr-change' = $a.tags.'appmgr-generation' + '/bootstrap'
+        }
+        if ($env:MODE -eq 'changed') { $a.tags.'appmgr-change' = 'other' }
         @{StatusCode=200; Content=($a | ConvertTo-Json -Depth 20)}
       }
       if ($env:MODE -eq 'existing') { $global:created = [pscustomobject]@{properties=[pscustomobject]@{configuration=@{ingress=@{}}}} }
@@ -73,8 +88,8 @@ test('operator preparation checks the target and never updates existing apps', a
   assert.equal(preview.status, 0, preview.stderr)
   assert.match(preview.stdout, /MISSING/)
   assert.doesNotMatch(preview.stdout, /WRITE/)
-  const apply = '-Apply -CreateOnlyVerified'
-  for (const mode of ['misplaced', 'null']) {
+  const apply = '-Apply -SingleWriterVerified'
+  for (const mode of ['misplaced', 'null', 'race']) {
     await t.test(`rejects ${mode} before PUT`, () => {
       const result = run(mode, apply)
       assert.doesNotMatch(result.stdout, /WRITE/)
@@ -89,5 +104,7 @@ test('operator preparation checks the target and never updates existing apps', a
   const created = run('missing', apply)
   assert.equal(created.status, 0, created.stderr)
   assert.match(created.stdout, /WRITE[\s\S]*CONFIG_OK/)
-  assert.match(run('drift', apply).stderr, /UNSAFE_TARGET/)
+  for (const mode of ['drift', 'untagged', 'foreign', 'changed']) {
+    assert.match(run(mode, apply).stderr, /UNSAFE_TARGET/)
+  }
 })

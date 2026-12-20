@@ -3,7 +3,7 @@ import { fail, validDigest, validId, publication } from './worker.mjs'
 
 export function migrate(row, aca, digest, developers = []) {
   const { app, stage } = row
-  const generation = aca.change?.split('/')[0]
+  const generation = aca.generation
   const live = stage === 'live'
   const target = aca.traffic.find(t => t.label === (live ? 'prod' : 'stage'))
   const base = aca.traffic.find(t => !t.label && t.weight === 100)
@@ -21,6 +21,7 @@ export function migrate(row, aca, digest, developers = []) {
   const development = { ...settings, app, members, stage: 'dev', staticUpstream: null, access: 'members', enabled: live || row.enabled }
   return { ...row, ...(live ? { staticUpstream: aca.upstream } : development), release: {
     generation, resourceId: aca.id, change: aca.change, development,
+    ...(!live && { bootstrapRevision: base.revisionName }),
     stageRevision: target.revisionName, stageDigest: digest, stageSettings: settings, reviewedDraft: settings,
     stageUpstream: live ? aca.upstream : aca.stageUpstream, previousRevision: null,
     prodRevision: live ? target.revisionName : null, prodDigest: live ? digest : null,

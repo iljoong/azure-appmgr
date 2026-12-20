@@ -3,7 +3,7 @@ import { adminPage } from './admin-page.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { canDevelop, isAdmin, isManagedApp, serializeApi, serializeApp, serializeStoredApp } from './registry/registry.mjs'
 import { guid } from './registry/members.mjs'
-import { appFromDeploymentId } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeploy } from './deployment-api.mjs'
 
 const adminScript = new URL('../public/admin.js', import.meta.url)
 const apiPattern = /^\/gw\/api\/(apps|apis)(?:\/([^/]+))?(\/dev-sessions|\/promote|\/rollback|\/operations\/([^/]+))?$/
@@ -39,7 +39,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       const { prodRevision, stageRevision, previousRevision } = app.release ?? {}
       result.managed = true
       result.revisions = { prodRevision, stageRevision, previousRevision: app.release?.historyId ? previousRevision : null,
-        allowed: Boolean(deployments?.managedApps?.has(app.app)) }
+        allowed: canDeploy(deployments, app.app) }
     }
     return result
   } : serializeApi
@@ -76,7 +76,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       if (managed) {
         const operation = match[3].slice(1)
         const requesterOid = caller.session.user.oid
-        if (!deployments?.managedApps?.has(name) || !guid.test(requesterOid)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
+        if (!canDeploy(deployments, name) || !guid.test(requesterOid)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
         const release = existing.release
         const targetRevision = operation === 'promote' ? release?.stageRevision : release?.previousRevision
         if (!targetRevision || targetRevision === release.prodRevision) return fail(res, 409, 'REVISION_UNAVAILABLE')
@@ -152,11 +152,12 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       if (!etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
       if (isApps) {
         const existing = await registry.authoritative.getApp(name)
+        if (existing && isManagedApp(existing, deployments) && !canDeploy(deployments, name)) return fail(res, 409, 'MANAGED_APP')
         if (existing?.release) {
           if (existing.etag !== etag) return fail(res, 412, 'RECORD_MODIFIED')
           const requesterOid = caller.session.user.oid
           const { generation, change, resourceId } = existing.release
-          if (!deployments?.managedApps?.has(name) || !guid.test(requesterOid) || !generation || !change || !resourceId ||
+          if (!guid.test(requesterOid) || !generation || !change || !resourceId ||
               !req.headers['content-type'] || (await readJson(req)).confirm !== name) return fail(res, 409, 'MANAGED_APP')
           await devSessions?.revokeApp(name)
           const accepted = await deployments.transition({ app: name, operation: 'delete', appEtag: etag, generation, requesterOid })

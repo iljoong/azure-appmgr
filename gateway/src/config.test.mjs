@@ -46,12 +46,19 @@ test('cloud deployments are opt-in and require a managed identity and private cr
     DEPLOYMENT_QUEUE_URL: 'https://acct.queue.core.windows.net/builds',
     DEPLOYMENT_UPLOAD_CONTAINER_URL: 'https://acct.blob.core.windows.net/upload' }
   assert.equal(loadConfig(env).deployments.managedApps.size, 0)
-  const enabled = { ...env, DEPLOYMENT_MANAGED_APPS: 'orders, shop', DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'true' }
+  const enabled = { ...env, DEPLOYMENT_MANAGED_APPS: 'orders, shop',
+    DEPLOYMENT_ACA_TAGS_VERIFIED: 'true', DEPLOYMENT_SINGLE_WRITER_VERIFIED: 'true' }
   assert.throws(() => loadConfig(enabled), /Task/)
   enabled.DEPLOYMENT_ACR_TASK_ID = `/subscriptions/${env.AZURE_CLIENT_ID}/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/buildacr/tasks/build`
   enabled.DEPLOYMENT_ACR_LOCATION = 'koreacentral'
   assert.deepEqual([...loadConfig(enabled).deployments.managedApps], ['orders', 'shop'])
-  assert.equal(loadConfig({ ...enabled, DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'false' }).deployments.managedApps.size, 0)
+  for (const flag of ['DEPLOYMENT_ACA_TAGS_VERIFIED', 'DEPLOYMENT_SINGLE_WRITER_VERIFIED']) {
+    for (const value of [undefined, 'false', 'TRUE']) {
+      const blocked = loadConfig({ ...enabled, [flag]: value, DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'true' }).deployments
+      assert.equal(blocked.acaVerified, false)
+      assert.deepEqual([...blocked.managedApps], ['orders', 'shop'])
+    }
+  }
   assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_MANAGED_APPS: '*' }), /MANAGED_APPS/)
   assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_MANAGED_APPS: 'orders,' }), /MANAGED_APPS/)
   assert.equal(loadConfig(env).deployments.queueUrl, env.DEPLOYMENT_QUEUE_URL)

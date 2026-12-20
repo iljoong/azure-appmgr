@@ -1,5 +1,12 @@
 # gwctl STAGE/PROD 리비전 교환 Implementation Plan
 
+### 2026-12-20 · ACA 조건부 쓰기 대신 단일 작성자와 태그
+
+- [x] `infra/scripts/prepare-managed-app.ps1`과 인프라 테스트에서 동명 보호, 세대 태그 생성, Gateway·Worker 양쪽 기본 차단을 검증한다.
+- [x] `gateway-worker/preflight.mjs`에 폐기 전용 앱의 레이블·태그 왕복 검사를 구현하고 대역으로 검증한다. `azure.mjs`는 ETag 없는 정상 응답과 쓰기 직전 상태 변경을 구분한다.
+- [x] `worker.mjs`, `job.mjs`, `operator.mjs`에서 세대 교체·트래픽 변경·응답 유실·삭제 재시도를 차단하고 `npm --prefix gateway-worker test`로 확인한다.
+- [ ] 비운영 단독 작성자·태그 왕복 및 실제 배포/승인/롤백/삭제 검증 후에만 환경별 활성화한다.
+
 ### 추가 작업: 운영자 준비 및 접수 진단
 
 - [x] `infra/tests`에서 Azure CLI 대역으로 읽기 전용·동명 보호·환경 불일치·생성 조건·트래픽 검사를 먼저 재현한다. `infra/scripts/prepare-managed-app.ps1`에 `-EnvFile -App -Image`와 명시적 적용 및 생성 조건 확인을 구현하고 `node --test infra/tests/*.test.mjs`로 확인한다.
@@ -20,7 +27,7 @@
 
 ## Global Constraints
 
-- Gateway와 Worker 양쪽의 `DEPLOYMENT_MANAGED_APPS`에 명시한 앱만 활성화한다. 빈 목록 또는 `DEPLOYMENT_ACA_CONDITIONS_VERIFIED` 미검증 시 자동 배포를 차단한다. 기존 서비스와 직접 등록 앱은 유지하지만 이전 후보 생성 경로로 복귀하지 않는다.
+- Gateway와 Worker 양쪽의 `DEPLOYMENT_MANAGED_APPS`에 명시한 앱만 활성화한다. 빈 목록 또는 `DEPLOYMENT_ACA_TAGS_VERIFIED`·`DEPLOYMENT_SINGLE_WRITER_VERIFIED` 중 하나라도 미검증 시 자동 배포를 차단한다. 기존 서비스와 직접 등록 앱은 유지하지만 이전 후보 생성 경로로 복귀하지 않는다.
 - 내부 ingress, `prod`/`stage`, 명시적 리비전명, 운영 100%. `latestRevision`이나 외부 공개로 우회하지 않는다.
 - 관리형 앱의 개발·운영 권한은 독립적이다. CLI에 관리자 권한이나 ARM 자격 증명을 추가하지 않는다.
 - 명령은 저장소 루트 기준이다. 각 단계에서 지정한 테스트를 먼저 추가하고 같은 명령으로 실패 원인과 구현 후 통과를 확인한 뒤 해당 파일만 커밋한다.

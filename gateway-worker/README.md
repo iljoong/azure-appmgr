@@ -10,8 +10,8 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 | `DEPLOYMENT_TABLE_NAME` | 기본값은 `deployments`. 시험 큐 `relay-<12자리 소문자 hex>`는 같은 접미사의 `relay<hex>` 테이블과만 사용할 수 있다. 완료 처리와 잠금 해제도 이 테이블을 사용한다. **`apps`는 격리되지 않는다.** 운영 앱 연결을 변경하지 않는 시험은 별도 Table 계정에 `apps` 행을 복제한 뒤 실행한다. |
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOGIN_SERVER` | 서버 관리 빌드 Task 전체 ARM ID 및 ACR 로그인 호스트 |
 | `DEPLOYMENT_MANAGED_APPS` | Gateway와 동일한 쉼표 구분 앱 ID 허용 목록. 기본 빈 값은 전부 차단한다. |
-| `DEPLOYMENT_ACA_CONDITIONS_VERIFIED` | 내부 레이블 접근과 쓰기 보호를 실환경에서 확인한 뒤 양쪽에 `true` 필수. 검증을 대신하는 설정이 아니다. |
-| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | 외부 변경 차단을 별도로 확인한 경우에만 활성화·비활성화 POST 허용. 기본 `false`. |
+| `DEPLOYMENT_ACA_TAGS_VERIFIED` | 내부 레이블 접근과 태그 왕복을 검증한 뒤 Gateway와 Worker 모두 `true` 필수. 기본 `false`. |
+| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | 앱 그룹 쓰기를 Worker로 제한한 뒤 Gateway와 Worker 모두 `true` 필수. 기본 `false`. |
 | `DEPLOYMENT_APPS_RESOURCE_GROUP_ID` | 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`) 전체 ARM ID. 그룹 이름만 넣지 않는다. |
 | `DEPLOYMENT_ACA_ENVIRONMENT_ID`, `DEPLOYMENT_ACA_LOCATION`, `DEPLOYMENT_ACA_DOMAIN` | 고정 ACA가 속한 환경 전체 ARM ID, 지역 및 `defaultDomain`. |
 | `DEPLOYMENT_PULL_IDENTITY_ID` | 정적 ACA의 이미지 pull 전용 ID 전체 ARM ID |
@@ -26,7 +26,11 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 
 ## 리비전과 복구
 
-`preflight.mjs`는 폐기용 ACA 전용이며 `operator.mjs`는 별도 관리 ID의 이관·보존 도구다. 일반 Worker Job에서는 호출하지 않는다. [실행 조건 및 복구 절차](../manual/gateway-worker-guide.md#비운영-선행-검증과-초기-이미지)를 참고한다.
+`node preflight.mjs <id>`는 폐기용 내부 ACA의 실제 레이블과 기본 경로를 ETag 없이 확인한다. 다른 작성자를 차단하고 `--apply-disposable <id>`에 같은 ARM ID를 다시 지정해야만 태그 PATCH·재조회·복원·재확인을 수행한다. 다른 변경이나 불명확한 결과가 있으면 자동 복원·재시도 없이 중단한다. `operator.mjs`는 별도 관리 ID의 이관·보존 도구다. 일반 Worker Job에서는 두 도구를 호출하지 않는다. [실행 조건 및 복구 절차](../manual/gateway-worker-guide.md#비운영-선행-검증과-초기-이미지)를 참고한다.
+
+최초 준비와 유지보수는 Worker까지 중지하고 단일 작성자로 수행한다. 신규는 `prepare-managed-app.ps1`의 `-Apply -SingleWriterVerified`로 준비한다. `appmgr-managed=true`, `appmgr-app=<app>`, `appmgr-generation=<app>.<UUID>`와 함께 신규는 `appmgr-change=<generation>/bootstrap`, 기존 이관은 `appmgr-change=<generation>/switch`를 사용한다. 태그는 잠금이 아니다. Worker는 쓰기 직전 Table과 실제 태그·ingress를 대조하고 결과를 재조회한다.
+
+`appmgr-change`는 마지막 라우팅 변경 ID다. 리비전 생성 시 유지하고 전환 시 `<deploymentId>/switch`로 갱신하며 복원 시 이전 값으로 되돌린다. `appmgr-operation`은 별도로 각 PATCH를 `<deploymentId>/revision`, `<deploymentId>/switch`, `<deploymentId>/restore`로 추적한다.
 
 대상은 앱 ID와 이름이 같은 **기존 내부 ACA 하나**다. `Multiple`과 특정 리비전 100% 고정이 필요하다. 미존재·`latestRevision` 자동 전환·리소스 ID 불일치는 자동 생성이나 인수로 해결하지 않는다. 전환 전에 [기존 작업 배출과 앱별 이관](../manual/gateway-worker-guide.md#기존-설치-이관)을 완료한다.
 
