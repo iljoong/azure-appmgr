@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { TableClient } from '@azure/data-tables'
 import { ManagedIdentityCredential } from '@azure/identity'
@@ -32,7 +33,12 @@ export async function currentApp(apps, r) {
   return { ...app, etag: entity.etag }
 }
 
-export async function prepareInventory({ record, apps, deployments, cloud, previous }) {
+async function discardInventory(deployments, app, inventory) {
+  for (let i = 0; i < inventory.count; i++)
+    await deployments.deleteEntity(app, inventory.prefix + i).catch(() => {})
+}
+
+export async function prepareInventory({ record, apps, deployments, cloud, previous, guard }) {
   const { app } = record
   const read = async () => {
     const entity = await optional(apps, 'v1', app)
@@ -44,6 +50,7 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
   if (record.operation === 'refresh' && start.etag !== record.appEtag) return null
   const generation = release.generation ?? release.resourceId
   const { prodRevision, stageRevision, previousRevision } = release
+  const staged = { prefix: `rev.${randomUUID()}.`, count: 0 }
   try {
     if (cloud.targetId(app) !== release.resourceId) throw fail('TARGET_CHANGED')
     const before = await cloud.app(record)
@@ -71,16 +78,23 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
       !names.has(stageRevision) || (prodRevision && !names.has(prodRevision)) ||
       items.some(i => i.roles.includes('PROD') !== (i.name === prodRevision) ||
         i.roles.includes('STAGE') !== (i.name === stageRevision) || (prodRevision && i.weight !== (i.name === prodRevision ? 100 : 0)))
-    const prefix = `rev.${randomUUID()}.`
-    for (const [index, item] of items.entries())
-      await deployments.createEntity({ partitionKey: app, rowKey: prefix + index, data: JSON.stringify(item) })
+    await guard?.()
+    for (const item of items) {
+      await deployments.createEntity({ partitionKey: app, rowKey: staged.prefix + staged.count, data: JSON.stringify(item) })
+      staged.count++
+    }
     const end = await read()
-    if (end?.etag !== start.etag || end.release?.generation !== release.generation) return null
-    return { generation, prefix, count: items.length, observedAt: new Date().toISOString(), status: mismatch ? 'mismatch' : 'ready' }
-  } catch {
+    if (end?.etag !== start.etag || end.release?.generation !== release.generation) {
+      await discardInventory(deployments, app, staged)
+      return null
+    }
+    return { generation, ...staged, observedAt: new Date().toISOString(), status: mismatch ? 'mismatch' : 'ready' }
+  } catch (error) {
+    await discardInventory(deployments, app, staged)
+    if (error.safeCode === 'LEASE_LOST') throw error
     if (previous?.generation === generation && previous.observedAt) {
       const { prefix, count, observedAt } = previous
-      return { generation, prefix, count, observedAt, status: 'stale' }
+      return { generation, prefix, count, observedAt, status: previous.status === 'mismatch' ? 'mismatch' : 'stale' }
     }
     return { generation, status: 'error' }
   }
@@ -110,7 +124,7 @@ export async function finishBatch({ endpoint, tableName, token, record, lock, pa
   if (response.status !== 202 || statuses.length !== (inventory ? 3 : 2) || statuses.some(status => status !== 204)) inactive()
 }
 
-export async function deleteManagedApp({ record, apps, deployments, cloud, guard, save }) {
+export async function deleteManagedApp({ record, apps, deployments, cloud, guard, save, polls = 31, pause = () => sleep(3000) }) {
   const { app, generation, workerState } = record
   if (record.operation !== 'delete' || record.requesterAdmin !== true || !concrete(generation) ||
       !concrete(record.appEtag) || !validId(`${app}.${record.requesterOid}`)) throw fail('APP_NOT_AUTHORIZED')
@@ -124,17 +138,30 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
     return row.release
   }
   const release = await read()
+  const observe = async () => {
+    try { return await cloud.app(record) } catch (error) {
+      if (error.safeCode) throw error
+      throw fail('REMOTE_INDETERMINATE')
+    }
+  }
+  if (release && workerState.removed && await observe()) throw fail('TARGET_CHANGED')
   if (release && !workerState.removed) {
-    const target = await cloud.app(record)
-    if (target) {
-      if (!matchesRelease(target, release) || !concrete(target.snapshot)) throw fail('TARGET_CHANGED')
-      if (workerState.deleting) throw fail('DELETE_PENDING')
-      if (!target.ready) throw fail('TARGET_CHANGED')
+    let target = await observe()
+    if (!workerState.deleting) {
+      if (!target?.ready || !matchesRelease(target, release) || !concrete(target.snapshot)) throw fail('TARGET_CHANGED')
       await save({ status: 'deploying', workerState: { deleting: target.snapshot } })
       await read()
       await cloud.removeApp(record, target.snapshot)
-      if (await cloud.app(record)) throw fail('DELETE_PENDING')
-    } else if (!workerState.deleting) throw fail('TARGET_CHANGED')
+      target = await observe()
+    }
+    for (let i = 1; target; i++) {
+      if (!matchesRelease(target, release)) throw fail('TARGET_CHANGED')
+      if (i >= polls) throw fail('DELETE_PENDING')
+      await pause()
+      await read()
+      target = await observe()
+    }
+    await guard()
     await save({ status: 'deploying', workerState: { removed: true } })
   }
   if (release) {
@@ -200,12 +227,12 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
   }, 25000)
   timer.unref()
   const record = { ...row, workerState: JSON.parse(row.workerStateJson || '{}') }
+  let inventory, previous
   const save = async ({ workerState, ...patch }) => {
-    let inventory, previous
     if (record.operation !== 'delete' && ['succeeded', 'failed'].includes(patch.status) && cloud?.listRevisions) {
       await guard()
       previous = await optional(deployments, app, 'revisions')
-      inventory = await prepareInventory({ apps, deployments, cloud, record, previous })
+      inventory = await prepareInventory({ apps, deployments, cloud, record, previous, guard })
       if (record.operation === 'refresh' && inventory?.status !== 'ready') patch.status = 'failed'
     }
     await exclusive(async () => {
@@ -225,8 +252,7 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
       }
     })
     if (inventory?.prefix && previous?.prefix && inventory.prefix !== previous.prefix) {
-      for (let i = 0; i < previous.count; i++)
-        await deployments.deleteEntity(app, previous.prefix + i).catch(() => {})
+      await discardInventory(deployments, app, previous)
     }
   }
   try {
@@ -258,6 +284,13 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
         return changed.etag
       },
     })
+  } catch (error) {
+    if (record.operation === 'delete' && ['TARGET_CHANGED', 'UNSAFE_TARGET', 'DRAIN_TIMEOUT', 'DELETE_PENDING', 'REMOTE_INDETERMINATE'].includes(error.safeCode)) {
+      await save({ workerState: JSON.parse(row.workerStateJson || '{}'), status: 'needsOperator', errorCode: error.safeCode })
+    } else if (record.operation === 'refresh' && (await optional(deployments, app, id))?.status === 'expired') {
+      if (inventory?.prefix && inventory.prefix !== previous?.prefix) await discardInventory(deployments, app, inventory)
+      row.status = 'expired'
+    } else throw error
   } finally { stopped = true; clearInterval(timer); await tail }
   if (terminal.has(row.status)) await ack()
 }

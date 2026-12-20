@@ -31,10 +31,25 @@ test('inventory sorts complete rows and retains the previous pointer after page 
   assert.equal(await prepareInventory({ ...options, record: { ...record, operation: 'refresh', appEtag: 'old' } }), null)
   cloud.listRevisions = async () => { throw Error('page 2') }
   assert.deepEqual(await prepareInventory({ ...options, previous }), { ...previous, status: 'stale' })
+  assert.equal((await prepareInventory({ ...options, previous: { ...previous, status: 'mismatch' } })).status, 'mismatch')
   assert.equal((await prepareInventory(options)).status, 'error')
   cloud.listRevisions = async () => { release.generation = 'other'; return [] }
   assert.equal(await prepareInventory({ ...options, previous }), null)
 })
+test('a superseded refresh cannot publish or leave its own staged snapshot rows', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  const rows = new Map()
+  const deployments = {
+    createEntity: async row => { rows.set(row.rowKey, row); release.generation = 'changed' },
+    deleteEntity: async (_, key) => rows.delete(key),
+  }
+  const cloud = { targetId: () => 'resource', listRevisions: async () => [{ name: 'demo--a', properties: {} }],
+    app: async () => ({ id: 'resource', ready: true, generation: 'g', change: 'change', snapshot: 'one', traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] }) }
+  const apps = { getEntity: async () => ({ etag: 'etag', data: JSON.stringify({ release }) }) }
+  assert.equal(await prepareInventory({ record: { ...record, operation: 'refresh' }, apps, deployments, cloud }), null)
+  assert.equal(rows.size, 0)
+})
+
 test('deletion checks ownership and resumes after a lost response without touching a replacement', async () => {
   const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
   const apps = registry({ release })
@@ -45,7 +60,7 @@ test('deletion checks ownership and resumes after a lost response without touchi
     deleted = true
   }
   const command = { ...record, operation: 'delete', generation: 'g', workerState: {} }
-  const options = { record: command, apps, guard: async () => {}, deployments: { listEntities: () => [] },
+  const options = { record: command, apps, guard: async () => {}, polls: 2, pause: async () => {}, deployments: { listEntities: () => [] },
     save: async patch => Object.assign(command, patch), cloud: { targetId: () => 'resource', app: async () => remote,
       removeApp: async (_r, snapshot) => { assert.equal(snapshot, 'e'); writes++; throw Error('lost') } } }
   release.generation = 'other'
@@ -61,11 +76,37 @@ test('deletion checks ownership and resumes after a lost response without touchi
   await assert.rejects(job.deleteManagedApp(options), /lost/)
   assert.equal(deleted, false)
   await assert.rejects(job.deleteManagedApp(options), /DELETE_PENDING/)
-  remote = null
+  options.pause = async () => { remote = null }
   await job.deleteManagedApp(options)
   assert.equal(writes, 1)
   assert.equal(deleted, true)
   assert.equal(command.status, 'succeeded')
+})
+
+test('accepted asynchronous delete waits for absence without repeating DELETE', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  let present = true, writes = 0, removed = false
+  const apps = registry({ release })
+  apps.deleteEntity = async () => { assert.equal(present, false); removed = true }
+  const cloud = { targetId: () => 'resource', removeApp: async () => { writes++ },
+    app: async () => present ? { generation: 'g', id: 'resource', change: 'change', snapshot: 's', ready: writes === 0,
+      traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] } : null }
+  await job.deleteManagedApp({ record: { ...record, operation: 'delete', generation: 'g', workerState: {} },
+    apps, cloud, deployments: { listEntities: () => [] }, guard: async () => {}, save: async () => {},
+    pause: async () => { assert.equal(writes, 1); present = false } })
+  assert.equal(writes, 1)
+  assert.equal(removed, true)
+})
+
+test('delete redelivery stops on a replacement after removal or an inconclusive ARM read', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'x' }
+  const cloud = { targetId: () => 'resource', app: async () => ({ generation: 'new' }) }
+  const command = { ...record, operation: 'delete', generation: 'g', workerState: { removed: true } }
+  const options = { record: command, apps: registry({ release }), guard: async () => {}, cloud, deployments: { listEntities: () => [] } }
+  await assert.rejects(job.deleteManagedApp(options), /TARGET_CHANGED/)
+  command.workerState = { deleting: 's' }
+  cloud.app = async () => { throw new DOMException('timeout', 'TimeoutError') }
+  await assert.rejects(job.deleteManagedApp(options), /REMOTE_INDETERMINATE/)
 })
 
 test('requires current membership, never trusts the queued admin snapshot', async () => {
@@ -100,6 +141,34 @@ test('only accepts relay overrides paired with the matching queue', () => {
   assert.equal(deploymentTableName(queue, 'relay012345abcdef'), 'relay012345abcdef')
   assert.equal(deploymentTableName('https://storage.queue.core.windows.net/builds'), 'deployments')
   assert.throws(() => deploymentTableName('https://storage.queue.core.windows.net/builds', 'relay012345abcdef'), /INVALID_CONFIGURATION/)
+})
+
+test('refresh preempted during writes discards only its own rows and acknowledges redelivery', async () => {
+  const row = { ...record, operation: 'refresh', status: 'queued', etag: 'v0' }
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  const lock = { deploymentId: row.deploymentId, etag: 'lock' }
+  const items = new Set(['rev.old.0'])
+  let acknowledgements = 0
+  const deployments = {
+    getEntity: async (_, key) => structuredClone(key === 'active' ? lock : key === 'revisions'
+      ? { prefix: 'rev.old.', count: 1, generation: 'g', observedAt: 'time' } : row),
+    updateEntity: async delta => Object.assign(row, delta, { etag: 'v1' }),
+    createEntity: async item => {
+      items.add(item.rowKey)
+      Object.assign(row, { status: 'expired', etag: 'v2' })
+      lock.deploymentId = 'next'
+    },
+    deleteEntity: async (_, key) => items.delete(key),
+  }
+  const cloud = { targetId: () => 'resource', listRevisions: async () => [{ name: 'demo--a', properties: {} }],
+    app: async () => ({ id: 'resource', ready: true, generation: 'g', change: 'change', snapshot: 'one', traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] }) }
+  const options = { deployments, apps: registry({ release }), cloud, message: { messageText: record.deploymentId },
+    queue: { deleteMessage: async () => { acknowledgements++ } } }
+  await processMessage(options)
+  await processMessage(options)
+  assert.equal(acknowledgements, 2)
+  assert.deepEqual([...items], ['rev.old.0'])
+  assert.equal(lock.deploymentId, 'next')
 })
 
 test('terminal message redelivery never requires a live active lock or reruns a job', async () => {

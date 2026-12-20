@@ -82,20 +82,41 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
     const state = JSON.parse(job.workerStateJson || '{}')
     return Boolean(state.switch || state.committing || state.pending === 'switch' || state.pending === 'restore')
   }
-  async function transition({ app, requesterOid, operation, targetRevision, appEtag, promotionJson, generation }) {
-    if (operation === 'promote' || operation === 'rollback') {
-      const inventory = await get(app, 'revisions')
-      if (inventory?.generation === generation && inventory?.status === 'mismatch') throw error(409, 'REVISION_MISMATCH')
+  async function acquire(action) {
+    const { partitionKey: app, rowKey: deploymentId, operation, generation } = action[1]
+    const refreshOnly = operation === 'refresh'
+    const lock = { partitionKey: app, rowKey: 'active', deploymentId }
+    for (let attempt = 0; ; attempt++) {
+      const current = refreshOnly ? null : await get(app, 'active')
+      if (operation === 'promote' || operation === 'rollback') {
+        const inventory = await get(app, 'revisions')
+        if (inventory?.generation === generation && inventory?.status === 'mismatch') throw error(409, 'REVISION_MISMATCH')
+      }
+      const actions = [['create', lock], action]
+      if (current) {
+        if (!current.deploymentId || appFromDeploymentId(current.deploymentId) !== app) throw error(409, 'DEPLOYMENT_ACTIVE')
+        const job = await get(app, current.deploymentId)
+        if (job?.operation === 'refresh' && finishedStates.includes(job.status) && attempt < 2) continue
+        if (job?.operation !== 'refresh' || job.status !== 'queued' || job.app !== app ||
+            job.deploymentId !== current.deploymentId) throw error(409, 'DEPLOYMENT_ACTIVE')
+        // Fence both the old worker's lease renewal and its final snapshot transaction.
+        actions[0] = ['update', lock, 'Replace', condition(current)]
+        actions.push(['update', { ...keys(job), ...eventPatch(job, 'expired', iso(now())) }, 'Merge', condition(job)])
+      }
+      try {
+        return await table.submitTransaction(actions)
+      } catch (e) {
+        if (refreshOnly || attempt >= 2 || (!conflict(e) && !(current && e.statusCode === 404))) throw e
+      }
     }
+  }
+  async function transition({ app, requesterOid, operation, targetRevision, appEtag, promotionJson, generation }) {
     const deploymentId = `${app}.${randomUUID()}`
     const createdAt = iso(now())
     const row = { app, deploymentId, requesterOid, requesterAdmin: operation !== 'refresh', operation, targetRevision, appEtag,
       ...(generation && { generation }), ...(promotionJson && { promotionJson }), createdAt, ...eventPatch({ eventsJson: '[]' }, 'queued', createdAt) }
     try {
-      await table.submitTransaction([
-        ['create', { partitionKey: app, rowKey: 'active', deploymentId }],
-        ['create', { ...keys(row), ...row }],
-      ])
+      await acquire(['create', { ...keys(row), ...row }])
     } catch (e) {
       if (conflict(e)) throw error(409, 'DEPLOYMENT_ACTIVE')
       throw e
@@ -180,12 +201,9 @@ export function createDeployments({ table, blobs, enqueue, cleanup = false, now 
     }
     const patch = { ...keys(row), ...eventPatch(row, 'queued', iso(now())), sourceSize: props.contentLength, sourceEtag: props.etag }
     try {
-      await table.submitTransaction([
-        ['create', { partitionKey: row.app, rowKey: 'active', deploymentId: row.deploymentId }],
-        ['update', patch, 'Merge', condition(row)],
-      ])
+      await acquire(['update', patch, 'Merge', condition(row)])
     } catch (e) {
-      if (!conflict(e)) throw e
+      if (!conflict(e) && e.code !== 'DEPLOYMENT_ACTIVE') throw e
       const current = await get(row.app, row.deploymentId)
       if (current?.status === 'expired') throw error(410, 'UPLOAD_EXPIRED')
       if (current && current.status !== 'awaitingUpload') return current

@@ -53,7 +53,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 `POST /apps/{app}/deployments`는 현재 개발 앱의 OID 멤버에게만 ACA 검증 미완료(`503 ACA_PRECONDITIONS_UNVERIFIED`)와 허용 목록 미등록(`409 APP_NOT_AUTHORIZED`)을 구분합니다. 비멤버·없는 앱·배포 서비스 비활성은 404입니다. [고정 ACA 준비와 검증](../manual/gateway-worker-guide.md#운영-최초-고정-aca-준비)은 운영자가 별도로 수행합니다.
 
-`/gw/dev`에서 관리 앱의 **리비전**을 펼치면 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202)로 갱신하고 `GET /gw/api/dev/apps/{app}/revisions`로 읽습니다. 두 경로는 개발 관리 권한이 있는 Web 세션 전용입니다. Worker가 비활성·실패 항목까지 수집하며, 일부 페이지 실패 시 마지막 완전본과 `stale`을 반환합니다. [관리자 삭제와 복구](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)는 일반 레코드 삭제와 다릅니다.
+`/gw/admin`과 `/gw/dev`에서 관리 앱의 **리비전**을 펼치면 `GET /gw/api/dev/apps/{app}/revisions`로 저장된 목록을 읽습니다. **새로고침**을 눌러야 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202)로 갱신을 요청합니다. 두 경로는 개발 관리 권한이 있는 Web 세션 전용입니다. Worker가 비활성·실패 항목까지 수집하며, 일부 페이지 실패 시 마지막 완전본과 `stale`을 반환합니다. 기존 `mismatch`는 재확인 전까지 유지합니다. [관리자 삭제와 복구](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)는 일반 레코드 삭제와 다릅니다.
 
 관리 앱은 앱 ID와 같은 이름의 내부 ACA 하나를 사용합니다. 개발자 페이지의 미리보기는 `/app/<app-id>-stage/`입니다. `gwctl apps deploy`는 STAGE만 갱신하며 첫 승인 전에는 PROD `/app/<app-id>/`가 열리지 않습니다. `Gateway.Admin`만 운영 승인·직전 운영본 롤백을 요청합니다. 승인 뒤에도 개발 목록에서 같은 앱을 재배포할 수 있습니다. 직접 배포 앱은 기존 `/app/<app-id>/`와 등록·승격 절차를 따릅니다.
 
@@ -87,7 +87,7 @@ Gateway 관리 ID는 직접 업로드 시 Blob 위임 키를 발급하고, 중�
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOCATION` | 배포 시 필수. Worker와 같은 고정 Task ARM ID와 ACR 지역. |
 | `DEPLOYMENT_MANAGED_APPS` | Worker와 동일한 쉼표 구분 앱 ID 허용 목록. 기본 빈 값은 전부 차단합니다. 앱별 Azure RBAC 격리는 아닙니다. |
 | `DEPLOYMENT_ACA_TAGS_VERIFIED` | 비운영 환경에서 관리 태그·내부 레이블·트래픽 검증 후에만 `true`. 기본 `false`입니다. |
-| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | 앱 그룹의 ACA 쓰기를 Worker로 제한한 경우에만 `true`. 기본 `false`이며 Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. 미검증 시에도 목록에 있는 앱의 직접 변경 보호는 유지합니다. 태그는 잠금이 아닙니다. |
+| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후에만 `true`. RBAC 자동 검사가 아닙니다. 기본 `false`이며 Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. 미검증 시에도 목록에 있는 앱의 직접 변경 보호는 유지합니다. |
 | `APPS_RESOURCE_GROUP` | 같은 구독의 앱 대상 그룹. 비어 있으면 `RESOURCE_GROUP`을 사용합니다. Worker의 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`에는 해당 그룹의 전체 ARM ID를 지정합니다. |
 | `DEPLOYMENT_TABLE_NAME` | 기본 `deployments`. 작업자 없는 중계 인수 시험에만 `relay` + 12자리 소문자 16진수로 지정합니다. 큐 이름은 `relay-` + 같은 값이어야 하며 한쪽만 바꾸면 기동을 거부합니다. 이 큐에 작업자를 연결하지 마세요. |
 | `AZURE_CLIENT_ID` | Table 접근용 user-assigned managed identity client ID(`DefaultAzureCredential`) |

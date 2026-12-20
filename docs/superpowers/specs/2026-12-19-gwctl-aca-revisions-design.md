@@ -2,9 +2,15 @@
 
 2026-12-20 · 비운영 검증 전 활성화 금지
 
+## 인수 후 보완: 변경 작업 우선
+
+관리자와 개발자는 리비전을 펼칠 때 저장된 목록을 읽고, 명시적 새로고침만 Worker에 요청한다. 기존 잠금으로 변경을 거절하는 대신 배포·승인·롤백·삭제가 진행 중인 읽기 전용 갱신을 대체한다. Table 트랜잭션에서 잠금과 갱신 작업의 ETag를 함께 확인한다. 중단된 갱신은 이전 목록을 덮어쓰지 못한다. 변경 작업끼리의 직렬화와 운영자 보류는 유지한다.
+
+관리 화면에는 단계와 제한된 오류 코드·조치만 표시한다. 삭제는 의도 저장 후 한 번만 요청하고, 제한 시간 안에 ACA 부재가 확인되어야 등록을 지운다. 시간 초과나 재전달 시 삭제 요청을 반복하지 않는다.
+
 ## 단일 작성자와 관리 태그 (이전 ACA 조건부 쓰기 요구 대체)
 
-시험한 ARM API는 ETag를 반환하지 않았다. 태그만으로는 외부 변경을 막을 수 없으므로 앱 그룹 쓰기를 Worker로 제한하고, 최초 준비와 유지보수는 다른 작성자를 중단한 상태에서만 수행한다. Table/Blob ETag와 앱별 잠금은 유지한다. `DEPLOYMENT_ACA_TAGS_VERIFIED`와 `DEPLOYMENT_SINGLE_WRITER_VERIFIED` 모두 기본 false다.
+시험한 ARM API는 ETag를 반환하지 않았다. [운영 규칙 기반 단일 작성자](../../adr/0001-managed-aca-single-writer.md)를 채택한다. 기존 상속 권한은 유지하되 관리 앱의 평상시 변경은 Worker로 제한하고, 최초 준비와 유지보수는 다른 작성자를 중단한 상태에서만 수행한다. Table/Blob ETag와 앱별 잠금은 유지한다. `DEPLOYMENT_ACA_TAGS_VERIFIED`와 `DEPLOYMENT_SINGLE_WRITER_VERIFIED` 모두 기본 false다.
 
 운영자가 미존재 앱에 `appmgr-managed=true`, `appmgr-app=<app>`, `appmgr-generation=<app>.<UUID>`, `appmgr-change=<generation>/bootstrap`을 부여한다. 첫 배포에서 세대를 인계하고 이후 Table의 세대·변경 ID 및 실제 상태를 대조한다. 태그는 잠금이 아니다. 쓰기 직전 재조회와 결과 관측으로 충돌을 검출하고 불명확하면 자동 덮어쓰기를 금지한다. PROD/STAGE의 기준은 실제 ingress다.
 

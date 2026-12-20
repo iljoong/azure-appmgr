@@ -160,6 +160,18 @@ test('managed promotion is pinned to the reviewed revision and cannot silently p
   assert.equal(commands[1].targetRevision, 'own--a')
 })
 
+test('admin operation reports the phase and only allowlisted failure codes', async t => {
+  const deploymentId = `own.${randomUUID()}`
+  const row = { deploymentId, operation: 'rollback', status: 'verifying', errorCode: 'secret detail', workerStateJson: 'private' }
+  const { call, cookie } = await setup(t, true, undefined, { get: async () => row })
+  const read = async () => (await call(`/gw/api/apps/own/operations/${deploymentId}`, 'GET', { cookie })).json()
+  assert.deepEqual(await read(), { deploymentId, operation: 'rollback', status: 'verifying' })
+  row.status = 'failed'
+  assert.equal((await read()).error, 'DEPLOYMENT_FAILED')
+  row.errorCode = 'REVISION_PROBE_FAILED'
+  assert.equal((await read()).error, row.errorCode)
+})
+
 test('managed delete needs explicit admin confirmation and pins the reviewed generation', async t => {
   const commands = []
   const deployments = { managedApps: new Set(['own']), transition: async command => {

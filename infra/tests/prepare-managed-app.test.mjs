@@ -50,6 +50,8 @@ test('operator preparation checks the target and never updates existing apps', a
               $tags.'appmgr-generation' -cnotmatch '^orders\\.[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
               $tags.'appmgr-change' -cne ($tags.'appmgr-generation' + '/bootstrap')) { throw 'wrong tags' }
           if ($global:created.location -cne 'koreacentral') { throw 'wrong location' }
+          $scale = $global:created.properties.template.scale
+          if ($scale.minReplicas -ne 1 -or $scale.maxReplicas -ne 2) { throw 'wrong bootstrap scale' }
           return @{StatusCode=201}
         }
         if ($env:MODE -eq 'null') { return @{StatusCode=200; Content='null'} }

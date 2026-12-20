@@ -1,11 +1,26 @@
 # gwctl STAGE/PROD 리비전 교환 Implementation Plan
 
+### 2026-12-20 · [인수 후 보완](../specs/2026-12-19-gwctl-aca-revisions-design.md#인수-후-보완-변경-작업-우선)
+
+- [x] `gateway/src/deployments.test.mjs`에서 갱신 중 승인과 업로드 완료, 변경 간 409를 재현했다. `deployments.mjs`에서 갱신 취소와 잠금 인계를 한 트랜잭션으로 처리하고 `gateway-worker/job.mjs`에서 선점된 갱신의 결과를 폐기한다.
+- [x] `gateway-worker/test/job.test.mjs`에서 지연 삭제·재전달·시간 초과와 동명 대상 교체를 확인했다. `npm --prefix gateway-worker test`로 DELETE 1회와 등록 보존을 검증했다.
+- [x] `npm --prefix gateway test`, `npm --prefix gateway run lint`와 로컬 Playwright로 검증했다. 실제 Gateway와 모의 배포 서비스에서 관리자·개발자 목록, 명시적 갱신, 늦은 응답 무시, 갱신 중 롤백 실패 안내와 승인 성공, 삭제 보류·지연 성공을 확인했다.
+- [x] 격리 Azure Table에서 갱신 중 승인·롤백 접수와 변경 간 충돌을 확인했다. Playwright와 로컬 Gateway·Worker에서 실제 Table 임시 행 기록 중 삭제를 접수해 이전 목록 보존, 단일 ACA DELETE, 부재 확인 후 등록 정리와 재전달을 검증했다. Web 세션과 큐 전달은 대역이며 승인·롤백의 실제 트래픽 전환은 이번에 반복하지 않았다.
+
 ### 2026-12-20 · ACA 조건부 쓰기 대신 단일 작성자와 태그
 
 - [x] `infra/scripts/prepare-managed-app.ps1`과 인프라 테스트에서 동명 보호, 세대 태그 생성, Gateway·Worker 양쪽 기본 차단을 검증한다.
 - [x] `gateway-worker/preflight.mjs`에 폐기 전용 앱의 레이블·태그 왕복 검사를 구현하고 대역으로 검증한다. `azure.mjs`는 ETag 없는 정상 응답과 쓰기 직전 상태 변경을 구분한다.
 - [x] `worker.mjs`, `job.mjs`, `operator.mjs`에서 세대 교체·트래픽 변경·응답 유실·삭제 재시도를 차단하고 `npm --prefix gateway-worker test`로 확인한다.
-- [ ] 비운영 단독 작성자·태그 왕복 및 실제 배포/승인/롤백/삭제 검증 후에만 환경별 활성화한다.
+- [x] [운영 규칙 기반 단일 작성자](../../adr/0001-managed-aca-single-writer.md)를 선택하고 엄격한 방식으로의 전환 기준을 기록한다.
+- [x] 격리 Azure에서 태그 왕복, 실제 배포·승인·교환 롤백·새 STAGE 보존 롤백, 역할 분리, 통합 삭제를 확인했다. 별도 폐기용 ACA의 일반 태그를 변경하고 로컬 Worker가 실제 ARM 상태를 재조회해 오래된 스냅샷의 쓰기를 거부하는지 확인했다. 서버 측 원자적 쓰기 보장을 뜻하지 않는다.
+- [x] 시험 운영 정책 합의 후 환경별 담당자와 자동화 제외 근거를 기록하고 별도 승인으로 대상 앱만 활성화했다.
+- [x] 시험 운영 첫 STAGE 배포와 승인 후 PROD 전환을 확인했다. 최초 승인 후 두 역할이 같은 리비전을 참조하고 개발 멤버가 유지되며 실제 PROD 트래픽은 100%다.
+- [x] 두 번째 승인 후 경로 검증 실패와 자동 복원을 확인했다. 이전 PROD가 STAGE로 이동할 때 첫 HTML 시간 초과에 한해 한 번 재요청하고 신규 관리 리비전의 기본 복제본 범위를 1~2로 변경했다.
+- [x] 재승인 성공과 다음 신규 리비전의 1~2 설정을 확인했다. 기존 템플릿이 이미 1~2여서 0~10 변환 자체는 회귀 테스트로 확인했다. 관리자 승인 후 롤백하여 직전 PROD와 신규 STAGE를 복원했다.
+- [x] 시험 운영 종료 시 [단일 작성자 정책을 재검토](../../../manual/gateway-worker-guide.md#단일-작성자-운영-규칙)했다. Worker 단독 변경 규칙을 유지하고 직접 쓰기 재발 시 재검토한다.
+- [ ] 첫 배포 확정 전 관리 앱 삭제가 `release` 부재로 등록만 삭제하지 않도록 한다. 첫 배포 중 삭제 경합에서 등록과 ACA가 분리되지 않는지 검증한다.
+- [ ] 관리 앱 설정 저장과 삭제 접수를 직렬화한다. 저장이 잠금 확인을 통과한 직후 삭제가 접수돼도 ETag 충돌로 `needsOperator`와 접근 차단이 남지 않는지 검증한다.
 
 ### 추가 작업: 운영자 준비 및 접수 진단
 

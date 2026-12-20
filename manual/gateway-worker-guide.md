@@ -40,6 +40,8 @@ az acr repository show --subscription $subscriptionId -n $registry --image "boot
 
 ## 운영: 최초 고정 ACA 준비
 
+신규 Bootstrap과 Worker가 만드는 관리 앱 리비전의 기본 복제본 수는 최소 1개, 최대 2개입니다. 기존 기본값 0~10(생략 포함)은 다음 배포부터 1~2로 바꾸고, 다른 범위와 스케일 규칙은 유지합니다. 승인·롤백은 기존 리비전의 스케일을 바꾸지 않습니다. 활성 리비전마다 최소 복제본 비용이 발생할 수 있으므로 이전 리비전 보존 정책도 확인하세요.
+
 등록된 개발 앱마다 운영자가 한 번 수행합니다. `gwctl apps deploy`는 ACA를 생성하지 않습니다. [환경 선택 규칙](../infra/environments/README.md)에 따라 경로·테넌트·구독·관리 그룹·Gateway와 배포 이력을 대조하고, 앱 ID와 `-stage` 별칭 소유권을 확인합니다. 배포 플랫폼과 앱 그룹이 먼저 필요합니다. 초기 이미지는 해당 ACR에 별도로 준비한 비민감한 8080 포트용 대기 화면입니다. 최초 승인 전에도 ACA 내부 기본 주소는 이 이미지를 제공합니다.
 
 ```powershell
@@ -59,11 +61,28 @@ PowerShell 7과 Azure CLI가 필요합니다. `.env`의 `DEPLOYMENT_WORKER_JOB_N
 
 결과는 환경별 `deployments.md`에 기록합니다. 명령은 RBAC·허용 목록·검증 플래그를 바꾸지 않습니다. 비운영에서 레이블·태그 왕복과 배포·승인·롤백·[삭제](#관리-앱-삭제와-복구)를 검증한 뒤에만 운영을 활성화합니다.
 
+## 단일 작성자 운영 규칙
+
+[운영 규칙 기반 단일 작성자](../docs/adr/0001-managed-aca-single-writer.md)를 적용합니다. 상속 권한을 유지해도 관리 ACA의 변경은 평상시 Worker만 수행합니다. Portal·CLI의 조회, 로그·메트릭 확인과 별도 플랫폼의 배포는 허용합니다. 관리 앱의 직접 이미지·환경변수·Secret·스케일·태그·리비전·트래픽 변경과 삭제는 금지합니다. Worker가 지원하지 않는 설정은 아래 절차로 인계합니다.
+
+**활성화 전:** 각 허용 앱의 운영 담당자와 변경 경로를 정합니다. 상속 권한이 있는 사용자·그룹·서비스 주체의 담당자와 직접 변경 금지를 합의하고, CI/CD·예약 작업·Bicep/Terraform·정책 보정이 해당 앱을 수정하지 않도록 제외합니다. 활동 로그는 보조 근거이며 기록이 없다고 자동화 부재가 증명되지는 않습니다. 확인하지 못한 앱은 허용 목록에서 뺍니다.
+
+**시험 운영 종료 시 재검토:** 시험 운영 합의는 영구 확정이 아닙니다. 운영 담당자는 직접 변경·자동화 개입, `TARGET_CHANGED`와 운영자 보류의 원인, 긴급 인계 이력, 복구 소요 시간과 감사 요구를 검토합니다. 환경별 이력에 검토일·담당자·근거와 결정(현행 유지, 감시 추가, [엄격한 RBAC로 전환](../docs/adr/0001-managed-aca-single-writer.md#엄격한-방식으로-전환하는-기준과-순서))을 남깁니다. 직접 변경 금지를 보장할 수 없으면 시험 종료를 기다리지 않고 접수를 중단합니다. 정책 변경은 별도 승인과 재검증 후 적용합니다.
+
+**긴급 변경·최초 준비·유지보수 인계**
+
+1. 변경 사유·담당자·대상 ARM ID 및 기존 상태를 기록합니다. 신규 접수를 닫고 기존 큐·활성 잠금·빌드·Worker 실행·ARM 비동기 작업이 끝났는지 확인한 후 Worker 재기동과 외부 자동화를 중지합니다. 플래그 변경만으로 실행 중인 작업이 취소되지 않습니다.
+2. 지정한 한 명 또는 한 작업만 변경합니다. 처리 결과가 불명확하면 다음 쓰기를 멈춥니다. 긴급한 경우에도 태그나 Table 행을 임의로 고쳐 일치시키거나 잠금을 강제 삭제하지 않습니다.
+3. Table 이력과 ACA 세대·변경 ID·작업 표식, 리비전별 digest, 실제 가중치와 내부 응답을 대조합니다. 불일치하면 접수를 닫은 채 [복구 절차](#운영-상태-확인과-복구)를 따릅니다. 자동 재동기화 기능은 없습니다.
+4. 임시 권한을 회수하고 변경 전후 상태와 인계 종료를 기록한 뒤 Worker, Gateway 접수 순으로 재개합니다.
+
+환경별 `deployments.md`에 정책(`operational`), 대상, 확인 일시·담당자, 자동화 제외 근거, 예외와 인계 절차를 남깁니다. `DEPLOYMENT_SINGLE_WRITER_VERIFIED=true`는 이 절차를 확인했다는 선언이지 RBAC 강제나 자동 검사가 아닙니다. 정책 선택만으로 켜지 않습니다. 권한·자동화·허용 대상이 바뀌면 다시 확인합니다.
+
 ## 운영: 기능 활성화와 인수 검증
 
 최초 검증은 **운영과 분리된 Gateway·Storage·테스트 앱**에서 진행합니다. 시험 큐와 배포 Table만 바꿔도 `apps` Table은 격리되지 않습니다. 설치만으로 배포를 허용하지 않습니다.
 
-1. **대상을 검증합니다.** 같은 구독의 `APPS_RESOURCE_GROUP`(미지정 시 `RESOURCE_GROUP`)에 고정 ACA가 있어야 합니다. `Multiple`, 명시적 리비전 100% 고정, 내부 HTTPS ingress(대상 포트 8080), 앱과 동명인 단일 컨테이너와 pull 전용 ID를 확인합니다. Gateway와 Worker에서 내부 레이블 DNS·TLS·Host, 가중치 0인 리비전과 정적 자산 접근, 레이블 교환을 검증합니다. 앱 그룹 쓰기를 Worker에만 허용하고 Portal·CI·상속 권한을 포함한 외부 쓰기를 차단합니다. 태그는 잠금이 아닙니다. Table·Blob ETag와 앱별 잠금은 유지하며 실제 ingress를 PROD·STAGE 기준으로 삼습니다. 검증 실패 시 공개 ingress로 우회하지 말고 접수를 닫습니다.
+1. **대상을 검증합니다.** 같은 구독의 `APPS_RESOURCE_GROUP`(미지정 시 `RESOURCE_GROUP`)에 고정 ACA가 있어야 합니다. `Multiple`, 명시적 리비전 100% 고정, 내부 HTTPS ingress(대상 포트 8080), 앱과 동명인 단일 컨테이너와 pull 전용 ID를 확인합니다. Gateway와 Worker에서 내부 레이블 DNS·TLS·Host, 가중치 0인 리비전과 정적 자산 접근, 레이블 교환을 검증합니다. [단일 작성자 운영 규칙](#단일-작성자-운영-규칙)을 확인합니다. 태그는 잠금이 아닙니다. Table·Blob ETag와 앱별 잠금은 유지하며 실제 ingress를 PROD·STAGE 기준으로 삼습니다. 검증 실패 시 공개 ingress로 우회하지 말고 접수를 닫습니다.
 2. **플랫폼을 준비합니다.** [설치 절차](app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에 따라 Worker와 빌드 도우미의 digest를 고정합니다. Gateway만 지정 ACR Task에 제출하고 Task 관리 ID가 Blob을 읽습니다. Worker에는 큐 처리, Table 갱신, ACR 결과 조회·이미지 pull, 고정 ACA 갱신에 필요한 권한만 줍니다. Worker의 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`와 실제 ARM ID를 대조합니다.
 3. **Job 다음 Gateway 순으로 엽니다.** 두 서비스에 `DEPLOYMENT_MANAGED_APPS`(쉼표로 구분한 앱 ID, 기본 빈 값은 모두 차단), `DEPLOYMENT_ACA_TAGS_VERIFIED=true`, `DEPLOYMENT_SINGLE_WRITER_VERIFIED=true`를 동일하게 설정합니다. 두 플래그 모두 기본 `false`이며 하나라도 빠지면 차단합니다. [`deployment.bicep`](../infra/deployment.bicep)과 [`gateway.bicep`](../infra/gateway.bicep)의 입력은 `deploymentManagedApps`, `deploymentAcaTagsVerified`, `deploymentSingleWriterVerified`입니다. 큐·Table·Task가 일치하는지 확인하고 Gateway에 `deploymentEndpoints`, `gatewayBuild: { taskId, location }` 및 CLI용 `managementApiEnabled=true`를 설정합니다.
 4. **첫 배포와 재배포를 확인합니다.** 앱 OID 멤버로 `gwctl apps deploy` 후 `/app/<앱 ID>-stage/`의 HTML·자산·API를 확인합니다. 비멤버 관리자도 STAGE를 배포할 수 없어야 합니다. 첫 승인 전 `/app/<앱 ID>/` 차단, 관리자 승인 후 PROD와 개발 목록 유지, 재배포 중 PROD 불변, 관리자 롤백 시 직전 운영본 복원을 대조합니다. 빈 큐의 Job 성공은 인수 검증이 아닙니다.
@@ -90,17 +109,19 @@ node operator.mjs unlock orders --stopped maintenance.<UUID>
 
 ## 관리 앱 삭제와 복구
 
-관리 앱의 **리비전**에서 마지막 관측 시각과 실제 역할·가중치를 확인합니다. `stale`은 이전 완전본, `error`는 완전본 없이 조회 실패, `mismatch`는 실제 트래픽과 등록 상태 불일치입니다. 불일치 시 전환을 중단하고 원인을 확인한 뒤 새로고침합니다.
+관리자와 개발자 화면에서 **리비전**을 펼치면 저장된 목록과 마지막 관측 시각, 역할·가중치가 표시됩니다. 새 관측이 필요할 때만 **새로고침**을 누릅니다. 배포·승인·롤백·삭제는 진행 중인 목록 갱신을 대체하지만 다른 변경이나 운영자 보류는 대체하지 않습니다. `stale`은 이전 완전본, `error`는 완전본 없이 조회 실패, `mismatch`는 실제 트래픽과 등록 상태 불일치입니다. 불일치 시 전환을 중단하고 원인을 확인한 뒤 새로고침합니다.
 
 승인·롤백 시 Worker는 `history.<작업 ID>`에 직전 운영 리비전·digest·게시 설정을 새로 기록합니다. `release.historyId`로 연결된 기록만 복구에 사용합니다. 애플리케이션의 추가 전용 기록이지 Storage 관리자에 대한 WORM 보장은 아닙니다. 이력 없는 구버전은 다음 정상 승인 전까지 롤백을 차단합니다.
 
-Portal·CI 등 외부 작성자를 차단한 환경에서만 `deploymentSingleWriterVerified=true`를 설정합니다. 기본은 `false`입니다. 비활성 직전 PROD는 앱별 `activate/action` 권한으로 해당 digest만 재활성화하고 트래픽·건강·응답을 재확인합니다. 대상 누락·검사 실패 시 운영 전환을 중단합니다.
+[운영 규칙](#단일-작성자-운영-규칙)을 확인한 환경에서만 `deploymentSingleWriterVerified=true`를 설정합니다. 기본은 `false`입니다. 비활성 직전 PROD는 앱별 `activate/action` 권한으로 해당 digest만 재활성화하고 트래픽·건강·응답을 재확인합니다. 대상 누락·검사 실패 시 운영 전환을 중단합니다.
 
 모든 Gateway를 먼저 갱신하고 구버전 요청을 배출한 뒤 Worker를 갱신합니다. 관리 앱 프록시는 `request.*` 행을 요청마다 기록하고 약 30초마다 120초 임대를 갱신합니다. 갱신 실패 시 연결을 닫습니다. Worker는 전환·삭제 전에 약 60초간 기다리며 만료된 행만 ETag 조건으로 회수합니다. 긴 스트림이 남으면 `DRAIN_TIMEOUT`입니다. 강제 잠금 삭제 대신 연결 종료·재전달 상태를 확인합니다.
 
 **삭제는 복구할 수 없습니다.** 비운영에서 단일 작성자와 삭제 후 부재 확인을 먼저 검증합니다. Worker의 삭제 역할은 검증된 허용 목록의 각 ACA에만 할당하며 그룹에 부여하지 않습니다. 목록에서 제외한 앱의 기존 할당은 별도로 회수합니다. 새 배포와 업로드를 중지하고 진행 요청·작업을 배출한 뒤 관리자 화면에서 앱 ID와 PROD·STAGE 전체 삭제를 확인합니다.
 
 삭제 중에는 앱 잠금으로 양쪽 접근과 신규 배포를 막습니다. Worker는 삭제 직전 ARM ID·관리 태그·실제 트래픽을 재조회해 Table의 세대·변경 ID와 저장 상태를 대조하고, 삭제 후 ACA 부재를 확인해야 목록과 앱 행을 지웁니다. 응답 유실이나 결과 불명 시 DELETE를 반복하지 않습니다. 실패 시 잠금은 유지됩니다. 권한·대상·저장 행과 작업 체크포인트를 확인하고 임의로 잠금을 지우거나 같은 이름의 앱을 만들지 마세요. 삭제 작업 기록과 ACR 이미지는 남습니다.
+
+삭제 요청 후 Worker는 3초 간격으로 최대 31회 ACA 부재를 확인합니다. `DELETE_PENDING` 또는 `REMOTE_INDETERMINATE`로 운영자 확인이 필요하면 작업 ID로 삭제 의도와 Azure 작업 이력을 대조합니다. 관리자 화면의 상태 조회가 끝나도 서버 작업이 취소되지는 않습니다.
 
 ## 운영: 상태 확인과 복구
 
@@ -119,6 +140,8 @@ Worker는 PATCH 직전 대상을 재조회하고 결과를 실제 ingress·태�
 | `queued`에서 진행되지 않음 | Gateway와 Job이 같은 큐·배포 Table을 보는지, 이벤트 트리거와 Job 이미지 pull이 정상인지, Job 관리 ID의 큐·Table 권한이 맞는지 확인합니다. |
 | `building`에서 멈춤 | Gateway의 지정 Task 제출 권한, Task 관리 ID의 Blob 읽기, TaskRun·Run 결과를 확인합니다. 같은 작업의 TaskRun을 다시 제출하지 않습니다. |
 | `failed` | 배포 오류 코드, 허용 목록·검증 설정, 요청자 OID 멤버십, 대상 그룹·환경·pull ID, 내부 HTTPS 응답을 확인합니다. |
+| `REVISION_PROBE_FAILED` | 트래픽 전환 전 대상 리비전의 HTML·자산 검증에 실패했습니다. 복제본이 0개인 경우 기동 시간을 확인하세요. Worker는 첫 HTML 요청이 15초 후 시간 초과된 경우에만 한 번 더 요청합니다. HTTP 오류나 잘못된 자산은 재시도하지 않습니다. |
+| `ROUTE_PROBE_FAILED` | 전환 후 경로 검증 실패입니다. 실제 트래픽과 등록 상태가 복원됐는지 먼저 대조하세요. 두 번째 승인부터 이전 PROD가 STAGE로 이동할 때 복제본이 0개일 수 있습니다. UPD-20261220-04 적용 시 이 STAGE 레이블의 첫 HTML 요청이 15초 후 시간 초과된 경우에만 한 번 더 요청합니다. HTTP 오류나 자산 실패, 반복 시간 초과는 기존 복원 절차를 따릅니다. |
 | `needsOperator`, 활성 잠금이 남음 | 자동 재접수나 잠금 삭제부터 하지 않습니다. TaskRun·Run의 digest, 고정 ACA의 리소스 ID·리비전·레이블·트래픽, 앱 행의 `release`·ETag와 작업 체크포인트를 비교합니다. 결과를 확정하기 전까지 후속 변경을 중단합니다. |
 
 임대 유실(`LEASE_LOST`) 자체는 종료 상태가 아닙니다. 큐 가시성과 임대가 만료되면 기존 ID의 체크포인트에서 재개할 수 있으므로 새 배포를 넣거나 임대를 강제로 해제하지 않습니다.

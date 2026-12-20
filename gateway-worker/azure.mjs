@@ -4,6 +4,12 @@ import { ContainerRegistryClient, KnownContainerRegistryAudience } from '@azure/
 import { fail, validDigest, validId } from './worker.mjs'
 
 const acrApi = '2025-03-01-preview', acaApi = '2025-01-01'
+function revisionScale(scale) {
+  // ARM may omit the zero minimum while returning the default maximum.
+  if ((scale?.minReplicas ?? 0) === 0 && (scale?.maxReplicas ?? 10) === 10)
+    return { ...scale, minReplicas: 1, maxReplicas: 2 }
+  return scale
+}
 const check = (v, code = 'INVALID_CONFIGURATION') => { if (!v) throw fail(code); return v }
 // Compare observations, not ARM response field order. This is not a server-side write condition.
 const fingerprint = value => createHash('sha256').update(JSON.stringify(value, (_, v) =>
@@ -27,7 +33,7 @@ async function boundedBody(response, limit) {
   return Buffer.concat(chunks, bytes)
 }
 
-export async function verifySite(origin, app, fetcher = fetch) {
+export async function verifySite(origin, app, fetcher = fetch, { retryColdStart = false } = {}) {
   const base = `${origin}/app/${app}/`
   const read = async (url, kind, limit) => {
     const response = await fetcher(url, { redirect: 'error', signal: AbortSignal.timeout(15000), credentials: 'omit' })
@@ -35,7 +41,12 @@ export async function verifySite(origin, app, fetcher = fetch) {
     check(response.status === 200 && kind.test(type), 'INVALID_ASSET')
     return boundedBody(response, limit)
   }
-  const doc = parse((await read(base, /^text\/html$/, 512 * 1024)).toString('utf8'))
+  const readPage = () => read(base, /^text\/html$/, 512 * 1024)
+  const page = await readPage().catch(error => {
+    if (!retryColdStart || error.name !== 'TimeoutError') throw error
+    return readPage()
+  })
+  const doc = parse(page.toString('utf8'))
   const stack = [doc], assets = new Map()
   let hasScript = false
   while (stack.length) {
@@ -204,7 +215,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     async createRevision(r, digest, revision, snapshot) {
       check(validDigest(digest) && revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'INVALID_DEPLOYMENT')
       await patch(r, snapshot, 'revision', ({ template }) => ({ template: {
-        ...template, revisionSuffix: revision.slice(r.app.length + 2),
+        ...template, scale: revisionScale(template.scale), revisionSuffix: revision.slice(r.app.length + 2),
         containers: [{ ...template.containers[0], image: `${registry}/${r.app}@${digest}` }],
       } }))
     },
@@ -221,14 +232,15 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       check(!['Failed', 'ProvisioningFailed'].includes(p.provisioningState) &&
         !['Failed', 'ActivationFailed'].includes(p.runningState), 'REVISION_FAILED')
       return { active: p.active, ready: p.active === true && p.healthState === 'Healthy' && p.provisioningState === 'Provisioned' &&
-        ['Running', 'RunningAtMaxScale'].includes(p.runningState) && p.template?.containers?.length === 1, image: p.template?.containers?.[0]?.image }
+        ['Running', 'RunningAtMaxScale', 'ScaledToZero'].includes(p.runningState) && p.template?.containers?.length === 1, image: p.template?.containers?.[0]?.image }
     },
     async probe(r, revision) {
       const origin = `https://${host(revision)}`
-      await verifySite(origin, r.app, fetcher)
+      await verifySite(origin, r.app, fetcher, { retryColdStart: true })
       await verifySite(origin, `${r.app}-stage`, fetcher)
     },
+    // A promotion warms the candidate, but the former PROD may still be scaled to zero.
     probeRoute: (r, { label, preview }) => verifySite(`https://${host(label ? `${r.app}---stage` : r.app)}`,
-      preview ? `${r.app}-stage` : r.app, fetcher),
+      preview ? `${r.app}-stage` : r.app, fetcher, { retryColdStart: r.operation === 'promote' && preview && label }),
   }
 }

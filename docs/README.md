@@ -7,11 +7,15 @@
 - **대체됨**: 당시 계획·설계이며 후속 구현으로 대체되었습니다. 과거 체크리스트는 현재 작업 목록이 아닙니다.
 - **미구현**: 현재 저장소에 해당 기능이 없습니다. **미채택**은 다른 방식을 선택한 연구안을 뜻합니다.
 
+## 운영 결정
+
+- [2026-12-20 · 관리 ACA 단일 작성자](adr/0001-managed-aca-single-writer.md) — 시험 운영 종료 검토에서 Worker 단독 변경 규칙 유지. 직접 쓰기 재발 시 재검토한다. 자동 감시는 미구현이다. [활성화·재검토와 긴급 인계](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙)
+
 ## 구현 계획
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
-| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/plans/2026-12-19-gwctl-aca-revisions.md) | 단일 작성자 로컬 구현 · Azure 인수 대기 | [태그·레이블 선행 검증](../manual/gateway-worker-guide.md#비운영-선행-검증과-초기-이미지), 운영자 이관·정리, 전환 이력 복구, 재활성화와 요청 배출. |
+| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/plans/2026-12-19-gwctl-aca-revisions.md) | 시험 운영 종료 · 신규 리비전 1~2, 승인·롤백 확인 · 삭제 경합 2건 후속 | [태그·레이블 선행 검증](../manual/gateway-worker-guide.md#비운영-선행-검증과-초기-이미지), 운영자 이관·정리, 전환 이력 복구, 재활성화와 요청 배출. |
 | [2026-12-18 · 신규 테넌트 인프라 구축](superpowers/plans/2026-12-18-new-tenant-infra.md) | 수동 구축 절차·기본 개발 앱 배포 통합 구현 | [사전 결정표 및 직접 배포](../infra/SETUP-GUIDE.md), [기본 개발 앱 배포 모듈](../infra/deployment.bicep), [환경별 이력](../infra/environments/README.md), [공통 변경 목록](../infra/CHANGELOG.md). 배포 권한과 그룹은 [현행 Worker 운영 절차](../manual/gateway-worker-guide.md)를 따릅니다. |
 | [2026-12-13 · gwctl Gateway 업로드 중계](superpowers/plans/2026-12-13-gwctl-gateway-upload.md) | 구현됨 | 개발 앱 소스를 인증된 Gateway를 통해 업로드할 수 있습니다. |
 | [2026-12-13 · gwctl 개발 앱 클라우드 배포](superpowers/plans/2026-12-13-gwctl-cloud-app-deployment.md) | 대체됨 | 후보 ACA 생성과 두 배포 모드는 폐기됐습니다. 신규 작업은 고정 ACA 계획을 따릅니다. |
@@ -29,7 +33,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
-| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 단일 작성자 로컬 구현 · Azure 인수 대기 | Table 잠금과 ACA 세대·변경 태그, `/app/{app}-stage/` 미리보기, 관리자 승인·롤백, 개발 앱 유지 및 리비전 수명 관리. |
+| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 격리 Azure 인수 및 시험 운영 승인·롤백 확인 | Table 잠금과 ACA 세대·변경 태그, `/app/{app}-stage/` 미리보기, 관리자 승인·롤백, 개발 앱 유지, 변경 우선 처리와 비동기 삭제 확인. |
 | [2026-12-13 · gwctl 개발 앱 클라우드 배포 명세](superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md) | 대체됨 | 업로드 계약은 유지하며 배포 권한과 전환은 고정 ACA 명세로 대체했습니다. |
 | [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/specs/2026-12-13-member-directory-design.md) | 구현됨 | 파일/Table 영속 디렉터리·ETag·관리자 API·Graph 조회 신뢰 경계와 기존 멤버 보존 규칙. |
 | [2026-12-04 · BFF 게이트웨이 설계](superpowers/specs/2026-12-04-bff-gateway-design.md) | 대체됨 | 중앙 로그인과 토큰 처리는 유지합니다. 앱·API 프록시와 로컬 개발은 후속 설계를 따릅니다. |

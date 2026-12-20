@@ -55,12 +55,27 @@ test('developer inventory expands with stale rows and keeps the preview after sa
   button.click()
   await settle()
   assert.match(document.querySelector('#apps').textContent, /이전 목록.*sample--a.*STAGE.*0%.*Failed/s)
+  assert.equal(requests.filter(r => r.path.endsWith('/revisions/refresh')).length, 0)
+  document.querySelector('#apps button[aria-expanded="true"]').closest('tr').nextElementSibling.querySelector('button').click()
+  await settle()
   assert.equal(requests.filter(r => r.path.endsWith('/revisions/refresh')).length, 1)
   button.click()
   document.querySelector('#apps button[data-key]').click()
   document.getElementById('editor').dispatchEvent(new window.Event('submit', { cancelable: true }))
   await settle()
   assert.equal(document.querySelector('#apps a[title="미리보기"]').getAttribute('href'), '/app/sample-stage/')
+})
+
+test('admin opens the shared revision snapshot without scheduling a refresh', async t => {
+  const { document, requests } = await setup(t, { managed: true })
+  document.getElementById('dev-apps-tab').click()
+  const button = [...document.querySelectorAll('#dev-apps button')].find(b => b.textContent === '리비전')
+  assert.ok(button)
+  button.click()
+  await settle()
+  assert.match(document.querySelector('#dev-apps').textContent, /sample--a/)
+  assert.deepEqual(requests.filter(r => r.path.includes('/revisions')).map(r => [r.method, r.path]),
+    [['GET', '/gw/api/dev/apps/sample/revisions']])
 })
 
 test('first approval selects production members independently and supports disabled publication', async t => {

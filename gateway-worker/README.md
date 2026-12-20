@@ -11,7 +11,7 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOGIN_SERVER` | 서버 관리 빌드 Task 전체 ARM ID 및 ACR 로그인 호스트 |
 | `DEPLOYMENT_MANAGED_APPS` | Gateway와 동일한 쉼표 구분 앱 ID 허용 목록. 기본 빈 값은 전부 차단한다. |
 | `DEPLOYMENT_ACA_TAGS_VERIFIED` | 내부 레이블 접근과 태그 왕복을 검증한 뒤 Gateway와 Worker 모두 `true` 필수. 기본 `false`. |
-| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | 앱 그룹 쓰기를 Worker로 제한한 뒤 Gateway와 Worker 모두 `true` 필수. 기본 `false`. |
+| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후 Gateway와 Worker 모두 `true` 필수. 기본 `false`. RBAC 자동 검사가 아니다. |
 | `DEPLOYMENT_APPS_RESOURCE_GROUP_ID` | 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`) 전체 ARM ID. 그룹 이름만 넣지 않는다. |
 | `DEPLOYMENT_ACA_ENVIRONMENT_ID`, `DEPLOYMENT_ACA_LOCATION`, `DEPLOYMENT_ACA_DOMAIN` | 고정 ACA가 속한 환경 전체 ARM ID, 지역 및 `defaultDomain`. |
 | `DEPLOYMENT_PULL_IDENTITY_ID` | 정적 ACA의 이미지 pull 전용 ID 전체 ARM ID |
@@ -25,6 +25,8 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 **실환경 제한:** 이름 있는 TaskRun의 `TaskRunRequest`를 PUT할 때 `registries/taskRuns/write`가 있어도 연결된 Task에 `registries/tasks/write`가 없으면 ARM이 `403 LinkedAuthorizationFailed`를 반환한다. 후자는 Task 정의를 바꿀 수 있는 권한이므로 제출자인 Gateway에 지정 Task 범위로만 허용한다. Task의 Blob 읽기 역할은 작업자의 역할과 별개다. 실패한 배포의 TaskRun을 다시 PUT하거나 실행 ID 불일치 검사를 우회하지 않는다.
 
 ## 리비전과 복구
+
+배포·승인·롤백·삭제는 읽기 전용 갱신만 대체한다. Gateway가 `active`와 갱신 작업의 ETag를 한 트랜잭션에서 확인해 잠금을 넘기고 갱신을 `expired`로 종료한다. 선점된 Worker는 목록을 게시하지 않고 자체 임시 행만 정리한다. 삭제는 의도를 먼저 저장하고 DELETE를 한 번만 전송한다. 3초 간격으로 최대 31회 부재를 확인하며 `DELETE_PENDING`이면 자동 재발행 없이 등록과 잠금을 보존한다.
 
 `node preflight.mjs <id>`는 폐기용 내부 ACA의 실제 레이블과 기본 경로를 ETag 없이 확인한다. 다른 작성자를 차단하고 `--apply-disposable <id>`에 같은 ARM ID를 다시 지정해야만 태그 PATCH·재조회·복원·재확인을 수행한다. 다른 변경이나 불명확한 결과가 있으면 자동 복원·재시도 없이 중단한다. `operator.mjs`는 별도 관리 ID의 이관·보존 도구다. 일반 Worker Job에서는 두 도구를 호출하지 않는다. [실행 조건 및 복구 절차](../manual/gateway-worker-guide.md#비운영-선행-검증과-초기-이미지)를 참고한다.
 

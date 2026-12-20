@@ -14,6 +14,19 @@ const record = { app: 'demo', deploymentId: id, blobName: `${id}.tar.gz`, source
 const client = (handler, extra = {}) => createAzureCloud({ env, credential: { getToken: async () => ({ token: 'test' }) },
   fetcher: handler, ...extra })
 
+test('a healthy active revision scaled to zero can be probed without waiting for a running replica', async () => {
+  const name = 'demo--bootstrap'
+  const properties = { active: true, replicas: 0, runningState: 'ScaledToZero', healthState: 'Healthy',
+    provisioningState: 'Provisioned', fqdn: `${name}.internal.${env.DEPLOYMENT_ACA_DOMAIN}`, template: { containers: [{ image: 'bootstrap' }] } }
+  const cloud = client(async url => Response.json({ id: new URL(url).pathname, name, properties }))
+  assert.equal((await cloud.revision(record, name)).ready, true)
+  properties.active = false
+  assert.equal((await cloud.revision(record, name)).ready, false)
+  properties.active = true
+  properties.healthState = 'Unhealthy'
+  assert.equal((await cloud.revision(record, name)).ready, false)
+})
+
 test('reads every revision page including inactive and failed revisions and rejects foreign continuations', async () => {
   let next, calls = 0
   const cloud = client(async url => {
@@ -54,6 +67,7 @@ test('tagged ACA without ETag preserves tags and rejects changed traffic and rep
   const calls = [], pull = env.DEPLOYMENT_PULL_IDENTITY_ID
   const tags = { owner: 'ops', 'appmgr-managed': 'true', 'appmgr-app': 'demo', 'appmgr-generation': id, 'appmgr-change': `${id}/bootstrap` }
   const traffic = [{ revisionName: 'demo--a', weight: 100 }]
+  let scale
   const cloud = client(async (url, init) => {
     calls.push(init)
     assert.equal(new URL(url).pathname, `${group}-apps/providers/Microsoft.App/containerApps/demo`)
@@ -62,7 +76,7 @@ test('tagged ACA without ETag preserves tags and rejects changed traffic and rep
       properties: { environmentId: env.DEPLOYMENT_ACA_ENVIRONMENT_ID, provisioningState: 'Succeeded', configuration: {
         activeRevisionsMode: 'Multiple', registries: [{ server: env.DEPLOYMENT_ACR_LOGIN_SERVER, identity: pull }],
         ingress: { external: false, targetPort: 8080, fqdn: `demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}`, traffic } },
-        template: { containers: [{ name: 'demo', image: 'old', env: [{ name: 'KEEP', value: 'yes' }] }] } } })
+        template: { scale, containers: [{ name: 'demo', image: 'old', env: [{ name: 'KEEP', value: 'yes' }] }] } } })
   })
   const digest = `sha256:${'b'.repeat(64)}`
   const { snapshot } = await cloud.app(record)
@@ -83,6 +97,15 @@ test('tagged ACA without ETag preserves tags and rejects changed traffic and rep
   assert.equal(body.properties.configuration, undefined)
   assert.equal(body.properties.template.containers[0].image, `images.azurecr.io/demo@${digest}`)
   assert.equal(body.properties.template.containers[0].env[0].value, 'yes')
+  assert.deepEqual(body.properties.template.scale, { minReplicas: 1, maxReplicas: 2 })
+  tags['appmgr-managed'] = 'true'
+  tags['appmgr-generation'] = id
+  for (const [min, max, expected] of [[null, 10, [1, 2]], [0, 10, [1, 2]], [2, 5, [2, 5]]]) {
+    scale = { minReplicas: min, maxReplicas: max, rules: [{ name: 'custom' }] }
+    await cloud.createRevision(record, digest, 'demo--next', (await cloud.app(record)).snapshot)
+    assert.deepEqual(JSON.parse(calls.at(-1).body).properties.template.scale,
+      { ...scale, minReplicas: expected[0], maxReplicas: expected[1] })
+  }
 })
 
 test('a traffic PATCH requires a prior snapshot', async () => {
@@ -113,6 +136,63 @@ test('internal label verifies the public stage path, including when PROD also se
   await cloud.probeRoute(record, { preview: true, label: false })
   assert.equal(urls[1], `https://demo---stage.internal.${env.DEPLOYMENT_ACA_DOMAIN}/app/demo-stage/main.js`)
   assert.equal(urls[3], `https://demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}/app/demo-stage/main.js`)
+})
+
+test('promotion tolerates one cold HTML timeout on the former PROD now serving STAGE', async () => {
+  const base = `https://demo---stage.internal.${env.DEPLOYMENT_ACA_DOMAIN}/app/demo-stage/`
+  const urls = []
+  const cloud = client(async url => {
+    urls.push(url)
+    if (urls.length === 1) throw new DOMException('cold start', 'TimeoutError')
+    return url.endsWith('.js')
+      ? new Response('export {}', { headers: { 'content-type': 'text/javascript' } })
+      : new Response('<script src="main.js"></script>', { headers: { 'content-type': 'text/html' } })
+  })
+  await cloud.probeRoute({ ...record, operation: 'promote' }, { preview: true, label: true })
+  assert.deepEqual(urls, [base, base, `${base}main.js`])
+})
+
+test('promotion route retry never masks repeated timeouts, HTTP errors or asset failures', async () => {
+  for (const [failure, expected] of [['timeout', 2], ['http', 1], ['asset', 2], ['prod', 1]]) {
+    let calls = 0
+    const cloud = client(async url => {
+      calls++
+      if (failure === 'http') return new Response('', { status: 503 })
+      if (failure === 'asset' && !url.endsWith('.js'))
+        return new Response('<script src="main.js"></script>', { headers: { 'content-type': 'text/html' } })
+      throw new DOMException('timeout', 'TimeoutError')
+    })
+    const stage = failure !== 'prod'
+    await assert.rejects(cloud.probeRoute({ ...record, operation: 'promote' }, { preview: stage, label: stage }),
+      failure === 'http' ? /INVALID_ASSET/ : { name: 'TimeoutError' })
+    assert.equal(calls, expected, failure)
+  }
+})
+
+test('revision probe retries a cold start once and still checks both paths and scripts', async () => {
+  const paths = []
+  const cloud = client(async url => {
+    paths.push(new URL(url).pathname)
+    if (paths.length === 1) throw new DOMException('cold start', 'TimeoutError')
+    return url.endsWith('.js')
+      ? new Response('export {}', { headers: { 'content-type': 'text/javascript' } })
+      : new Response('<script src="main.js"></script>', { headers: { 'content-type': 'text/html' } })
+  })
+  await cloud.probe(record, 'demo--b')
+  assert.deepEqual(paths, ['/app/demo/', '/app/demo/', '/app/demo/main.js', '/app/demo-stage/', '/app/demo-stage/main.js'])
+})
+
+test('revision probe stops on a second timeout or the first invalid response', async () => {
+  for (const timeout of [true, false]) {
+    let calls = 0
+    const cloud = client(async () => {
+      calls++
+      if (timeout && calls <= 2) throw new DOMException('cold start', 'TimeoutError')
+      return new Response('unavailable', { status: 503 })
+    })
+    await assert.rejects(cloud.probe(record, 'demo--b'), timeout ? { name: 'TimeoutError' } : /INVALID_ASSET/)
+    assert.equal(calls, timeout ? 2 : 1)
+  }
 })
 
 test('revision probe rejects redirects, off-origin assets and HTML fallback for a JS asset', async () => {

@@ -92,6 +92,10 @@ test('only development members can read and refresh the published app revision i
   assert.equal((await call(`${path}/refresh`, { method: 'POST' })).status, 202)
   assert.equal(request.requesterOid, ann.oid)
   assert.equal(request.app, 'orders')
+  const admin = cookieFor(['Gateway.Admin'], bob)
+  assert.equal((await call(path, { cookie: admin })).status, 200)
+  assert.equal((await call(`${path}/refresh`, { cookie: admin, method: 'POST' })).status, 202)
+  assert.equal(request.requesterOid, bob.oid)
 })
 
 test('published app retains a separately editable development projection and one ETag', async t => {

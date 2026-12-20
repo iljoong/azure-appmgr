@@ -60,6 +60,8 @@ function message(id, text, error = false) {
 }
 
 function failureText(error) {
+  if (error.code === 'DEPLOYMENT_ACTIVE') return '이 앱의 다른 변경 작업이 진행 중이거나 운영자 확인이 필요합니다. 작업 상태를 확인한 뒤 다시 시도하세요. (DEPLOYMENT_ACTIVE)'
+  if (error.code === 'REVISION_MISMATCH') return '등록 정보와 실제 트래픽이 다릅니다. 리비전을 새로고침하고 운영자에게 확인하세요. (REVISION_MISMATCH)'
   if (error.status === 409 && error.code === 'APP_EXISTS') return '이미 사용 중인 앱 ID입니다.'
   if (error.code === 'MEMBER_REQUIRED') return '본인 계정을 앱 멤버에 포함하세요.'
   if (error.code === 'MEMBER_MIGRATION_REQUIRED') return '숨겨진 멤버가 있어 기존 UPN만 삭제하면 권한이 남을 수 있습니다. 운영자가 멤버를 이관한 뒤 다시 삭제하세요.'
@@ -123,17 +125,17 @@ function revisionPanel(key, actions) {
   status.setAttribute('role', 'status')
   const table = document.createElement('table')
   panel.append(refresh, status, table)
-  const path = `${apiPath('apps', key)}/revisions`
+  const path = `dev/apps/${encodeURIComponent(key)}/revisions`
   const labels = { ready: '조회 완료', empty: '배포 기록 없음', refreshing: '갱신 중', stale: '갱신 실패 · 이전 목록',
     error: '조회 실패', mismatch: '실제 트래픽과 등록된 역할 불일치', blocked: '운영자 확인 필요' }
   let sequence = 0
-  async function load() {
+  async function load(requestRefresh) {
     const token = ++sequence
     const current = () => token === sequence && row.isConnected && !row.hidden
     refresh.disabled = true
-    status.textContent = labels.refreshing
+    status.textContent = requestRefresh ? labels.refreshing : '목록 조회 중'
     try {
-      await call('POST', `${path}/refresh`)
+      if (requestRefresh) await call('POST', `${path}/refresh`)
       for (let i = 0; i < 60 && current(); i++) {
         const snapshot = await call('GET', path)
         if (!current()) return
@@ -163,12 +165,12 @@ function revisionPanel(key, actions) {
       if (current()) refresh.disabled = false
     }
   }
-  refresh.addEventListener('click', load)
+  refresh.addEventListener('click', () => load(true))
   toggle.addEventListener('click', () => {
     row.hidden = !row.hidden
     toggle.setAttribute('aria-expanded', String(!row.hidden))
     if (row.hidden) sequence++
-    else load()
+    else load(false)
   })
   return row
 }
@@ -228,6 +230,7 @@ function displayTable(group) {
         const button = document.createElement('button')
         button.type = 'button'
         button.textContent = text
+        button.dataset.operation = operation
         button.disabled = !allowed || !revision || revision === prodRevision
         button.title = button.disabled ? `${text} 가능한 리비전이 없습니다.` : `${prodRevision ?? '미게시'} → ${revision}`
         button.addEventListener('click', () => {
@@ -247,7 +250,7 @@ function displayTable(group) {
       promote.addEventListener('click', () => openPromote(record, promote))
       actions.append(promote)
     }
-    return developer && record.managed ? [row, revisionPanel(key, actions)] : [row]
+    return app && record.managed && record.revisions?.allowed !== false ? [row, revisionPanel(key, actions)] : [row]
   })
   $(group).tBodies[0].replaceChildren(...(rows.length ? rows : [emptyRow(app ? 7 : 5, emptyText(group))]))
 }
@@ -521,16 +524,45 @@ $('delete-record').addEventListener('click', () => {
   }, 'editor-error', { group, key })
 })
 
+const operationHints = {
+  REVISION_PROBE_FAILED: '대상 리비전의 기동 상태와 HTML·JS 응답을 확인하세요.',
+  ROUTE_PROBE_FAILED: '전환 경로 응답과 실제 트래픽을 확인하세요.',
+  DRAIN_TIMEOUT: '진행 중인 요청이나 장기 연결을 확인하세요.',
+  DELETE_PENDING: 'ACA 삭제가 아직 확인되지 않았습니다. 삭제를 반복하지 마세요.',
+  REVISION_UNAVAILABLE: '대상 리비전이 존재하고 활성화 가능한지 확인하세요.',
+  IMAGE_MISMATCH: '리비전 이미지와 등록된 digest를 대조하세요.',
+  SETTINGS_CHANGED: '변경된 게시 설정을 검토한 뒤 다시 승인하세요.',
+}
+
 async function waitOperation(path, deploymentId) {
+  const controls = document.querySelectorAll('button[data-operation]:enabled')
+  for (const button of controls) button.disabled = true
+  const names = { promote: '승인', rollback: '롤백', delete: '삭제' }
+  const phases = { queued: '대기 중', verifying: '리비전 검증 중', linking: '트래픽 전환 중', deploying: 'ACA 삭제 확인 중' }
   message('message', `작업을 접수했습니다: ${deploymentId}`)
-  for (let i = 0; i < 60; i++) {
-    await new Promise(resolve => setTimeout(resolve, 2000))
-    const { status } = await call('GET', `${path}/operations/${encodeURIComponent(deploymentId)}`)
-    if (status === 'succeeded') return true
-    if (['failed', 'needsOperator', 'expired'].includes(status)) throw new Error(`작업 실패: ${deploymentId} (${status})`)
+  try {
+    for (let i = 0; i < 120; i++) {
+      await new Promise(resolve => setTimeout(resolve, 2000))
+      const { operation, status, error } = await call('GET', `${path}/operations/${encodeURIComponent(deploymentId)}`).catch(() => {
+        throw new Error(`작업 상태를 조회하지 못했습니다. 재요청 전에 운영자에게 확인하세요. 작업 ID: ${deploymentId}`)
+      })
+      if (status === 'succeeded') return true
+      const name = names[operation] ?? '작업'
+      if (['failed', 'needsOperator', 'expired'].includes(status)) {
+        const state = status === 'needsOperator' ? '운영자 확인 필요' : status === 'expired' ? '만료' : '실패'
+        const hint = operationHints[error] ?? '리비전과 작업 이력을 확인하세요.'
+        throw new Error(`${name} ${state} (${error ?? status}): ${hint} 작업 ID: ${deploymentId}`)
+      }
+      message('message', `${name} · ${phases[status] ?? '처리 중'} · ${deploymentId}`)
+    }
+    message('message', `아직 처리 중입니다. 작업을 반복하지 말고 잠시 후 새로고침하세요: ${deploymentId}`)
+    return false
+  } catch (error) {
+    message('message', failureText(error), true)
+    throw error
+  } finally {
+    for (const button of controls) button.disabled = false
   }
-  message('message', `아직 처리 중입니다. 잠시 후 새로고침하세요: ${deploymentId}`)
-  return false
 }
 
 async function transition(record, operation, revision, policy = {}) {

@@ -6,6 +6,11 @@ import { guid } from './registry/members.mjs'
 import { appFromDeploymentId, canDeploy } from './deployment-api.mjs'
 
 const adminScript = new URL('../public/admin.js', import.meta.url)
+const operationErrors = new Set([
+  'APP_NOT_AUTHORIZED', 'DELETE_PENDING', 'DRAIN_TIMEOUT', 'IMAGE_MISMATCH', 'INVALID_PROMOTION',
+  'REMOTE_INDETERMINATE', 'REVISION_FAILED', 'REVISION_PROBE_FAILED', 'REVISION_UNAVAILABLE',
+  'ROUTE_PROBE_FAILED', 'SETTINGS_CHANGED', 'TARGET_CHANGED', 'UNSAFE_TARGET', 'UNSAFE_TRAFFIC', 'UPSTREAM_CONFLICT',
+])
 const apiPattern = /^\/gw\/api\/(apps|apis)(?:\/([^/]+))?(\/dev-sessions|\/promote|\/rollback|\/operations\/([^/]+))?$/
 
 export async function handleAdmin(req, res, pathname, { caller, registry, deployments, devSessions, formAction, log }) {
@@ -59,7 +64,11 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
       const row = await deployments.get(name, match[4])
       if (!row || !['promote', 'rollback', 'delete'].includes(row.operation)) return fail(res, 404, 'NOT_FOUND')
-      return json(res, 200, { deploymentId: row.deploymentId, status: row.status })
+      const { deploymentId, operation, status, errorCode } = row
+      const result = { deploymentId, operation, status }
+      if (status === 'failed' || status === 'needsOperator')
+        result.error = operationErrors.has(errorCode) ? errorCode : 'DEPLOYMENT_FAILED'
+      return json(res, 200, result, { 'Cache-Control': 'private, no-store' })
     }
     if (match[3] === '/promote' || match[3] === '/rollback') {
       if (!isApps) return fail(res, 404, 'NOT_FOUND')

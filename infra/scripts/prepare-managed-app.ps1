@@ -96,6 +96,7 @@ if ($null -eq $target) {
             }
             template = @{
                 revisionSuffix = 'bootstrap'
+                scale = @{ minReplicas = 1; maxReplicas = 2 }
                 containers = @(@{ name = $App; image = $Image; resources = @{ cpu = 0.25; memory = '0.5Gi' } })
             }
         }

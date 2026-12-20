@@ -23,12 +23,16 @@ function fixture(cleanup = false) {
       if (!current || etag !== current.etag) throw conflict(412)
       rows.set(patch.rowKey, { ...current, ...patch, etag: `"${Number(JSON.parse(etag)) + 1}"` })
     },
-    async submitTransaction([lock, update]) {
-      const [, entity] = lock
-      if (rows.has(entity.rowKey)) throw conflict(409)
-      if (update[0] === 'create') await this.createEntity(update[1])
-      else await this.updateEntity(...update.slice(1))
-      await this.createEntity(entity)
+    async submitTransaction(actions) {
+      for (const [type, entity, , options] of actions) {
+        const row = rows.get(entity.rowKey)
+        if (type === 'create' && row) throw conflict(409)
+        if (type === 'update' && row?.etag !== options.etag) throw conflict(412)
+      }
+      for (const [type, entity, mode, options] of actions) {
+        if (type === 'create') await this.createEntity(entity)
+        else await this.updateEntity(entity, mode, options)
+      }
     },
     listEntities: () => [...rows.values()],
     async deleteEntity(app, id, { etag }) {
@@ -42,7 +46,7 @@ function fixture(cleanup = false) {
     uploadUrl: async name => `https://account.blob.core.windows.net/uploads/${name}?sig=secret`,
     properties: async () => { if (properties.missing) throw conflict(404); return { ...properties } },
   }, enqueue: async id => { if (!available) throw Error('unavailable'); messages.push(id) }, now: () => time })
-  return { rows, messages, removed, service, properties, tick: ms => { time += ms }, online: () => { available = true } }
+  return { table, rows, messages, removed, service, properties, tick: ms => { time += ms }, online: () => { available = true } }
 }
 
 test('request registrations span proxy work and reject racing switches without leaking rows', async () => {
@@ -75,6 +79,58 @@ test('refresh coalesces and only a complete snapshot from this generation is vis
   assert.equal(afterPageError.status, 'stale')
   assert.deepEqual(afterPageError.items, snapshot.items)
   assert.deepEqual((await service.revisions('orders', 'other')).items, [])
+})
+
+test('changes supersede only a refresh, including when the upload completes', async () => {
+  for (const operation of ['promote', 'rollback', 'delete', 'deploy']) {
+    const { service, rows } = fixture()
+    const app = 'orders'
+    await service.refresh({ app, appEtag: 'v1' })
+    const old = rows.get('active').deploymentId
+    const result = operation === 'deploy'
+      ? await service.complete(await service.get(app, (await service.start(app, 'developer', false)).deploymentId))
+      : await service.transition({ app, operation })
+    assert.equal(rows.get(old).status, 'expired')
+    assert.equal(rows.get('active').deploymentId, result.deploymentId)
+    await assert.rejects(service.transition({ app, operation: 'delete' }), { code: 'DEPLOYMENT_ACTIVE' })
+  }
+})
+
+test('a lease race cannot replace an operator hold or touch the pending upload', async () => {
+  const { service, rows, table } = fixture()
+  const app = 'orders'
+  await service.refresh({ app })
+  const old = rows.get('active').deploymentId
+  const { deploymentId } = await service.start(app, 'developer', false)
+  const submit = table.submitTransaction.bind(table)
+  table.submitTransaction = actions => {
+    Object.assign(rows.get(old), { status: 'needsOperator', etag: '"2"' })
+    return submit(actions)
+  }
+  await assert.rejects(service.complete(await service.get(app, deploymentId)), { code: 'DEPLOYMENT_ACTIVE' })
+  assert.equal(rows.get('active').deploymentId, old)
+  assert.equal(rows.get(deploymentId).status, 'awaitingUpload')
+})
+
+test('refresh completion during admission retries against the newly published inventory', async () => {
+  for (const status of ['ready', 'mismatch']) {
+    const { service, rows, table } = fixture()
+    const app = 'orders'
+    await service.refresh({ app })
+    const get = table.getEntity
+    table.getEntity = async (pk, key) => {
+      const value = await get(pk, key)
+      if (key === 'active') {
+        rows.delete(key)
+        rows.get(value.deploymentId).status = 'succeeded'
+        rows.set('revisions', { partitionKey: app, generation: 'g', status })
+      }
+      return value
+    }
+    const command = service.transition({ app, operation: 'rollback', generation: 'g' })
+    if (status === 'ready') assert.equal((await command).status, 'queued')
+    else await assert.rejects(command, { code: 'REVISION_MISMATCH' })
+  }
 })
 
 test('all instances see deletion and the traffic switch window but a build does not close production', async () => {
