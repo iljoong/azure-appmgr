@@ -24,6 +24,14 @@ const apiClientId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 const cliClientId = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
 const oid = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
 const config = { gatewayOrigin: 'https://gw.example', tenantId, apiClientId, cliClientId }
+
+test('CLI entry point runs directly and displays help', { skip: process.platform === 'win32' }, () => {
+  const result = spawnSync(fileURLToPath(new URL('./cli.mjs', import.meta.url)), ['--help'], { encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /gwctl/)
+})
+
 test('profiles persist explicit switches but not one-off overrides or invalid selections', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'gwctl-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
