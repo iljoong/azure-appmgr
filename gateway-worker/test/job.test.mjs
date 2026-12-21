@@ -6,6 +6,41 @@ import { currentApp, deploymentTableName, finishBatch, processMessage, prepareIn
 const app = 'demo', requesterOid = '12345678-0000-4000-8000-0123456789ab'
 const record = { app, requesterOid, deploymentId: `${app}.${requesterOid}`, requesterAdmin: true, operation: 'deploy', appEtag: 'etag' }
 const registry = obj => ({ getEntity: async () => ({ etag: 'etag', data: JSON.stringify({ app, stage: 'dev', ...obj }) }) })
+
+test('automatic reauthorization checks marker, alias, direct upstream and release before allowing live promotion', async () => {
+  const cloud = { automatic: () => true, targetId: () => 'resource' }
+  const row = { members: [requesterOid] }
+  const apps = { getEntity: async (_, key) => key === app ? registry(row).getEntity() : null }
+  const first = { ...record, autoPrepare: true }
+  await assert.rejects(currentApp(apps, record, cloud))
+  assert.equal((await currentApp(apps, first, cloud)).stage, 'dev')
+  await assert.rejects(currentApp(registry(row), first, cloud))
+  await assert.rejects(currentApp(apps, first, { ...cloud, automatic: () => false }))
+  row.staticUpstream = 'https://other'
+  await assert.rejects(currentApp(apps, first, cloud))
+  Object.assign(row, { stage: 'live', release: { resourceId: 'resource', generation: record.deploymentId,
+    change: `${record.deploymentId}/switch`, development: { members: [requesterOid] } } })
+  await assert.rejects(currentApp(apps, first, cloud))
+  assert.equal((await currentApp(apps, { ...record, operation: 'promote', targetRevision: 'demo--a' }, cloud)).stage, 'live')
+})
+
+test('bootstrap intent is insert-only and readiness is conditional on the original Table ETag', async () => {
+  let row
+  const store = job.bootstrapStore({
+    getEntity: async () => row,
+    createEntity: async item => { row = { ...item, etag: 'one' }; return { etag: 'one' } },
+    updateEntity: async (delta, mode, options) => {
+      assert.equal(mode, 'Merge')
+      assert.deepEqual(options, { etag: 'one' })
+      Object.assign(row, delta)
+    },
+  }, record, async () => {})
+  await store.create({ generation: record.deploymentId, targetId: 'resource', image: 'image' })
+  assert.deepEqual(row, { partitionKey: app, rowKey: 'bootstrap', status: 'provisioning', deploymentId: record.deploymentId,
+    appEtag: 'etag', generation: record.deploymentId, targetId: 'resource', image: 'image', etag: 'one' })
+  await store.ready(await store.read())
+  assert.equal(row.status, 'ready')
+})
 test('inventory sorts complete rows and retains the previous pointer after page failure or concurrent change', async () => {
   const rows = [], release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a', previousRevision: 'demo--b' }
   const cloud = {

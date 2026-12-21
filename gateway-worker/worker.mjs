@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 export const terminal = new Set(['succeeded', 'failed', 'needsOperator', 'expired'])
 export const fail = code => Object.assign(new Error(code), { safeCode: code })
@@ -88,12 +89,59 @@ function planRelease(record, row, aca, revision) {
   return { delta, traffic: trafficFor(base, next.prodRevision, next.stageRevision), base }
 }
 
-export async function runDeployment({ record, save, guard, authorize, commit, cloud, drain, pause = () => sleep(5000), polls = 240 }) {
+async function prepareApp({ record, targetId, state, cloud, bootstrap, permitted, guard, poll }) {
+  const { app, deploymentId, appEtag } = record
+  const image = cloud.bootstrapImage, revision = `${app}--bootstrap`
+  const observe = () => cloud.app(record, { provisioning: true })
+  let intent = await bootstrap.read()
+  if (state.targetId) requireThat(intent?.status === 'ready' && intent.generation === state.generation &&
+    state.targetId === targetId, 'TARGET_CHANGED')
+  if (!intent) {
+    requireThat(await observe() === null, 'TARGET_CHANGED')
+    await permitted()
+    // Only the successful inserter may issue PUT. Even a crash before the send is read-only on recovery.
+    intent = await bootstrap.create({ generation: `${app}.${randomUUID()}`, targetId, image })
+    requireThat(await observe() === null, 'TARGET_CHANGED')
+    await permitted()
+    await guard()
+    try { await cloud.createApp(record, intent.generation) } catch (error) {
+      if (error.safeCode && error.safeCode !== 'REMOTE_INDETERMINATE') throw error
+    }
+  }
+  const { generation, status } = intent
+  requireThat(intent.appEtag === appEtag && intent.targetId === targetId && intent.image === image &&
+    validId(generation) && generation.startsWith(`${app}.`) && validId(intent.deploymentId) &&
+    intent.deploymentId.startsWith(`${app}.`) && (status === 'ready' ||
+      (status === 'provisioning' && intent.deploymentId === deploymentId)), 'TARGET_CHANGED')
+  if (record.status !== 'queued') return
+  const aca = await poll(async () => {
+    const value = await observe()
+    if (!value?.ready) return null
+    const { template } = value
+    requireThat(value.id === targetId && concrete(value.snapshot) && value.generation === generation &&
+      value.change === `${generation}/bootstrap` && value.revision === revision &&
+      template?.revisionSuffix === 'bootstrap' && template.containers[0].image === image &&
+      template.scale?.minReplicas === 1 && template.scale.maxReplicas === 2 &&
+      sameTraffic(value.traffic, trafficFor(revision)), 'TARGET_CHANGED')
+    if (!value.readyRevision) return null
+    requireThat(value.readyRevision === revision, 'TARGET_CHANGED')
+    const pinned = await cloud.revision(record, revision)
+    if (!pinned?.ready) return null
+    requireThat(pinned.image === image, 'TARGET_CHANGED')
+    return value
+  })
+  await permitted()
+  if (status === 'provisioning') await bootstrap.ready(intent)
+  return aca
+}
+
+export async function runDeployment({ record, save, guard, authorize, commit, cloud, bootstrap, drain, pause = () => sleep(5000), polls = 240 }) {
   if (terminal.has(record.status) || record.status === 'awaitingUpload') return
   const { deploymentId: id, app, operation, status } = record
   const state = structuredClone(record.workerState ?? {})
   const deploy = operation === 'deploy'
   const rollback = operation === 'rollback'
+  let preparing = false
   const persist = async (delta, patch = {}) => {
     await guard()
     Object.assign(state, delta)
@@ -126,7 +174,8 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
       const value = await cloud.revision(record, name)
       if (rollback && !value) throw fail('REVISION_UNAVAILABLE')
       if (rollback && value.active === false) {
-        requireThat(cloud.activate && !state.switch && !state.pending && value.image === `${cloud.registry}/${app}@${digest}`, 'REVISION_UNAVAILABLE')
+        requireThat(!cloud.automatic?.(app) && cloud.activate && !state.switch && !state.pending &&
+          value.image === `${cloud.registry}/${app}@${digest}`, 'REVISION_UNAVAILABLE')
         if (!state.activating) {
           const before = await current()
           requireThat(expectedChange && before.ready && before.change === expectedChange && before.snapshot === state.snapshot &&
@@ -175,15 +224,26 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
     const revision = `${app}--d${id.split('.')[1].replaceAll('-', '').slice(0, 20)}`
     const targetId = cloud.targetId(app)
     const row = await permitted()
+    const first = !!cloud.automatic?.(app) && !row.release
+    requireThat(first === (record.autoPrepare === true) &&
+      (!first || (deploy && row.stage === 'dev' && row.staticUpstream == null)), 'APP_NOT_AUTHORIZED')
+    if (deploy) requireThat(record.blobName === `${id}.tar.gz` && /^"0x[a-f0-9]+"$/i.test(record.sourceEtag), 'INVALID_SOURCE')
+    if (!state.targetId) requireThat(status === 'queued' && !Object.keys(state).length && !record.runId, 'REMOTE_INDETERMINATE')
+    let prepared
+    if (first) {
+      preparing = true
+      prepared = await prepareApp({ record, targetId, state, cloud, bootstrap, permitted, guard, poll })
+      if (prepared && state.targetId) requireThat(prepared.snapshot === state.snapshot, 'TARGET_CHANGED')
+      preparing = false
+    }
     if (!state.targetId) {
-      requireThat(status === 'queued' && !Object.keys(state).length && !record.runId, 'REMOTE_INDETERMINATE')
-      const aca = await current()
+      const aca = prepared ?? await current()
       requireThat(aca.ready, 'UNSAFE_TARGET')
       requireThat(validId(aca.generation) && aca.generation.startsWith(`${app}.`) && (row.release
         ? matchesRelease(aca, row.release)
         : deploy && aca.change === `${aca.generation}/bootstrap`), 'TARGET_CHANGED')
       const { traffic, base } = planRelease(record, row, aca, revision)
-      if (!rollback) {
+      if (!rollback && !first) {
         const pinned = await cloud.revision(record, base)
         requireThat(pinned?.ready, 'UNSAFE_TRAFFIC')
         if (row.release?.prodRevision) requireThat(validDigest(row.release.prodDigest) &&
@@ -209,7 +269,6 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
     }
     const next = delta.release
     if (deploy) {
-      requireThat(record.blobName === `${id}.tar.gz` && /^"0x[a-f0-9]+"$/i.test(record.sourceEtag), 'INVALID_SOURCE')
       if (!state.submitted) {
         requireThat(status === 'queued' && !await cloud.findRun(record, { preflight: true }), 'RUN_COLLISION')
         await permitted()
@@ -294,7 +353,7 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
   } catch (error) {
     if (error.safeCode === 'LEASE_LOST') throw error
     const code = error.safeCode ?? 'REMOTE_INDETERMINATE'
-    let operator = Boolean(state.pending || state.switch || state.committing) ||
+    let operator = preparing || Boolean(state.pending || state.switch || state.committing) ||
       ['REMOTE_INDETERMINATE', 'RUN_COLLISION', 'RUN_MISMATCH', 'TARGET_CHANGED'].includes(code)
     if (rollback && !state.activating && !state.pending && !state.switch && !state.committing && code === 'REMOTE_INDETERMINATE') operator = false
     if (state.switch && !state.pending && !state.committing && code === 'ROUTE_PROBE_FAILED') {

@@ -14,6 +14,64 @@ const record = { app: 'demo', deploymentId: id, blobName: `${id}.tar.gz`, source
 const client = (handler, extra = {}) => createAzureCloud({ env, credential: { getToken: async () => ({ token: 'test' }) },
   fetcher: handler, ...extra })
 
+const automatic = { ...env, DEPLOYMENT_MANAGED_APPS: '', DEPLOYMENT_AUTO_PREPARE: 'true',
+  DEPLOYMENT_RESERVED_APPS: 'gateway,platform/image', DEPLOYMENT_BOOTSTRAP_IMAGE: `images.azurecr.io/bootstrap@sha256:${'a'.repeat(64)}` }
+
+test('automatic scope requires an isolated group, fixed bootstrap digest and reserved names, not destructive rights', async () => {
+  const cloud = client(async () => assert.fail(), { env: automatic })
+  assert.equal(cloud.targetId('demo'), `${group}-apps/providers/Microsoft.App/containerApps/demo`)
+  const operator = client(fetch, { env: { ...automatic, MAINTENANCE_CLIENT_ID: 'operator', DEPLOYMENT_MANAGED_APPS: 'other' } })
+  assert.throws(() => operator.targetId('demo'))
+  for (const name of ['bootstrap', 'gateway', 'demo-stage', 'ikgw-build-input', 'bad--name', 'bad/name'])
+    assert.throws(() => cloud.targetId(name))
+  for (const delta of [{ DEPLOYMENT_RESERVED_APPS: '' }, { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group.toUpperCase() },
+    { DEPLOYMENT_MANAGED_APPS: 'gateway' }, { DEPLOYMENT_BOOTSTRAP_IMAGE: 'images.azurecr.io/bootstrap:latest' },
+    { DEPLOYMENT_BOOTSTRAP_IMAGE: automatic.DEPLOYMENT_BOOTSTRAP_IMAGE.replace('images', 'other') },
+    { DEPLOYMENT_ACA_LOCATION: '' }, { DEPLOYMENT_ACR_LOGIN_SERVER: 'other.azurecr.io',
+      DEPLOYMENT_BOOTSTRAP_IMAGE: automatic.DEPLOYMENT_BOOTSTRAP_IMAGE.replace('images', 'other') }])
+    assert.throws(() => client(fetch, { env: { ...automatic, ...delta } }))
+  await assert.rejects(cloud.removeApp(record, 'snapshot'), /APP_NOT_AUTHORIZED/)
+  await assert.rejects(cloud.deactivate(record, 'demo--old', 'snapshot'), /APP_NOT_AUTHORIZED/)
+  await assert.rejects(cloud.activate({ ...record, operation: 'rollback', requesterAdmin: true, targetRevision: 'demo--old' },
+    'demo--old', 'snapshot'), /APP_NOT_AUTHORIZED/)
+})
+
+test('automatic ARM bootstrap uses only configured resources and distinguishes missing from pending and errors', async () => {
+  let response, body
+  const cloud = client(async (url, init) => {
+    assert.equal(new URL(url).pathname, `${group}-apps/providers/Microsoft.App/containerApps/demo`)
+    if (init.method === 'PUT') { body = JSON.parse(init.body); return new Response(null, { status: 202 }) }
+    return response
+  }, { env: automatic })
+  const r = { ...record, operation: 'deploy', autoPrepare: true }
+  for (const status of [403, 500]) {
+    response = new Response(null, { status })
+    await assert.rejects(cloud.app(r, { provisioning: true }), /REMOTE_INDETERMINATE/)
+  }
+  response = new Response(null, { status: 404 })
+  assert.equal(await cloud.app(r, { provisioning: true }), null)
+  await cloud.createApp(r, id)
+  const pull = env.DEPLOYMENT_PULL_IDENTITY_ID
+  assert.deepEqual(body, { location: 'westus',
+    tags: { 'appmgr-app': 'demo', 'appmgr-managed': 'true', 'appmgr-generation': id, 'appmgr-change': `${id}/bootstrap` },
+    identity: { type: 'UserAssigned', userAssignedIdentities: { [pull]: {} } },
+    properties: { environmentId: env.DEPLOYMENT_ACA_ENVIRONMENT_ID, configuration: {
+      activeRevisionsMode: 'Multiple', registries: [{ server: 'images.azurecr.io', identity: pull }],
+      ingress: { external: false, allowInsecure: false, targetPort: 8080, traffic: [{ revisionName: 'demo--bootstrap', weight: 100 }] },
+    }, template: { revisionSuffix: 'bootstrap', scale: { minReplicas: 1, maxReplicas: 2 },
+      containers: [{ name: 'demo', image: automatic.DEPLOYMENT_BOOTSTRAP_IMAGE, resources: { cpu: 0.25, memory: '0.5Gi' } }] } } })
+  body.id = cloud.targetId('demo')
+  response = Response.json({ id: body.id, properties: { provisioningState: 'Creating' } })
+  assert.equal((await cloud.app(r, { provisioning: true })).ready, false)
+  body.properties.configuration.ingress.fqdn = `demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}`
+  Object.assign(body.properties, { provisioningState: 'Succeeded', latestRevisionName: 'demo--bootstrap', latestReadyRevisionName: 'demo--bootstrap' })
+  response = Response.json(body)
+  assert.equal((await cloud.app(r, { provisioning: true })).ready, true)
+  delete body.tags['appmgr-managed']
+  response = Response.json(body)
+  await assert.rejects(cloud.app(r, { provisioning: true }), /TARGET_CHANGED/)
+})
+
 test('online deactivation is opt-in within the managed set', async () => {
   await assert.rejects(client(async () => Response.json({})).deactivate({ ...record, operation: 'cleanup' }, 'demo--old', 'snapshot'), /APP_NOT_AUTHORIZED/)
   assert.throws(() => client(fetch, { env: { ...env, DEPLOYMENT_CLEANUP_APPS: 'foreign' } }))

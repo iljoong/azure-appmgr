@@ -54,6 +54,115 @@ function fixture() {
   return f
 }
 
+function automaticFixture() {
+  const f = fixture(), { aca, cloud } = f
+  const revision = cloud.revision, read = cloud.app
+  const name = 'demo--bootstrap'
+  cloud.automatic = () => true
+  cloud.bootstrapImage = `${registry}/bootstrap@${digest}`
+  cloud.app = async () => f.present ? read() : null
+  cloud.revision = async (r, n) => n === name ? { ready: true, image: cloud.bootstrapImage } : revision(r, n)
+  f.bootstrap = {
+    read: async () => f.intent,
+    create: async data => {
+      f.calls.push('intent')
+      f.intent = { ...data, status: 'provisioning', deploymentId: f.record.deploymentId, appEtag: f.dev.etag }
+      return f.intent
+    },
+    ready: async () => { f.intent.status = 'ready'; f.calls.push('ready') },
+  }
+  cloud.createApp = async (_, generation) => {
+    f.calls.push('PUT')
+    f.present = true
+    Object.assign(aca, { generation, change: `${generation}/bootstrap`, revision: name, readyRevision: name,
+      traffic: [{ revisionName: name, weight: 100 }], template: { containers: [{ image: cloud.bootstrapImage }],
+        scale: { minReplicas: 1, maxReplicas: 2 }, revisionSuffix: 'bootstrap' } })
+    f.afterPut?.()
+  }
+  f.first = () => f.execute('deploy', { autoPrepare: true })
+  return f
+}
+
+test('lost PUT response reconciles before build, then same-generation retry, approval and redeployment never recreate', async () => {
+  const f = automaticFixture(), build = f.cloud.getRun
+  f.afterPut = () => { throw Error('lost response') }
+  f.cloud.getRun = async () => ({ status: 'Failed', runId: run })
+  assert.equal(await f.first(), 'failed')
+  assert.equal(f.record.errorCode, 'BUILD_FAILED')
+  assert.deepEqual(f.calls, ['intent', 'PUT', 'ready'])
+  f.cloud.getRun = build
+  const deploymentId = id.replace('1234', '9999')
+  assert.equal(await f.execute('deploy', { autoPrepare: true, deploymentId, blobName: `${deploymentId}.tar.gz` }), 'succeeded')
+  assert.equal(f.dev.release.generation, f.intent.generation)
+  assert.equal(await f.execute('promote', { promotionJson: JSON.stringify(policy) }), 'succeeded')
+  assert.equal(await f.execute(), 'succeeded')
+  f.present = false
+  assert.notEqual(await f.execute(), 'succeeded')
+  assert.equal(f.calls.filter(x => x === 'PUT').length, 1)
+})
+
+test('unknown creation and redelivery never repeat PUT or adopt a new registration', async () => {
+  const f = automaticFixture()
+  f.afterPut = () => { f.present = false; throw Error('lost') }
+  assert.equal(await f.first(), 'needsOperator')
+  assert.equal(await f.first(), 'needsOperator')
+  f.present = true
+  f.dev.etag = 'replaced'
+  assert.equal(await f.first(), 'needsOperator')
+  assert.deepEqual(f.calls, ['intent', 'PUT'])
+  f.dev.etag = 'r'
+  assert.equal(await f.first(), 'succeeded')
+  assert.equal(f.calls.filter(x => x === 'PUT').length, 1)
+})
+
+test('queued checkpoint redelivery checks the durable generation before requesting a build', async () => {
+  for (const corrupt of [f => { f.intent.generation = id }, f => { f.aca.template.containers[0].image = 'wrong' }]) {
+    const f = automaticFixture(), save = f.save
+    f.save = async patch => {
+      if (patch.status === 'building') throw Error('interrupted')
+      await save(patch)
+    }
+    await assert.rejects(f.first(), /LEASE_LOST/)
+    f.save = save
+    corrupt(f)
+    await runDeployment(f)
+    assert.equal(f.record.status, 'needsOperator')
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+    assert.equal(f.calls.filter(x => x === 'PUT').length, 1)
+  }
+})
+
+test('missing manual app, same-name collision, failed read and revoked authorization cannot create', async () => {
+  for (const setup of [
+    f => { f.cloud.automatic = () => false },
+    f => { f.present = true },
+    f => { f.cloud.app = async () => { throw Error('403') } },
+    f => { f.authorize = async () => f.intent ? null : f.dev },
+    f => { f.cloud.app = async () => f.intent ? f.aca : null },
+  ]) {
+    const f = automaticFixture()
+    setup(f)
+    assert.notEqual(await f.execute('deploy', { autoPrepare: f.cloud.automatic() }), 'succeeded')
+    assert.equal(f.calls.includes('PUT'), false)
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+  }
+})
+
+test('bootstrap generation, image, ready revision and traffic mismatches block build', async () => {
+  for (const corrupt of [
+    f => { f.aca.generation = id },
+    f => { f.aca.template.containers[0].image = 'wrong' },
+    f => { f.cloud.revision = async () => ({ ready: true, image: 'wrong' }) },
+    f => { f.aca.readyRevision = 'demo--other' },
+    f => { f.aca.traffic[0].latestRevision = true },
+  ]) {
+    const f = automaticFixture()
+    f.afterPut = () => corrupt(f)
+    assert.equal(await f.first(), 'needsOperator')
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+  }
+})
+
 test('Gateway-only build creates a verified STAGE without moving the pinned default', async () => {
   const f = fixture()
   assert.equal(await f.execute(), 'succeeded', f.record.errorCode)

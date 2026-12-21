@@ -19,7 +19,27 @@ async function optional(table, pk, rk) {
   }
 }
 
-export async function currentApp(apps, r) {
+export function bootstrapStore(deployments, record, guard) {
+  const { app, appEtag, deploymentId } = record
+  const key = { partitionKey: app, rowKey: 'bootstrap' }
+  return {
+    read: () => optional(deployments, app, key.rowKey),
+    async create({ generation, targetId, image }) {
+      await guard()
+      const intent = { ...key, appEtag, deploymentId, generation, targetId, image, status: 'provisioning' }
+      const { etag } = await deployments.createEntity(intent)
+      if (!concrete(etag)) throw fail('REMOTE_INDETERMINATE')
+      return { ...intent, etag }
+    },
+    async ready({ etag }) {
+      if (!concrete(etag)) throw fail('REMOTE_INDETERMINATE')
+      await guard()
+      await deployments.updateEntity({ ...key, status: 'ready' }, 'Merge', { etag })
+    },
+  }
+}
+
+export async function currentApp(apps, r, cloud) {
   const entity = await optional(apps, 'v1', r.app)
   const app = entity && JSON.parse(entity.data)
   const members = app?.stage === 'dev' ? app.members : app?.release?.development?.members
@@ -30,6 +50,14 @@ export async function currentApp(apps, r) {
   if (!app || !['dev', 'live'].includes(app.stage) || app.app !== r.app || !concrete(entity.etag) || entity.etag !== r.appEtag ||
     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(r.requesterOid) || !authorized)
     throw fail('APP_NOT_AUTHORIZED')
+  if (cloud) {
+    const target = cloud.targetId(r.app)
+    const first = cloud.automatic(r.app) && !app.release
+    if (first !== (r.autoPrepare === true) ||
+      (!app.release && (r.operation !== 'deploy' || app.stage !== 'dev' || app.staticUpstream != null)) ||
+      (app.release && app.release.resourceId !== target) || await optional(apps, 'v1', `${r.app}-stage`))
+      throw fail('APP_NOT_AUTHORIZED')
+  }
   return { ...app, etag: entity.etag }
 }
 
@@ -179,7 +207,7 @@ export async function finishBatch({ endpoint, tableName, token, record, lock, pa
 
 export async function deleteManagedApp({ record, apps, deployments, cloud, guard, save, polls = 31, pause = () => sleep(3000) }) {
   const { app, generation, workerState } = record
-  if (record.operation !== 'delete' || record.requesterAdmin !== true || !concrete(generation) ||
+  if (cloud.automatic?.(app) || record.operation !== 'delete' || record.requesterAdmin !== true || !concrete(generation) ||
       !concrete(record.appEtag) || !validId(`${app}.${record.requesterOid}`)) throw fail('APP_NOT_AUTHORIZED')
   const read = async () => {
     await guard()
@@ -411,13 +439,14 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
     else if (record.operation === 'refresh') await save({ workerState: {}, status: 'succeeded' })
     else if (record.operation === 'deactivate' || record.operation === 'cleanup')
       await deactivateRevisions({ record, apps, deployments, cloud, guard, save })
-    else await run({ record, save, guard, cloud, drain: () => drain(deployments, app, guard),
+    else await run({ record, save, guard, cloud, bootstrap: bootstrapStore(deployments, record, guard),
+      drain: () => drain(deployments, app, guard),
       authorize: async r => {
-        const current = await currentApp(apps, r)
+        const current = await currentApp(apps, r, cloud)
         return r.operation === 'rollback' ? restorePrevious(deployments, current) : current
       },
       commit: async (r, delta) => {
-        const { etag, ...current } = await currentApp(apps, r)
+        const { etag, ...current } = await currentApp(apps, r, cloud)
         await guard()
         if (r.operation === 'promote' || r.operation === 'rollback') {
           const release = delta.release

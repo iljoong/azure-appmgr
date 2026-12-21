@@ -90,14 +90,32 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     !group.endsWith('.') && sameId(group.split('/')[2], environment.split('/')[2]))
   check(env.DEPLOYMENT_ACA_TAGS_VERIFIED === 'true', 'ACA_PRECONDITIONS_UNVERIFIED')
   check(env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true', 'SINGLE_WRITER_REQUIRED')
-  const managed = new Set((env.DEPLOYMENT_MANAGED_APPS ?? '').split(',').map(s => s.trim()))
-  for (const name of managed) check(/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) &&
-    !name.endsWith('-stage') && name !== 'ikgw-build-input')
+  const mode = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'false'
+  check(['true', 'false'].includes(mode))
+  const auto = mode === 'true'
+  const location = env.DEPLOYMENT_ACA_LOCATION, bootstrapImage = env.DEPLOYMENT_BOOTSTRAP_IMAGE
+  const names = value => value?.trim() ? value.split(',').map(s => s.trim()) : []
+  const managed = new Set(names(env.DEPLOYMENT_MANAGED_APPS))
+  const reserved = new Set(['bootstrap', 'ikgw-build-input', ...names(env.DEPLOYMENT_RESERVED_APPS)])
+  for (const name of reserved) check(/^[a-z0-9][a-z0-9._/-]*$/.test(name) && !managed.has(name))
+  const eligible = name => typeof name === 'string' && /^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) &&
+    !name.endsWith('-stage') && !reserved.has(name)
+  for (const name of managed) check(eligible(name))
+  if (auto) {
+    check(env.DEPLOYMENT_RESERVED_APPS?.trim() && location && /^[a-z0-9]+$/.test(location))
+    for (const resource of [environment, pull, task])
+      check(!sameId(group, resource.split('/').slice(0, 5).join('/')))
+    const prefix = `${registry}/bootstrap@`
+    check(registry === `${task.split('/')[8].toLowerCase()}.azurecr.io` &&
+      bootstrapImage?.startsWith(prefix) && validDigest(bootstrapImage.slice(prefix.length)))
+  } else check(managed.size)
+  // The offline maintenance CLI shares this adapter, but not the Worker's automatic scope.
+  const automatic = app => auto && !env.MAINTENANCE_CLIENT_ID && eligible(app) && !managed.has(app)
   const cleanup = new Set((env.DEPLOYMENT_CLEANUP_APPS ?? '').split(',').map(s => s.trim()).filter(Boolean))
   for (const name of cleanup) check(managed.has(name))
   const registryId = task.slice(0, task.toLowerCase().lastIndexOf('/tasks/'))
   const targetId = app => {
-    check(managed.has(app), 'APP_NOT_AUTHORIZED')
+    check(managed.has(app) || automatic(app), 'APP_NOT_AUTHORIZED')
     return `${group}/providers/Microsoft.App/containerApps/${app}`
   }
   const host = name => `${name}.internal.${domain}`
@@ -121,12 +139,16 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     if (res.status === 404 && optional) return null
     check(res.ok, res.status === 412 || res.status === 409 ? 'TARGET_CHANGED' : 'REMOTE_INDETERMINATE')
     if (method !== 'GET') return
-    return res.json()
+    return check(await res.json(), 'REMOTE_INDETERMINATE')
   }
-  async function readApp(r) {
+  async function readApp(r, { provisioning = false } = {}) {
     const id = targetId(r.app), cur = await arm(id, acaApi, { optional: true })
     if (!cur) return null
     const p = cur.properties, c = p?.configuration, ing = c?.ingress
+    if (provisioning && p?.provisioningState !== 'Succeeded') {
+      check(sameId(cur.id, id) && !['Failed', 'Canceled', 'Cancelled'].includes(p?.provisioningState), 'TARGET_CHANGED')
+      return { id, ready: false }
+    }
     const identities = Object.keys(cur.identity?.userAssignedIdentities ?? {})
     check(sameId(cur.id, id) && sameId(p?.environmentId ?? p?.managedEnvironmentId, environment) &&
       cur.identity?.type === 'UserAssigned' && identities.length === 1 && sameId(identities[0], pull) &&
@@ -144,7 +166,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     const snapshot = fingerprint([tags, cur.identity, c, templateHash])
     return { id, snapshot, templateHash, generation, upstream: `https://${ing.fqdn}`, stageUpstream: `https://${host(`${r.app}---stage`)}`,
       revision: p.latestRevisionName, traffic: ing.traffic, template: p.template, ready: p.provisioningState === 'Succeeded',
-      tags, change, marker: tags['appmgr-operation'] }
+      readyRevision: p.latestReadyRevisionName, tags, change, marker: tags['appmgr-operation'] }
   }
   async function unchanged(r, snapshot) {
     check(snapshot, 'TARGET_CHANGED')
@@ -161,14 +183,36 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     await arm(cur.id, acaApi, { method: 'PATCH', body: { tags, properties: properties(cur) } })
   }
   return {
-    registry, targetId, app: readApp, cleanupAllowed: app => cleanup.has(app),
+    registry, targetId, automatic, bootstrapImage, app: readApp, cleanupAllowed: app => cleanup.has(app),
+    async createApp(r, generation) {
+      const { app } = r
+      check(automatic(app) && r.autoPrepare === true && r.operation === 'deploy' &&
+        validId(generation) && generation.startsWith(`${app}.`), 'APP_NOT_AUTHORIZED')
+      await arm(targetId(app), acaApi, { method: 'PUT', body: {
+        location,
+        tags: { 'appmgr-managed': 'true', 'appmgr-app': app, 'appmgr-generation': generation, 'appmgr-change': `${generation}/bootstrap` },
+        identity: { type: 'UserAssigned', userAssignedIdentities: { [pull]: {} } },
+        properties: {
+          environmentId: environment,
+          configuration: {
+            activeRevisionsMode: 'Multiple', registries: [{ server: registry, identity: pull }],
+            ingress: { external: false, allowInsecure: false, targetPort: 8080,
+              traffic: [{ revisionName: `${app}--bootstrap`, weight: 100 }] },
+          },
+          template: { revisionSuffix: 'bootstrap', scale: { minReplicas: 1, maxReplicas: 2 },
+            containers: [{ name: app, image: bootstrapImage, resources: { cpu: 0.25, memory: '0.5Gi' } }] },
+        },
+      } })
+    },
     async activate(r, revision, snapshot) {
+      check(managed.has(r.app), 'APP_NOT_AUTHORIZED')
       check(r.operation === 'rollback' && r.requesterAdmin && revision === r.targetRevision &&
         revision.startsWith(`${r.app}--`) && /^[a-z0-9-]+$/.test(revision), 'UNSAFE_TARGET')
       const current = await unchanged(r, snapshot)
       await arm(`${current.id}/revisions/${revision}/activate`, acaApi, { method: 'POST' })
     },
     async deactivate(r, revision, snapshot, guard) {
+      check(managed.has(r.app), 'APP_NOT_AUTHORIZED')
       if (r.operation === 'cleanup' || r.operation === 'deactivate') check(cleanup.has(r.app), 'APP_NOT_AUTHORIZED')
       const current = await unchanged(r, snapshot)
       check(revision.startsWith(`${r.app}--`) &&
@@ -178,6 +222,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       await arm(`${current.id}/revisions/${revision}/deactivate`, acaApi, { method: 'POST' })
     },
     async removeApp(r, snapshot) {
+      check(managed.has(r.app), 'APP_NOT_AUTHORIZED')
       const current = await unchanged(r, snapshot)
       await arm(current.id, acaApi, { method: 'DELETE' })
     },
