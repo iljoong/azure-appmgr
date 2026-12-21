@@ -8,13 +8,26 @@ const row = { partitionKey: app, rowKey: id, app, deploymentId: id, status: 'bui
 const task = `/subscriptions/${oid}/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/registry/tasks/build`
 function setup() {
   const lock = { deploymentId: id, etag: '"a"' }, requests = []
-  return { row, task, acaVerified: true, managedApps: new Set([app]), location: 'koreacentral', requests, getApp: async () => ({ app, stage: 'dev', members: [oid], etag: '"app"' }),
+  return { row, task, acaVerified: true, managedApps: new Set([app]), location: 'koreacentral', requests, getApp: async (name = app) => name === app ? { app, stage: 'dev', members: [oid], etag: '"app"' } : undefined,
     table: { getEntity: async () => ({ ...lock }), updateEntity: async (delta, _mode, opts) => {
       assert.equal(opts.etag, lock.etag); Object.assign(lock, delta, { etag: '"b"' })
     } }, credential: { getToken: async () => ({ token: 'test' }) }, fetcher: async (url, opts) => {
       requests.push({ url, opts }); return new Response(null, { status: 201 })
     } }
 }
+test('automatic builds distinguish first admission from a released app and recheck target eligibility', async () => {
+  for (const [first, current, alias, count] of [
+    [true, {}, false, 1], [false, { stage: 'live', release: { development: { members: [oid] } } }, false, 1],
+    [false, {}, false, 0], [true, { staticUpstream: 'https://legacy.invalid' }, false, 0],
+    [true, {}, true, 0], [true, { members: [] }, false, 0],
+  ]) {
+    const f = setup()
+    await submitGatewayBuild({ ...f, managedApps: new Set(), autoPrepare: true, row: { ...row, ...(first && { autoPrepare: true }) },
+      getApp: async name => name === app ? { ...await f.getApp(), ...current } : alias ? { app: name } : undefined })
+    assert.equal(f.requests.length, count)
+  }
+})
+
 test('unverified allowlisted apps cannot claim a build or submit a Task', async () => {
   for (const acaVerified of [undefined, false]) {
     const f = setup()
@@ -48,7 +61,7 @@ test('published apps build only from the managed development membership', async 
   const f = setup(), app = 'orders', deploymentId = `${app}.${oid}`
   const other = { ...row, app, partitionKey: app, deploymentId, rowKey: deploymentId, blobName: `${deploymentId}.tar.gz` }
   const opts = { ...f, row: other, table: { ...f.table, getEntity: async () => ({ deploymentId, etag: '"a"' }) },
-    getApp: async () => ({ app, stage: 'live', etag: '"app"', members: [], release: { development: { members: [oid] } } }) }
+    getApp: async name => name === app ? { app, stage: 'live', etag: '"app"', members: [], release: { development: { members: [oid] } } } : undefined }
   await submitGatewayBuild(opts)
   assert.equal(f.requests.length, 0)
   await submitGatewayBuild({ ...opts, managedApps: new Set([app]) })

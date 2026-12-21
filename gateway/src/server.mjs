@@ -78,7 +78,7 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
   const caller = req => resolveCaller(req, { sessions, devSessions, cookieName: cookie })
 
   async function readApp(name) {
-    if (deployments?.managedApps?.has(name) || (name.endsWith('-stage') && deployments?.managedApps?.has(name.slice(0, -6)))) {
+    if (deployments?.autoPrepare || deployments?.managedApps?.has(name) || (name.endsWith('-stage') && deployments?.managedApps?.has(name.slice(0, -6)))) {
       return registry.authoritative.getApp(name)
     }
     const app = await registry.getApp(name)

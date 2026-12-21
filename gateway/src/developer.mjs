@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { developerPage } from './developer-page.mjs'
-import { canDeploy, deploymentRoute, handleDeployment } from './deployment-api.mjs'
+import { canDeploy, deploymentRoute, handleDeployment, saveAppSettings } from './deployment-api.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { developerPolicy } from './management-policy.mjs'
 import { memberForUser } from './registry/members.mjs'
@@ -66,7 +66,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
   const { id, name, allow } = route
   const policy = developerPolicy(caller)
   const { actor, user, delegated } = policy
-  const reads = delegated || deployments?.managedApps?.size ? registry.authoritative : registry
+  const reads = delegated || deployments?.managedApps?.size || deployments?.autoPrepare ? registry.authoritative : registry
   const self = memberForUser(user)
   if (!delegated && !isDeveloper(user)) return fail(res, 403, 'DEVELOPER_REQUIRED')
   if (route.deployment) return handleDeployment(req, res, route, { user, registry, deployments })
@@ -126,7 +126,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
     if (name && (!existing || !policy.canManage(existing))) return fail(res, 404, 'NOT_FOUND')
     const managed = isManagedApp(row, deployments)
     if (id === 'list-revisions' || id === 'refresh-revisions') {
-      if (!canDeploy(deployments, name)) return fail(res, 404, 'NOT_FOUND')
+      if (!managed || !canDeploy(deployments, name)) return fail(res, 404, 'NOT_FOUND')
       const cleanupEnabled = deployments.cleanupApps?.has(name) === true
       if (!row.release) return json(res, id === 'list-revisions' ? 200 : 202, { status: 'empty', observedAt: null, items: [], cleanupEnabled })
       if (id === 'list-revisions') {
@@ -147,7 +147,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
         input.release = row.release
       }
       const write = () => registry.updateApp(input, actor, row.etag)
-      return projectDevelopment(await (managed && deployments?.saveSettings ? deployments.saveSettings(name, row.etag, write) : write()))
+      return projectDevelopment(await saveAppSettings(deployments, row, row.etag, write))
     }
     if (id === 'method-not-allowed') return methodNotAllowed(res, allow)
     if (id === 'get-config') {
@@ -207,7 +207,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
       if (managed) return fail(res, 403, 'ADMIN_REQUIRED')
       const etag = ifMatch(req)
       if (!etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
-      await registry.deleteApp(name, etag)
+      await saveAppSettings(deployments, row, etag, () => registry.deleteApp(name, etag))
       audit(name)
       await devSessions?.revokeApp(name)
       return send(res, 204)

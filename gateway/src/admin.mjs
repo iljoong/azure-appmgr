@@ -3,7 +3,7 @@ import { adminPage } from './admin-page.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { canDevelop, isAdmin, isManagedApp, serializeApi, serializeApp, serializeStoredApp } from './registry/registry.mjs'
 import { guid } from './registry/members.mjs'
-import { appFromDeploymentId, canDeactivate, canDeploy } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeactivate, canDeploy, saveAppSettings } from './deployment-api.mjs'
 
 const adminScript = new URL('../public/admin.js', import.meta.url)
 const operationErrors = new Set([
@@ -124,7 +124,8 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       const base = serializeStoredApp(existing)
       delete base.etag
       const members = await membersFor(body.members, existing.members)
-      const record = await registry.updateApp({ ...base, stage: 'live', access: body.access, members, enabled: body.enabled ?? true }, actor, etag)
+      const record = await saveAppSettings(deployments, existing, etag, () =>
+        registry.updateApp({ ...base, stage: 'live', access: body.access, members, enabled: body.enabled ?? true }, actor, etag))
       audit('promote-app', name)
       await devSessions?.revokeWhere(name, user => !canDevelop(record, user))
       return json(res, 200, serializeApp(record), { ETag: record.etag })
@@ -145,7 +146,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       const key = isApps ? 'app' : 'name'
       if (body[key] !== undefined && body[key] !== name) return fail(res, 400, 'NAME_MISMATCH', { field: key })
       const input = { ...body, [key]: name }
-      const existing = await (isApps ? registry.getApp(name) : registry.getApi(name))
+      const existing = await (isApps ? registry.authoritative.getApp(name) : registry.getApi(name))
       const etag = ifMatch(req)
       if (!existing && etag) return fail(res, 412, 'RECORD_MODIFIED')
       if (existing && !etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
@@ -169,7 +170,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       input.iconColor = iconColor
       input.stage = existing?.stage ?? 'live'
       const save = () => existing ? registry.updateApp(input, actor, etag) : registry.createApp(input, actor)
-      const record = await (managed && deployments?.saveSettings ? deployments.saveSettings(name, etag, save) : save())
+      const record = await saveAppSettings(deployments, existing, etag, save)
       audit('put-app', name)
       await devSessions?.revokeWhere(name, user => !canDevelop(record, user))
       return json(res, 200, serialize(record), { ETag: record.etag })
@@ -180,7 +181,8 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       if (!etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
       if (isApps) {
         const existing = await registry.authoritative.getApp(name)
-        if (isManagedApp(existing, deployments) && (!existing?.release || !canDeploy(deployments, name))) return fail(res, 409, 'MANAGED_APP')
+        if (isManagedApp(existing, deployments) && (!existing?.release || !deployments?.managedApps?.has(name) ||
+            !canDeploy(deployments, name))) return fail(res, 409, 'MANAGED_APP')
         if (existing?.release) {
           if (existing.etag !== etag) return fail(res, 412, 'RECORD_MODIFIED')
           const requesterOid = caller.session.user.oid
@@ -192,7 +194,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
           audit('delete-managed-app', name)
           return json(res, 202, accepted)
         }
-        await registry.deleteApp(name, etag)
+        await saveAppSettings(deployments, existing, etag, () => registry.deleteApp(name, etag))
         audit('delete-app', name)
         await devSessions?.revokeApp(name)
       } else {

@@ -49,6 +49,40 @@ function fixture(cleanup = false, options = {}) {
   return { table, rows, messages, removed, service, properties, tick: ms => { time += ms }, online: () => { available = true } }
 }
 
+test('first auto upload reserves the app through queue handoff and verifies the registration under lock', async () => {
+  const app = 'orders'
+  const record = { app, stage: 'dev', etag: 'v1' }
+  const { service, rows, tick } = fixture(false, { autoPrepare: true, getApp: async name => name === app ? record : undefined })
+  const start = () => service.start(app, 'developer', false, undefined, 'gateway', 'v1', true)
+  const expired = await start()
+  const edit = () => service.saveSettings(app, 'v1', () => assert.fail('edited during preparation'))
+  await assert.rejects(edit(), { code: 'DEPLOYMENT_ACTIVE' })
+  await assert.rejects(start(), { code: 'DEPLOYMENT_ACTIVE' })
+  tick(601000)
+  record.etag = 'v2'
+  await assert.rejects(start(), { code: 'RECORD_MODIFIED' })
+  record.etag = 'v1'
+  const { deploymentId } = await start()
+  assert.equal((await service.get(app, expired.deploymentId)).status, 'expired')
+  await service.complete(await service.get(app, deploymentId))
+  assert.equal(rows.get('active').deploymentId, deploymentId)
+  assert.equal(rows.get('active').reservationUntil, undefined)
+  assert.equal(rows.get(deploymentId).autoPrepare, true)
+  await assert.rejects(edit(), { code: 'DEPLOYMENT_ACTIVE' })
+})
+
+test('unlisted redeploys reserve the released app during upload without persisting a creation request', async () => {
+  const app = 'orders'
+  const record = { app, stage: 'live', etag: 'v2', release: { development: { members: ['developer'] } } }
+  const { service, rows } = fixture(false, { autoPrepare: true, managedApps: new Set(),
+    getApp: async name => name === app ? record : undefined })
+  const { deploymentId } = await service.start(app, 'developer', false, undefined, 'gateway', 'v2')
+  await assert.rejects(service.saveSettings(app, 'v2', () => assert.fail('changed during upload')), { code: 'DEPLOYMENT_ACTIVE' })
+  await service.complete(await service.get(app, deploymentId))
+  assert.equal(rows.get(deploymentId).autoPrepare, undefined)
+  assert.equal(rows.get(deploymentId).status, 'queued')
+})
+
 test('settings writes exclude delete admission, which rechecks the reviewed ETag under lock', async () => {
   const app = 'orders', generation = 'g'
   const record = { etag: 'v1', release: { generation } }

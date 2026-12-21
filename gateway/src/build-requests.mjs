@@ -1,4 +1,4 @@
-import { appFromDeploymentId, canDeploy } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeploy, deploymentTargetValid, firstAutomaticDeployment } from './deployment-api.mjs'
 import { guid, matchesOid } from './registry/members.mjs'
 
 export async function submitGatewayBuild(options) {
@@ -11,7 +11,8 @@ export async function submitGatewayBuild(options) {
   if (lock.deploymentId !== id || lock.gatewayBuildId || !lock.etag || lock.etag === '*') return
   const current = await getApp(app)
   if (current?.app !== app || !row.appEtag || current.etag !== row.appEtag) return
-  const development = current.stage === 'dev' ? current : current.release?.development
+  if ((row.autoPrepare === true) !== firstAutomaticDeployment(options, current) || !await deploymentTargetValid(current, getApp)) return
+  const development = current.stage === 'dev' ? current : current.stage === 'live' && current.release?.development
   if (!development || !matchesOid(development.members, row.requesterOid)) return
   const { token } = await credential.getToken('https://management.azure.com/.default')
   // Claim once before the ARM write. A timeout is not permission to submit a second run.

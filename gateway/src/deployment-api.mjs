@@ -1,13 +1,32 @@
 import { fail, handleError, json, methodNotAllowed, readJson } from './http.mjs'
 import { guid, matchesOid } from './registry/members.mjs'
-import { canManageDevApp, isAdmin, projectDevelopment } from './registry/registry.mjs'
+import { canManageDevApp, isAdmin, isManagedApp, projectDevelopment } from './registry/registry.mjs'
 import { isRegistryName } from './registry/validate.mjs'
 
 const knownStates = new Set(['awaitingUpload', 'expired', 'queued', 'building', 'deploying', 'verifying', 'linking', 'succeeded', 'failed', 'needsOperator'])
 const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
 
 export function canDeploy(deployments, name) {
-  return deployments?.acaVerified === true && deployments.managedApps?.has(name) === true
+  return deployments?.acaVerified === true && isRegistryName(name) && /^[a-z]/.test(name) &&
+    !name.includes('--') && !name.endsWith('-') && !name.endsWith('-stage') &&
+    name !== 'ikgw-build-input' && name !== 'bootstrap' && !deployments.reservedApps?.has(name) &&
+    (deployments.managedApps?.has(name) === true || deployments.autoPrepare === true)
+}
+
+export function firstAutomaticDeployment(deployments, current) {
+  return deployments.autoPrepare === true && !deployments.managedApps?.has(current.app) && !current.release
+}
+
+export async function deploymentTargetValid(current, getApp) {
+  return typeof current.etag === 'string' && !!current.etag.trim() && current.etag.trim() !== '*' &&
+    !!(current.release || !current.staticUpstream) && !await getApp(`${current.app}-stage`)
+}
+
+export async function saveAppSettings(deployments, current, etag, write) {
+  const protect = current && (isManagedApp(current, deployments) ||
+    (current.stage === 'dev' && canDeploy(deployments, current.app)))
+  if (!protect || !deployments?.saveSettings) return write()
+  return deployments.saveSettings(current.app, etag, write)
 }
 
 export function canDeactivate(snapshot, targets) {
@@ -66,24 +85,26 @@ export async function handleDeployment(req, res, route, { user, registry, deploy
       const etag = req.headers['if-match']
       if (etag !== undefined && etag !== current.etag) return fail(res, 412, 'RECORD_MODIFIED')
       if (await deployments.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
-      if ((!current.release && current.staticUpstream) || !current.etag || current.etag === '*' ||
-          await registry.authoritative.getApp(`${name}-stage`)) return fail(res, 409, 'APP_MIGRATION_REQUIRED')
-      if (!/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) || name === 'ikgw-build-input')
-        return fail(res, 400, 'UNSUPPORTED_APP_NAME')
+      if (!await deploymentTargetValid(current, registry.authoritative.getApp)) return fail(res, 409, 'APP_MIGRATION_REQUIRED')
       const input = await body()
       if (Object.keys(input).some(k => !['commit', 'uploadMode'].includes(k)) ||
           ('uploadMode' in input && !['sas', 'gateway'].includes(input.uploadMode)) ||
           ('commit' in input && !(typeof input.commit === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(input.commit)))) {
         return fail(res, 400, 'INVALID_DEPLOYMENT')
       }
-      return json(res, 201, await deployments.start(name, oid, isAdmin(user), input.commit, input.uploadMode, current.etag))
+      return json(res, 201, await deployments.start(name, oid, isAdmin(user), input.commit, input.uploadMode, current.etag,
+        firstAutomaticDeployment(deployments, current)))
     }
 
     const row = await deployments.get(name, deploymentId)
     if (!row || row.operation !== 'deploy' || row.app !== name || row.deploymentId !== deploymentId) return fail(res, 404, 'NOT_FOUND')
-    if (['upload-source', 'complete-deployment'].includes(id) && row.appEtag !== current.etag) return fail(res, 412, 'RECORD_MODIFIED')
+    const writing = ['upload-source', 'complete-deployment'].includes(id)
+    if (writing && row.requesterOid !== oid) return fail(res, 404, 'NOT_FOUND')
+    if (writing && row.appEtag !== current.etag) return fail(res, 412, 'RECORD_MODIFIED')
+    if (!await deploymentTargetValid(current, registry.authoritative.getApp) ||
+        (writing && (row.autoPrepare === true) !== firstAutomaticDeployment(deployments, current)))
+      return writing ? fail(res, 409, 'APP_MIGRATION_REQUIRED') : fail(res, 404, 'NOT_FOUND')
     if (id === 'upload-source') {
-      if (row.requesterOid !== oid) return fail(res, 404, 'NOT_FOUND')
       if (req.headers['content-type'] !== 'application/gzip' || req.headers['content-encoding']) return fail(res, 415, 'INVALID_SOURCE_TYPE')
       const abort = new AbortController()
       const disconnected = () => { if (!res.writableEnded) abort.abort() }
@@ -94,7 +115,6 @@ export async function handleDeployment(req, res, route, { user, registry, deploy
       return json(res, 201, { deploymentId })
     }
     if (id === 'complete-deployment') {
-      if (row.requesterOid !== oid) return fail(res, 404, 'NOT_FOUND')
       if (Object.keys(await body()).length) return fail(res, 400, 'INVALID_DEPLOYMENT')
       const { status } = await deployments.complete(row)
       return json(res, 202, { deploymentId, status })

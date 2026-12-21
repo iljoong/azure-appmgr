@@ -45,6 +45,57 @@ async function setup(t, enabled = true, suppliedStore, deployments) {
   return { call, cookie, store, logs, registry, devSessions }
 }
 
+test('automatic admission is limited to unconnected registered OID members and rechecks aliases', async t => {
+  const deploymentId = `own.${randomUUID()}`
+  const row = { app: 'own', deploymentId, operation: 'deploy', requesterOid: oid, status: 'awaitingUpload' }
+  const deployments = { managedApps: new Set(), acaVerified: true, autoPrepare: true, reservedApps: new Set(['own']),
+    start: async (...args) => { row.autoPrepare = args[6]; return { deploymentId } }, get: async () => row,
+    complete: async () => ({ status: 'queued' }) }
+  const { call, store } = await setup(t, true, undefined, deployments)
+  const path = `${apps}/own/deployments`
+  for (const name of ['missing', 'legacy', 'other', 'live'])
+    assert.equal((await call(`${apps}/${name}/deployments`, 'POST', headers, {})).status, 404)
+  assert.equal((await call(path, 'POST', headers, {})).status, 409)
+  deployments.reservedApps.clear()
+  assert.equal((await call(path, 'POST', headers, {})).status, 409)
+  row.appEtag = await store.putApp({ ...app, staticUpstream: null })
+  assert.equal((await call(path, 'POST', headers, {})).status, 201)
+  assert.equal(row.autoPrepare, true)
+  await store.putApp({ ...app, app: 'own-stage' })
+  assert.equal((await call(`${path}/${deploymentId}/complete`, 'POST', headers, {})).status, 409)
+  assert.equal((await call(path, 'POST', headers, {})).status, 409)
+})
+
+test('automatic eligibility protects in-progress writes without converting ordinary apps to managed apps', async t => {
+  const deployments = { managedApps: new Set(), acaVerified: true, autoPrepare: true,
+    saveSettings: async () => { throw Object.assign(Error(), { expose: true, code: 'DEPLOYMENT_ACTIVE', status: 409 }) } }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const etag = await store.putApp({ ...app, staticUpstream: null })
+  const auth = { cookie, origin, 'if-match': etag }
+  assert.ok(!(await (await call(`${apps}/own`)).json()).managed)
+  assert.equal((await call(`${apps}/own`, 'PATCH', { ...headers, 'if-match': etag }, { apis: [] })).status, 409)
+  assert.equal((await call('/gw/api/apps/own/promote', 'POST', auth, { access: 'all' })).status, 409)
+  assert.equal((await call('/gw/api/apps/own', 'DELETE', auth)).status, 409)
+  assert.equal((await store.getApp('own')).etag, etag)
+})
+
+test('automatic redeploys do not request creation or change PROD and do not authorize deletion', async t => {
+  const commands = []
+  const deployments = { managedApps: new Set(), acaVerified: true, autoPrepare: true,
+    start: async (...args) => { commands.push(args); return { deploymentId: `own.${randomUUID()}` } },
+    transition: async command => { commands.push(command); return { status: 'queued' } } }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const etag = await store.putApp({ ...app, stage: 'live', release: { generation: `own.${randomUUID()}`, resourceId: 'aca', change: 'change',
+    development: { ...app, apis: [], staticUpstream: null }, prodRevision: 'own--a', stageRevision: 'own--b' } })
+  const auth = { cookie, origin, 'if-match': etag }
+  assert.equal((await call(`${apps}/own/deployments`, 'POST', headers, {})).status, 201)
+  assert.notEqual(commands[0][6], true)
+  assert.deepEqual((await store.getApp('own')).apis, ['managed'])
+  assert.equal((await call('/gw/api/apps/own/promote', 'POST', auth, { revision: 'own--b' })).status, 202)
+  assert.equal((await call('/gw/api/apps/own', 'DELETE', auth, { confirm: 'own' })).status, 409)
+  assert.equal(commands.length, 2)
+})
+
 test('deployment start rejects stale settings after authorization and accepts current or omitted If-Match', async t => {
   const started = []
   const { call, store } = await setup(t, true, undefined, {

@@ -51,6 +51,15 @@ test('cloud deployments are opt-in and require a managed identity and private cr
   assert.throws(() => loadConfig(enabled), /Task/)
   enabled.DEPLOYMENT_ACR_TASK_ID = `/subscriptions/${env.AZURE_CLIENT_ID}/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/buildacr/tasks/build`
   enabled.DEPLOYMENT_ACR_LOCATION = 'koreacentral'
+  const automatic = { ...enabled, DEPLOYMENT_MANAGED_APPS: ' ', DEPLOYMENT_AUTO_PREPARE: 'true',
+    DEPLOYMENT_RESERVED_APPS: 'gateway, bootstrap,worker-image' }
+  assert.equal(loadConfig(env).deployments.autoPrepare, false)
+  assert.equal(loadConfig(automatic).deployments.autoPrepare, true)
+  assert.ok(loadConfig(automatic).deployments.reservedApps.has('worker-image'))
+  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_ACR_TASK_ID: '', DEPLOYMENT_ACR_LOCATION: '' }), /Task/)
+  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_AUTO_PREPARE: 'yes' }), /AUTO_PREPARE/)
+  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_RESERVED_APPS: ' ' }), /RESERVED_APPS/)
+  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_CLEANUP_APPS: 'shop' }), /CLEANUP_APPS/)
   assert.deepEqual([...loadConfig(enabled).deployments.managedApps], ['orders', 'shop'])
   assert.equal(loadConfig(enabled).deployments.cleanupApps.size, 0)
   assert.deepEqual([...loadConfig({ ...enabled, DEPLOYMENT_CLEANUP_APPS: ' shop ' }).deployments.cleanupApps], ['shop'])

@@ -2,7 +2,18 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PassThrough, Readable } from 'node:stream'
 import { BlobServiceClient } from '@azure/storage-blob'
-import { createDeploymentBlobs } from './deployment-azure.mjs'
+import { createAzureDeployments, createDeploymentBlobs } from './deployment-azure.mjs'
+
+test('verified auto preparation enables the build loop even with no static apps', () => {
+  const config = { clientId: '11111111-1111-1111-1111-111111111111', tableName: 'deployments',
+    tableEndpoint: 'https://acct.table.core.windows.net', queueUrl: 'https://acct.queue.core.windows.net/jobs',
+    containerUrl: 'https://acct.blob.core.windows.net/upload', acaVerified: true, autoPrepare: true,
+    managedApps: new Set(), reservedApps: new Set(['gateway']) }
+  const service = createAzureDeployments(config)
+  assert.equal(typeof service.submitPendingBuild, 'function')
+  assert.ok(service.autoPrepare && service.reservedApps.has('gateway'))
+  assert.equal(createAzureDeployments({ ...config, acaVerified: false }).submitPendingBuild, undefined)
+})
 
 test('relay publishes only a complete bounded stream and never replaces an existing blob', async () => {
   const commits = [], staged = new Map()

@@ -139,11 +139,20 @@ function parseDeployments(env, registry) {
   const acaVerified = env.DEPLOYMENT_ACA_TAGS_VERIFIED === 'true' && env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true'
   // Keep managed names protected from legacy edits even when operations are disabled.
   const managedApps = new Set(names)
+  const automatic = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'false'
+  if (!['false', 'true'].includes(automatic)) fail('Invalid DEPLOYMENT_AUTO_PREPARE.')
+  const autoPrepare = automatic === 'true'
+  const reserved = env.DEPLOYMENT_RESERVED_APPS?.trim()
+  if (autoPrepare && !reserved) fail('Automatic preparation requires DEPLOYMENT_RESERVED_APPS.')
+  const reservedApps = new Set(['bootstrap', 'ikgw-build-input', ...(reserved ? reserved.split(',').map(name => name.trim()) : [])])
+  for (const name of reservedApps) {
+    if (!/^[a-z0-9][a-z0-9._/-]*$/.test(name) || managedApps.has(name)) fail('Invalid DEPLOYMENT_RESERVED_APPS.')
+  }
   const cleanup = env.DEPLOYMENT_CLEANUP_APPS?.trim()
   const cleanupApps = new Set(cleanup ? cleanup.split(',').map(name => name.trim()) : [])
   for (const name of cleanupApps) if (!managedApps.has(name)) fail('Invalid DEPLOYMENT_CLEANUP_APPS.')
-  if (acaVerified && managedApps.size && !task) fail('Managed deployments require a fixed Gateway build Task.')
-  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps, cleanupApps, acaVerified,
+  if (acaVerified && (managedApps.size || autoPrepare) && !task) fail('Managed deployments require a fixed Gateway build Task.')
+  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps, cleanupApps, acaVerified, autoPrepare, reservedApps,
     containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
 }
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appFromDeploymentId, canDeactivate } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeactivate, deploymentTargetValid } from './deployment-api.mjs'
 
 const minute = 60_000
 const day = 24 * 60 * minute
@@ -17,7 +17,9 @@ const condition = row => {
   return { etag: row.etag }
 }
 
-export function createDeployments({ table, blobs, enqueue, getApp, cleanupApps = new Set(), cleanup = false, now = Date.now, log = () => {} }) {
+export function createDeployments({ table, blobs, enqueue, getApp, managedApps = new Set(), autoPrepare = false,
+  cleanupApps = new Set(), cleanup = false, now = Date.now, log = () => {} }) {
+  const automatic = app => autoPrepare === true && !managedApps.has(app)
   async function get(app, id) {
     try { return await table.getEntity(app, id) } catch (e) {
       if (e.statusCode === 404 && e.code !== 'TableNotFound') return
@@ -130,15 +132,20 @@ export function createDeployments({ table, blobs, enqueue, getApp, cleanupApps =
     let handedOff = false
     try {
       const current = await getApp(app)
+      const uploading = row.operation === 'deploy'
       if (!current || !appEtag || appEtag === '*' || current.etag !== appEtag ||
-          (!run && (!generation || current.release?.generation !== generation)))
+          (!run && !uploading && (!generation || current.release?.generation !== generation)))
         throw error(412, 'RECORD_MODIFIED')
+      if (uploading && (current.app !== app || (row.autoPrepare === true ? current.stage !== 'dev' || current.release : !current.release) ||
+          !await deploymentTargetValid(current, getApp)))
+        throw error(409, 'APP_MIGRATION_REQUIRED')
       if (row.operation === 'deactivate' && !canDeactivate(await inventory(app, generation), JSON.parse(row.targetsJson)))
         throw error(409, 'REVISION_MISMATCH')
       if (!(Date.parse(lock.reservationUntil) > now())) throw error(409, 'DEPLOYMENT_ACTIVE')
       if (run) return await run()
       await table.submitTransaction([
-        ['update', { partitionKey: app, rowKey: 'active', deploymentId }, 'Replace', condition(lock)],
+        ['update', { partitionKey: app, rowKey: 'active', deploymentId,
+          ...(uploading && { operation: 'deploy', reservationUntil: row.expiresAt }) }, 'Replace', condition(lock)],
         ['create', { ...keys(row), ...row }],
         ...(schedule ? [schedule] : []),
       ])
@@ -202,7 +209,7 @@ export function createDeployments({ table, blobs, enqueue, getApp, cleanupApps =
     }
     return { status: snapshot.status, observedAt: observedAt ?? null, items }
   }
-  async function start(app, requesterOid, requesterAdmin, commit, uploadMode = 'sas', appEtag) {
+  async function start(app, requesterOid, requesterAdmin, commit, uploadMode = 'sas', appEtag, firstDeployment = false) {
     const deploymentId = `${app}.${randomUUID()}`
     const blobName = `${deploymentId}.tar.gz`
     const created = now(), expiresAt = iso(created + 10 * minute)
@@ -210,7 +217,8 @@ export function createDeployments({ table, blobs, enqueue, getApp, cleanupApps =
       ...eventPatch({ eventsJson: '[]' }, 'awaitingUpload', iso(created)), ...(commit && { commit }), ...(cleanup && { cleanupPending: true }) }
     const ticket = uploadMode === 'gateway' ? { uploadMode } : { uploadUrl: await blobs.uploadUrl(blobName, created, Date.parse(expiresAt)) }
     if (uploadMode === 'gateway') row.uploadMode = uploadMode
-    await table.createEntity({ ...keys(row), ...row })
+    if (automatic(app)) await withReservation({ ...row, ...(firstDeployment && { autoPrepare: true }) })
+    else await table.createEntity({ ...keys(row), ...row })
     return { deploymentId, ...ticket, expiresAt }
   }
   let inFlight = 0
@@ -251,7 +259,17 @@ export function createDeployments({ table, blobs, enqueue, getApp, cleanupApps =
     }
     const patch = { ...keys(row), ...eventPatch(row, 'queued', iso(now())), sourceSize: props.contentLength, sourceEtag: props.etag }
     try {
-      await acquire(['update', patch, 'Merge', condition(row)])
+      const queue = ['update', patch, 'Merge', condition(row)]
+      if (automatic(row.app)) {
+        // Only this upload may convert the expiring reservation into a worker lock.
+        const lock = await get(row.app, 'active')
+        if (lock?.deploymentId !== row.deploymentId || !(Date.parse(lock.reservationUntil) > now()))
+          throw error(409, 'DEPLOYMENT_ACTIVE')
+        await table.submitTransaction([
+          ['update', { partitionKey: row.app, rowKey: 'active', deploymentId: row.deploymentId }, 'Replace', condition(lock)],
+          queue,
+        ])
+      } else await acquire(queue)
     } catch (e) {
       if (!conflict(e) && e.code !== 'DEPLOYMENT_ACTIVE') throw e
       const current = await get(row.app, row.deploymentId)
