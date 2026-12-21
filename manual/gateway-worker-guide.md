@@ -89,6 +89,8 @@ PowerShell 7과 Azure CLI가 필요합니다. `.env`의 `DEPLOYMENT_WORKER_JOB_N
 
 ## 자동 준비 전환과 중단
 
+프록시 요청 임대를 지원하지 않는 구버전 설치는 먼저 [프록시 임대 이관](#관리-앱-삭제와-복구)을 마칩니다. 아래 순서는 이관 후 자동 준비를 활성화할 때 적용합니다.
+
 1. **범위와 비용 승인:** `DEPLOYMENT_AUTO_PREPARE=false`가 기본입니다. 켜면 명시 목록이 비어 있어도 등록된 개발 앱의 OID 멤버가 빌드와 ACA 비용을 발생시킵니다. 쿼터와 예산, 등록 권한을 확인합니다. 초기·신규 활성 리비전마다 복제본 1~2개로, 빌드 실패 후에도 대기 화면 비용이 남습니다.
 2. **격리:** 위 비운영 선행 검증을 마치고 같은 구독에서 플랫폼 환경·pull ID·Task가 있는 그룹과 다른 앱 전용 그룹을 지정합니다. 그룹 전체와 ACR 앱 저장소에 외부 쓰기를 차단합니다. GET과 PUT 사이의 경합은 태그로 막지 못합니다. Worker는 해당 그룹 ACA 읽기·쓰기, 지정 환경 read/join 및 pull 전용 ID에만 Managed Identity Operator가 필요합니다. pull ID의 초기·앱 이미지 읽기를 확인합니다. 그룹 삭제·역할 할당 권한이나 `MAINTENANCE_CLIENT_ID`를 Worker에 추가하지 않습니다.
 3. **설정:** [설치 인수](app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에서 두 검증 값을 `true`로 하고 고정 Task와 위치를 확인합니다. 양쪽 `deploymentAutoPrepare=true`, `deploymentReservedApps`(`DEPLOYMENT_RESERVED_APPS`)는 같은 비어 있지 않은 쉼표 목록으로 지정합니다. 실제 Gateway·환경·Worker Job 이름과 모든 플랫폼·기존 비관리 ACR 저장소를 소문자로 넣습니다(예: `gw,aca-env,deploy-job,platform/worker`). 각 항목은 `[a-z0-9][a-z0-9._/-]*`이며 명시 목록과 겹치지 않아야 합니다. `bootstrap`, `ikgw-build-input`은 항상 예약됩니다. Worker 쪽만 `deploymentBootstrapImage`(`DEPLOYMENT_BOOTSTRAP_IMAGE`)에 위에서 확인한 `<Task ACR>.azurecr.io/bootstrap@sha256:<소문자 hex 64자리>`를 넣습니다.
@@ -136,7 +138,9 @@ node operator.mjs unlock orders --stopped maintenance.<UUID>
 
 [운영 규칙](#단일-작성자-운영-규칙)을 확인한 환경에서만 `deploymentSingleWriterVerified=true`를 설정합니다. 기본은 `false`입니다. 비활성 직전 PROD는 앱별 `activate/action` 권한으로 해당 digest만 재활성화하고 트래픽·건강·응답을 재확인합니다. 대상 누락·검사 실패 시 운영 전환을 중단합니다.
 
-모든 Gateway를 먼저 갱신하고 구버전 요청을 배출한 뒤 Worker를 갱신합니다. 관리 앱 프록시는 `request.*` 행을 요청마다 기록하고 약 30초마다 120초 임대를 갱신합니다. 갱신 실패 시 연결을 닫습니다. Worker는 전환·삭제 전에 약 60초간 기다리며 만료된 행만 ETag 조건으로 회수합니다. 긴 스트림이 남으면 `DRAIN_TIMEOUT`입니다. 강제 잠금 삭제 대신 연결 종료·재전달 상태를 확인합니다.
+**프록시 임대 이관(임대 미지원 구버전만):** 이관이 끝날 때까지 Gateway와 Worker 모두 `DEPLOYMENT_AUTO_PREPARE=false`를 유지합니다. 모든 Gateway를 먼저 갱신하고 구버전 요청을 배출한 뒤 Worker를 갱신합니다. 자동 준비를 켜려면 이관 완료 후 별도로 [자동 준비 전환 절차](#자동-준비-전환과-중단)를 따릅니다.
+
+관리 앱 프록시는 `request.*` 행을 요청마다 기록하고 약 30초마다 120초 임대를 갱신합니다. 갱신 실패 시 연결을 닫습니다. Worker는 전환·삭제 전에 약 60초간 기다리며 만료된 행만 ETag 조건으로 회수합니다. 긴 스트림이 남으면 `DRAIN_TIMEOUT`입니다. 강제 잠금 삭제 대신 연결 종료·재전달 상태를 확인합니다.
 
 **삭제는 복구할 수 없습니다.** 비운영에서 단일 작성자와 삭제 후 부재 확인을 먼저 검증합니다. Worker의 삭제 역할은 검증된 허용 목록의 각 ACA에만 할당하며 그룹에 부여하지 않습니다. 목록에서 제외한 앱의 기존 할당은 별도로 회수합니다. 새 배포와 업로드를 중지하고 진행 요청·작업을 배출한 뒤 관리자 화면에서 앱 ID와 PROD·STAGE 전체 삭제를 확인합니다.
 
