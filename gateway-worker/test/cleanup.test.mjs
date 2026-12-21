@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { syncBuiltinESMExports } from 'node:module'
+import timers from 'node:timers/promises'
 import * as job from '../job.mjs'
 
 const app = 'demo', requesterOid = '12345678-0000-4000-8000-0123456789ab'
@@ -58,6 +60,56 @@ test('inventory starts a generation-specific 24h clock only while unprotected; b
   items = await observe()
   assert.match(items['demo--extra'].protectedReason, /트래픽/)
   assert.equal(items['demo--old'].canDeactivate, false)
+})
+
+test('stale recovery preserves the original deadline only for unchanged, continuously unprotected targets', async () => {
+  const { observe, options, revisions, release, remote } = setup()
+  const list = options.cloud.listRevisions
+  await observe()
+  const stale = async () => {
+    options.cloud.listRevisions = async () => { throw Error('page 2') }
+    await observe(start + 1000)
+    assert.equal((await options.deployments.getEntity(app, 'revisions')).status, 'stale')
+    options.cloud.listRevisions = list
+  }
+  await stale()
+  await stale()
+  revisions['demo--extra'].createdTime = '2026-10-01T00:00:00Z'
+  const recovered = await observe(start + 2000)
+  assert.equal(recovered['demo--old'].eligibleAt, '2026-12-21T12:00:00.000Z')
+  assert.equal(recovered['demo--extra'].eligibleAt, '2026-12-21T12:00:02.000Z')
+  await stale()
+  release.change = remote.change = 'new-switch'
+  assert.equal((await observe(start + 3000))['demo--old'].eligibleAt, '2026-12-21T12:00:03.000Z')
+  await stale()
+  remote.snapshot = 'new-template'
+  assert.equal((await observe(start + 4000))['demo--old'].eligibleAt, '2026-12-21T12:00:04.000Z')
+})
+
+test('a transient ARM page failure preserves automatic eligibility but never authorizes manual writes', async () => {
+  const { observe, options, record, writes } = setup()
+  await observe()
+  const list = options.cloud.listRevisions
+  options.cloud.listRevisions = async () => { throw Object.assign(Error(), { safeCode: 'REMOTE_INDETERMINATE' }) }
+  await observe(start + 1000)
+  options.cloud.listRevisions = list
+  await job.deactivateRevisions(options)
+  assert.deepEqual(writes, [])
+  Object.assign(record, automatic, { workerState: {} })
+  await job.deactivateRevisions({ ...options, now: () => start + 86400000 })
+  assert.deepEqual(writes.sort(), ['demo--base', 'demo--extra', 'demo--old'])
+})
+
+test('protection observed during a failed listing invalidates the clock even if later reverted', async () => {
+  const { observe, options, release } = setup()
+  await observe()
+  release.previousRevision = 'demo--old'
+  const list = options.cloud.listRevisions
+  options.cloud.listRevisions = async () => { throw Error('page 2') }
+  await observe(start + 1000)
+  options.cloud.listRevisions = list
+  release.previousRevision = 'demo--previous'
+  assert.equal((await observe(start + 2000))['demo--old'].eligibleAt, '2026-12-21T12:00:02.000Z')
 })
 
 test('manual queue operation bypasses the delay only for confirmed names and publishes the observed result', async t => {
@@ -136,7 +188,7 @@ test('redelivery after lease loss only observes the pending write; actual inacti
     assert.equal(record.workerState.pending, 'demo--old')
     revisions['demo--old'].active = !completed
     await job.deactivateRevisions({ ...options, polls: 2, pause: async () => {} })
-    assert.equal(record.status, completed ? 'succeeded' : 'failed')
+    assert.equal(record.status, completed ? 'succeeded' : 'needsOperator')
     assert.deepEqual(writes, ['demo--old'])
   }
 })
@@ -167,6 +219,37 @@ test('a lease or registration change during the last ARM read fences the POST', 
 })
 
 const automatic = { operation: 'cleanup', requesterOid: 'system', requesterAdmin: false, targetsJson: undefined }
+test('an unconfirmed cleanup holds the app lock through redelivery and the next sweep', async t => {
+  const { record, options, writes } = setup()
+  Object.assign(record, automatic, { status: 'queued', etag: 'v1' })
+  const lock = { deploymentId: record.deploymentId, etag: 'lock' }
+  const { deployments, cloud } = options
+  deployments.getEntity = async (_, key) => key === 'active' ? lock : key === record.deploymentId ? structuredClone(record) : undefined
+  deployments.updateEntity = async delta => Object.assign(record, delta, { etag: `${record.etag}x` })
+  cloud.deactivate = async (_, name) => { writes.push(name) }
+  const sleep = t.mock.method(timers, 'setTimeout', async () => {})
+  syncBuiltinESMExports()
+  t.after(() => { sleep.mock.restore(); syncBuiltinESMExports() })
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    Object.assign(record, JSON.parse(body.split('\r\n').find(line => line.startsWith('{'))))
+    delete lock.deploymentId
+    return new Response('HTTP/1.1 204 No Content\r\n'.repeat(3), { status: 202 })
+  })
+  const run = async id => job.processMessage({ ...options, message: { messageText: id },
+    queue: { deleteMessage: async () => {} }, credential: { getToken: async () => ({ token: 'token' }) } })
+  await run(record.deploymentId)
+  assert.equal(lock.deploymentId, record.deploymentId)
+  assert.equal(record.status, 'needsOperator')
+  assert.equal(record.errorCode, 'DEACTIVATION_PENDING')
+  assert.equal(JSON.parse(record.workerStateJson).pending, 'demo--base')
+  await run(record.deploymentId)
+  const next = `${app}.12345678-0000-4000-8000-0123456789ac`
+  const get = deployments.getEntity
+  deployments.getEntity = async (pk, key) => key === next ? { app, ...automatic, deploymentId: next, status: 'queued', etag: 'v2' } : get(pk, key)
+  await assert.rejects(run(next), /LEASE_LOST/)
+  assert.deepEqual(writes, ['demo--base'])
+})
+
 test('automatic cleanup bounds each audit checkpoint and continues on the next sweep', async () => {
   const { record, revisions, options, observe, writes } = setup()
   for (let i = 0; i < 200; i++) revisions[`demo--${String(i).padStart(48, 'a')}`] = { ...revisions['demo--old'] }

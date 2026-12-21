@@ -6,6 +6,8 @@
 - **공통 접속과 인증:** 사용자는 홈에서 권한이 있는 운영 앱을 열고, 브라우저는 공통 주소(`/app/{app}/`)로만 내부 nginx 앱에 접근합니다. 게이트웨이는 등록된 API로 요청을 전달할 때 사용자 위임 토큰(또는 카탈로그에서 `managed-identity`로 지정한 API는 게이트웨이 관리 ID 토큰)을 붙이며, 토큰은 브라우저에 전달하지 않습니다.
 - **앱 개발:** React + Vite 스타터로 시작하고, 로컬 Vite 개발 서버를 게이트웨이와 **개발 페어링**해 실제 로그인과 앱에 등록된 API를 사용할 수 있습니다. 스타터는 기본적으로 백엔드 API를 호출하지 않습니다.
 
+- **관리 앱 배포:** `gwctl apps deploy`는 웹 설정을 `app.config.json`에 반영하고 STAGE(`/app/{app}-stage/`)에 배포합니다. 자동 준비를 켠 환경에서는 Worker가 최초 배포 시 고정 ACA를 준비합니다. PROD 전환은 관리자 승인 후에만 이뤄집니다. [용어집](GLOSSARY.md) · [배포 절차](manual/gateway-management-cli.md#선택-기능-클라우드-배포)
+
 ## 저장소 구조
 
 | 경로 | 내용 |
@@ -13,7 +15,8 @@
 | `apps/starter-template/` | 로그인 프로필과 카운터를 제공하는 React + TypeScript + Vite 앱 스타터. 앱 설정·배포 스크립트와 [개발 플러그인](apps/starter-template/packages/gateway-dev/README.md)을 포함합니다. [README](apps/starter-template/README.md) |
 | `apps/starter-openai/` | 스타터 기반 샘플. `openai` SDK로 게이트웨이 경유 Azure OpenAI Responses API를 스트리밍 호출하는 챗봇입니다. [README](apps/starter-openai/README.md) |
 | `gateway/` | ACA 앱 매니저의 BFF/Gateway 서버. 앱 레지스트리와 관리 화면, Entra 로그인·세션, 앱 및 API 프록시를 담당합니다. [README](gateway/README.md) |
-| `gateway-cli/` | 개발 앱 조회·생성·부분 수정, 설정 다운로드를 위한 로컬 [gwctl 사용법](manual/gateway-management-cli.md) |
+| `gateway-cli/` | 개발 앱 조회·생성·부분 수정, 설정 동기화와 배포를 위한 로컬 [gwctl 사용법](manual/gateway-management-cli.md) |
+| `gateway-worker/` | 관리 앱의 ACA 준비·리비전 배포·승인·롤백을 실행하는 [Worker](manual/gateway-worker-guide.md) |
 | [`infra/`](infra/README.md) | 앱 매니저·레지스트리·정적 앱의 Bicep와 배포 참고 사항. 배포 현황은 로컬 [환경별 `deployments.md`](infra/environments/README.md)에서만 관리합니다. |
 | [`manual/`](manual/README.md) | 앱 준비부터 등록·로컬 개발·배포까지 읽는 순서와 문서별 요약 |
 | [`docs/`](docs/README.md) | 구현 계획·설계 명세·리서치 목록과 구현 상태 |

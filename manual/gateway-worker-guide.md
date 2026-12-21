@@ -128,7 +128,7 @@ node operator.mjs unlock orders --stopped maintenance.<UUID>
 1. **리비전 → 새로고침**으로 관측 시각·보호 사유를 확인합니다. PROD·STAGE·직전 PROD·최신·트래픽 또는 레이블 지정·첫 승인 전 초기 리비전은 제외합니다. 비활성 목록은 접혀 있습니다.
 2. 관리자는 **비활성화** 또는 **일괄 비활성화**로 확인한 이름만 즉시 처리합니다. 개발자는 조회만 가능합니다. 등록 변경 시 새 목록에서 다시 확인합니다. 작업당 최대 50개이며 처리 후 남은 대상을 다시 확인합니다.
 3. Gateway는 시작 시와 5분마다 성공한 전환과 일일 정리 시점을 확인합니다. Worker는 보호가 풀린 것을 처음 관측한 뒤 24시간부터 정리합니다. 다시 보호되면 시간을 초기화합니다. 최초 승인 후 보호가 풀린 Bootstrap은 대기하지 않습니다. 표시 시각은 실행 예약이 아닙니다.
-4. `deployments`에서 `deactivate`(관리자) 또는 `cleanup`(자동)의 작업 ID·요청자와 `workerStateJson.results`를 확인합니다. 일반 완료 작업의 보존 기간은 30일입니다. 일부 성공 후 실패할 수 있습니다. `DEACTIVATION_PENDING`이면 실제 활성 여부와 활동 로그를 대조하고 요청을 반복하지 마세요.
+4. `deployments`에서 `deactivate`(관리자) 또는 `cleanup`(자동)의 작업 ID·요청자와 `workerStateJson.results`를 확인합니다. 일반 완료 작업의 보존 기간은 30일입니다. 일부 성공 후 실패할 수 있습니다. `DEACTIVATION_PENDING`이면 Worker가 `needsOperator`로 보류하고 앱 잠금을 유지합니다. 실제 활성 여부와 활동 로그를 대조하고 요청을 반복하거나 잠금을 임의로 삭제하지 마세요.
 
 ## 관리 앱 삭제와 복구
 

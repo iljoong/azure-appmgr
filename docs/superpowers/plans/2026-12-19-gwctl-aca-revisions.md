@@ -21,12 +21,12 @@
 
 ### 2026-12-20 최종 리뷰 후속 과제 (운영 검증본에 미반영)
 
-- [ ] **높음 — 설정 저장과 삭제:** `gateway/src/deployments.mjs`에서 설정 쓰기가 5분을 넘어도 삭제가 예약을 인수하지 않도록 한다. 중단된 프로세스의 예약 복구와 느린 쓰기 경합을 두 인스턴스로 검증한다.
-- [ ] **높음 — 비활성화 미확정:** `gateway-worker/job.mjs`가 `DEACTIVATION_PENDING`을 실패로 종료하면 다음 자동 작업이 같은 대상을 다시 요청할 수 있다. 운영자 확인 전 재접수를 막고 다음 정리 주기까지 ARM 요청이 한 번인지 검증한다.
-- [ ] **중간 — 세션 취소:** `gateway/src/admin.mjs`에서 관리 앱 삭제 접수가 409·412로 거절될 때 개발 세션이 유지되도록 하고, 성공 시에는 접근 차단을 보장한다.
-- [ ] **중간 — 정리 시각:** `gateway-worker/job.mjs`에서 `stale` 복구 시 최초 비보호 시각이 초기화되어 정리가 지연된다. 동일 세대·대상과 보호 이력을 신뢰할 수 있는 경우에만 시각을 유지하도록 검토한다.
-- [ ] **낮음 — 배포 예시:** `manual/app-deployment-guide.md`의 플랫폼·Gateway 예시에 `deploymentCleanupApps` 전달을 추가한다. 현재는 재배포 시 기존 정리 허용 목록을 양쪽에 명시해야 한다.
-- [ ] **낮음 — Bicep 중복:** `infra/gateway.bicep`과 `infra/deployment-platform.bicep`의 정리 허용 목록 부분집합 검증을 공통화할지 검토한다.
+- [x] **설정 저장과 삭제:** 1분마다 예약을 갱신하고 만료 예약 인수 전 이전 ETag의 지연 쓰기를 차단한다. 두 인스턴스와 모의 Table로 느린 저장 및 중단 복구를 검증했다.
+- [x] **비활성화 미확정:** `DEACTIVATION_PENDING`을 `needsOperator`로 보류한다. 재전달과 다음 정리 주기까지 잠금 유지 및 ARM 요청 1회를 대역으로 확인했다.
+- [x] **세션 취소:** 삭제 거절(409·412) 시 세션 유지, 접수 성공 시 접근 차단을 로컬 서버에서 검증했다.
+- [x] **정리 시각:** `stale` 복구 시 세대·대상·보호 이력이 일치하는 경우에만 최초 비보호 시각을 유지한다.
+- [x] **배포 예시:** `manual/app-deployment-guide.md`의 플랫폼·Gateway 예시 모두 `deploymentCleanupApps=$cleanupApps`를 전달함을 확인했다.
+- [x] **Bicep 중복:** 독립 배포하는 두 진입점에서 각각 부분집합을 검증한다. 짧은 검증식을 위해 별도 모듈을 추가하지 않고 `infra/tests/deployment-infra.test.mjs`로 두 템플릿의 컴파일 결과를 함께 확인한다.
 
 ### 2026-12-20 · [인수 후 보완](../specs/2026-12-19-gwctl-aca-revisions-design.md#인수-후-보완-변경-작업-우선)
 

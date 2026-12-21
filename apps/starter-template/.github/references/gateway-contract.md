@@ -23,7 +23,7 @@
 ## 2. 앱 계약
 
 1. `/app/<app>/` base로 빌드합니다(`vite.config.ts`와 gateway-dev가 설정).
-2. API는 `api/<api>/...` **상대 경로**로 `src/gateway/client.ts`의 `apiFetch`에 넘깁니다. 앞에 `/`를 붙이면 앱 접두사를 벗어나 404가 됩니다. `apiFetch`는 `api/`로 시작하지 않는 경로를 거부하고, 통과한 경로를 앱 base(`import.meta.env.BASE_URL` = `/app/<app>/`)에 붙여 딥링크에서도 올바른 API를 호출합니다. 호출 함수는 `src/api/<api>.ts`에 `const BASE = 'api/<api>'` 패턴으로 추가하고, 응답 형식이 잘못되면 `ApiError` 502로 처리합니다.
+2. API는 `api/<api>/...` **상대 경로**로 `src/gateway/client.ts`의 `apiFetch`에 넘깁니다. 선행 `/`는 허용하지 않습니다. `appBase(location.pathname)`은 STAGE 딥링크에서도 `/app/<app>-stage/`를 유지하고, 그 외에는 빌드 시 지정한 `/app/<app>/`을 사용합니다. `import.meta.env.BASE_URL`만 사용하면 STAGE에서 PROD API 경로를 호출합니다. 호출 함수는 `src/api/<api>.ts`에 `const BASE = 'api/<api>'` 패턴으로 추가하고, 응답 형식이 잘못되면 `ApiError` 502로 처리합니다.
 3. 사용자 표시는 `GET /auth/me`(`getSession`), 로그아웃은 `POST /auth/logout` form입니다. 게이트웨이 자체 경로(`/auth/...`)만 절대 경로로 씁니다.
 4. 401 `AUTH_REQUIRED`(응답의 `loginUrl`)를 받으면 최상위 창을 `loginUrl`로 이동합니다. `loginUrl`은 `/`로 시작하는 상대 경로만 허용하고 아니면 `/auth/login?returnTo=...`로 대체합니다. 403 `CONSENT_REQUIRED`는 메시지로 표시합니다.
 5. 앱에는 token, secret, Azure CLI 의존성이 없고 쿠키도 쓰지 않습니다.

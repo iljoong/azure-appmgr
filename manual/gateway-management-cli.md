@@ -165,6 +165,8 @@ gwctl auth logout --profile test
 
 5. **STAGE를 확인합니다.** `succeeded` 뒤 개발자 페이지의 미리보기 또는 `previewUrl`(`/app/<앱 ID>-stage/`)에서 앱과 정적 자산·API를 확인합니다. 배포는 PROD 트래픽을 바꾸지 않습니다. 첫 관리자 승인 전에는 `/app/<앱 ID>/`가 열리지 않습니다. 승인 뒤에도 같은 앱 ID로 다음 STAGE를 배포합니다. 직전 운영본으로의 롤백은 관리자만 요청합니다.
 
+   기존 앱에서 STAGE API가 404이면 브라우저 네트워크 탭에서 `/app/<앱 ID>-stage/api/...`인지 확인합니다. `-stage`가 빠졌다면 [스타터의 `appBase`](../apps/starter-template/src/gateway/client.ts)를 참고해 기존 요청 메서드와 헤더는 유지한 채 경로 계산을 수정하고 다시 배포합니다. `apps sync`는 소스 코드를 업데이트하지 않습니다. STAGE 경로에서도 API에 `devUpstream`이 없으면 운영 백엔드를 공유합니다.
+
 `APP_MIGRATION_REQUIRED`이면 기존 연결이나 별칭 충돌을 운영자가 확인하고 [명시적으로 이관](gateway-worker-guide.md#기존-설치-이관)해야 합니다. `needsOperator` 등은 재접수하지 말고 운영자에게 배포 ID를 전달하세요. 토큰·SAS URL은 공유하지 않습니다.
 
 ## 로그인 및 권한 문제 확인
