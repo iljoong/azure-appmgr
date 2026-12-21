@@ -101,8 +101,10 @@ test('lost PUT response reconciles before build, then same-generation retry, app
   assert.equal(f.calls.filter(x => x === 'PUT').length, 1)
 })
 
-async function failedProbeFixture() {
-  const f = automaticFixture(), { createRevision, probe } = f.cloud
+async function failedProbeFixture(route = false) {
+  const f = automaticFixture(), { createRevision } = f.cloud
+  const method = route ? 'probeRoute' : 'probe'
+  const probe = f.cloud[method]
   f.cloud.createRevision = async (...args) => {
     await createRevision(...args)
     const { aca } = f
@@ -111,12 +113,12 @@ async function failedProbeFixture() {
     aca.template.containers[0].image = `${registry}/${app}@${digest}`
     aca.templateHash = 'deployed'
   }
-  f.cloud.probe = async () => { throw Error('probe') }
+  f.cloud[method] = async () => { throw Error('probe') }
   assert.equal(await f.first(), 'failed')
-  assert.equal(f.record.errorCode, 'REVISION_PROBE_FAILED')
+  assert.equal(f.record.errorCode, route ? 'ROUTE_PROBE_FAILED' : 'REVISION_PROBE_FAILED')
   f.prior = f.record
   f.bootstrap.readDeployment = async key => key === f.prior?.deploymentId ? f.prior : null
-  f.cloud.probe = probe
+  f.cloud[method] = probe
   const deploymentId = id.replace('1234', '9999')
   f.retry = () => f.execute('deploy', { autoPrepare: true, deploymentId, blobName: `${deploymentId}.tar.gz` })
   return f
@@ -131,7 +133,15 @@ test('fresh deployment after a failed revision probe reuses the pinned bootstrap
   assert.equal(f.calls.filter(c => c === 'PUT').length, 1)
 })
 
-test('probe retry requires matching failed deployment, revision, registration and pinned bootstrap', async () => {
+test('fresh deployment after a restored route probe failure reuses bootstrap without PUT', async () => {
+  const f = await failedProbeFixture(true)
+  assert.equal(f.aca.marker, `${f.prior.deploymentId}/restore`)
+  assert.equal(await f.retry(), 'succeeded', f.record.errorCode)
+  assert.equal(f.dev.release.bootstrapRevision, 'demo--bootstrap')
+  assert.deepEqual(f.calls.filter(c => ['PUT', 'switch', 'restore'].includes(c)), ['PUT', 'switch', 'restore', 'switch'])
+})
+
+for (const route of [false, true]) test(`${route ? 'route' : 'revision'} probe retry requires matching worker evidence and pinned bootstrap`, async () => {
   for (const corrupt of [
     f => { f.prior = null },
     f => { f.prior.status = 'needsOperator' },
@@ -139,7 +149,13 @@ test('probe retry requires matching failed deployment, revision, registration an
     f => { f.prior.workerState.generation = id },
     f => { f.prior.workerState.snapshot = 'other' },
     f => { f.prior.workerState.revision = false },
-    f => { f.prior.workerState.switch = true },
+    f => { f.prior.workerState.switch = !route },
+    f => { f.prior.workerState.restore = !route },
+    f => { f.prior.workerState.pending = 'restore' },
+    f => { f.prior.workerState.digest = `sha256:${'b'.repeat(64)}` },
+    f => { f.prior.workerState.traffic[1].revisionName = 'demo--other' },
+    f => { f.prior.errorCode = route ? 'REVISION_PROBE_FAILED' : 'ROUTE_PROBE_FAILED' },
+    f => { f.aca.marker = `${f.prior.deploymentId}/${route ? 'revision' : 'restore'}` },
     f => { f.prior.appEtag = 'other' },
     f => { f.dev.etag = 'other' },
     f => { f.aca.marker = `${id}/revision` },
@@ -152,7 +168,7 @@ test('probe retry requires matching failed deployment, revision, registration an
         ? { ready: true, image: 'wrong' } : read(r, n)
     }),
   ]) {
-    const f = await failedProbeFixture()
+    const f = await failedProbeFixture(route)
     corrupt(f)
     assert.equal(await f.retry(), 'needsOperator', String(corrupt))
     assert.equal(f.record.gatewayBuildRequested, undefined)

@@ -94,14 +94,18 @@ const deploymentRevision = (app, id) => `${app}--d${id.split('.')[1].replaceAll(
 async function verifyFailedRevision(record, aca, bootstrap, cloud) {
   const { app } = record
   const id = aca.marker?.split('/')[0]
+  const restored = aca.marker === `${id}/restore`
   requireThat(validId(id) && id.startsWith(`${app}.`) && id !== record.deploymentId &&
-    aca.marker === `${id}/revision` && aca.revision === deploymentRevision(app, id), 'TARGET_CHANGED')
+    (restored || aca.marker === `${id}/revision`) && aca.revision === deploymentRevision(app, id), 'TARGET_CHANGED')
   const prior = await bootstrap.readDeployment(id)
   const state = prior?.workerState
   requireThat(prior?.deploymentId === id && prior.app === app && prior.appEtag === record.appEtag &&
     prior.autoPrepare === true && prior.operation === 'deploy' && prior.status === 'failed' &&
-    prior.errorCode === 'REVISION_PROBE_FAILED' && state?.operation === 'deploy' &&
-    state.revision === true && !state.pending && !state.switch && !state.committing &&
+    state?.operation === 'deploy' && state.revision === true && !state.pending && !state.committing &&
+    (restored
+      ? prior.errorCode === 'ROUTE_PROBE_FAILED' && state.switch === true && state.restore === true
+      : prior.errorCode === 'REVISION_PROBE_FAILED' && !state.switch && !state.restore) &&
+    sameTraffic(state.traffic, trafficFor(`${app}--bootstrap`, null, aca.revision)) &&
     state.targetId === aca.id && state.generation === aca.generation && state.originalChange === aca.change &&
     state.snapshot === aca.snapshot && concrete(state.templateHash) && state.templateHash === aca.templateHash &&
     sameTraffic(state.original, aca.traffic) && validDigest(prior.digest) && state.digest === prior.digest, 'TARGET_CHANGED')

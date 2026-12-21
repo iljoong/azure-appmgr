@@ -46,6 +46,8 @@ PROD·STAGE가 `Provisioned/Activating`인 경우 다른 리비전의 정리는 
 
 `appmgr-change`는 마지막 라우팅 변경 ID다. 리비전 생성 시 유지하고 전환 시 `<deploymentId>/switch`로 갱신하며 복원 시 이전 값으로 되돌린다. `appmgr-operation`은 별도로 각 PATCH를 `<deploymentId>/revision`, `<deploymentId>/switch`, `<deploymentId>/restore`로 추적한다.
 
+자동 준비 후 최초 배포에서 리비전 검사가 실패하거나 경로 검사 실패 후 트래픽 복원이 확인되면 새 배포는 PUT 없이 재시도할 수 있다. 이전 실패 기록과 작업 태그, 등록 ETag, 세대, 스냅샷, 리비전 이미지와 고정된 bootstrap 트래픽이 일치하지 않으면 `needsOperator`로 보류한다.
+
 대상은 앱 ID와 이름이 같은 **기존 내부 ACA 하나**다. `Multiple`과 특정 리비전 100% 고정이 필요하다. 미존재·`latestRevision` 자동 전환·리소스 ID 불일치는 자동 생성이나 인수로 해결하지 않는다. 전환 전에 [기존 작업 배출과 앱별 이관](../manual/gateway-worker-guide.md#기존-설치-이관)을 완료한다.
 
 STAGE 배포는 현재 앱 멤버인 `requesterOid`만 가능하며 관리자도 예외가 아니다. 검증한 리비전을 `/app/{app}-stage/`에서 확인한다. 배포만으로 PROD 트래픽을 바꾸지 않는다. `/app/{app}/` 게시 승인과 직전 운영본 롤백은 관리자만 요청한다. 첫 승인 전 운영 경로는 열지 않는다.
