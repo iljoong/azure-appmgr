@@ -1,6 +1,6 @@
 # gwctl 개발 앱 클라우드 배포 구현 계획
 
-상태: **신뢰 팀용 배포 경로 구현, 기본 비활성**. 등록된 개발 앱은 [`gwctl apps deploy`](../../../manual/gateway-management-cli.md#선택-기능-클라우드-배포)로 커밋 소스를 제출한다. Gateway가 고정 ACR Task에 빌드를 요청하고 작업자가 이미지 digest와 후보 ACA를 확인한 뒤 Gateway 연결을 바꾼다. 게시·승격은 배포와 별개다. [현행 설계](../specs/2026-12-13-gwctl-cloud-app-deployment-design.md) · [공용 그룹 전환 및 폐기 절차](../../../infra/README.md#개발-앱-공용-그룹-전환).
+상태: **대체됨 · 보관용**. 아래 내용은 이전 후보 배포 방식의 기록이다. [고정 ACA 구현 계획](2026-12-19-gwctl-aca-revisions.md)과 [이관 절차](../../../manual/gateway-worker-guide.md#기존-설치-이관)를 따른다.
 
 **검증 범위:** 작업자 테스트는 이전 그룹의 활성 슬롯을 보존하면서 새 후보가 검증되면 연결이 바뀌고, 검증에 실패하면 기존 연결이 유지되는지 확인한다. Bicep 컴파일은 템플릿 검증이며 Azure 권한 검증이 아니다. 빈 큐에서 Job이 성공해도 새 그룹에서의 빌드·이미지 pull·앱 접속이 입증되지는 않는다. 실제 배포 여부와 운영자 확인 결과는 Git에 포함하지 않는 [환경별 `deployments.md`](../../../infra/environments/README.md)에서 구분한다.
 

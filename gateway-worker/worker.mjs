@@ -1,20 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { pilotApp, provisionPilot } from './pilot.mjs'
-
 export const terminal = new Set(['succeeded', 'failed', 'needsOperator', 'expired'])
 export const fail = code => Object.assign(new Error(code), { safeCode: code })
 const requireThat = (ok, code) => { if (!ok) throw fail(code) }
-function rootOrigin(value) {
-  // Inspect the raw syntax first: URL parsing erases "/./", empty "?" and fragments.
-  requireThat(typeof value === 'string' && !/\s/.test(value) &&
-    /^https:\/\/[a-z0-9.-]+(?::[0-9]+)?\/?$/i.test(value), 'UPSTREAM_CONFLICT')
-  try { return new URL(value).origin } catch { throw fail('UPSTREAM_CONFLICT') }
-}
-const optionalOrigin = value => value == null ? null : rootOrigin(value)
-const pinned = revisionName => [{ revisionName, weight: 100 }]
-const eqTraffic = (a, b) => a?.length === 1 && b?.length === 1 && a[0].weight === 100 &&
-  b[0].weight === 100 && !a[0].label && !b[0].label &&
-  (a[0].latestRevision === true ? b[0].latestRevision === true : a[0].revisionName === b[0].revisionName && !b[0].latestRevision)
 export const validDigest = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value)
 export const validId = id => typeof id === 'string' &&
   /^[a-z0-9][a-z0-9-]{1,30}\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
@@ -26,271 +14,384 @@ export function resultDigest(result, { run, app, registry, published }) {
   return published
 }
 
-export async function runDeployment({ record, save, guard, authorize, target, claimTarget, link, cloud,
-  pause = () => sleep(5000), polls = 240 }) {
-  if (terminal.has(record.status) || record.status === 'awaitingUpload') return
-  const { deploymentId: id, app } = record
-  let state = structuredClone(record.workerState ?? {})
-  const revision = `${app}--d${id.split('.')[1]?.replaceAll('-', '').slice(0, 20)}`
-  let targetId
-  const persist = async (delta, patch = {}) => {
-    const next = { ...state, ...delta }
+const revisionFor = (app, name) => typeof name === 'string' && name.startsWith(`${app}--`) && /^[a-z0-9][a-z0-9-]*$/.test(name.slice(app.length + 2))
+const concrete = value => typeof value === 'string' && value.length && !/[\s*]/.test(value)
+const trafficFor = (base, prod, stage) => [
+  { revisionName: prod ?? base, weight: 100, ...(prod && { label: 'prod' }) },
+  ...(stage && stage !== prod ? [{ revisionName: stage, weight: 0, label: 'stage' }] : []),
+]
+const sameTraffic = (actual, desired) => Array.isArray(actual) && actual.length === desired.length && desired.every(want =>
+  actual.some(t => (t.latestRevision == null || t.latestRevision === false) && t.weight === want.weight &&
+    t.revisionName === want.revisionName && (t.label ?? undefined) === want.label))
+
+export function matchesRelease(aca, release) {
+  const base = release?.prodRevision ?? release?.bootstrapRevision
+  return !!base && !!release.stageRevision && release.resourceId === aca.id && release.generation === aca.generation &&
+    release.change === aca.change && sameTraffic(aca.traffic, trafficFor(base, release.prodRevision, release.stageRevision))
+}
+
+function firstApproval(json) {
+  let policy
+  try { policy = JSON.parse(json) } catch { throw fail('INVALID_PROMOTION') }
+  requireThat(policy && Object.keys(policy).length === 3 && ['all', 'members'].includes(policy.access) &&
+    typeof policy.enabled === 'boolean' && Array.isArray(policy.members) && policy.members.every(m =>
+      typeof m === 'string' ? m.trim() : typeof m?.oid === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(m.oid) &&
+        (m.upn === null || (typeof m.upn === 'string' && /^[^@\s,;]+@[^@\s,;]+$/.test(m.upn))) && Object.keys(m).length === 2), 'INVALID_PROMOTION')
+  return policy
+}
+
+export function publication({ app, displayName = app, description = '', icon = 'auto', iconColor = 'auto', apis = [] }) {
+  return { displayName, description, icon, iconColor, apis: [...apis] }
+}
+
+function planRelease(record, row, aca, revision) {
+  const { app, operation, targetRevision } = record
+  const { etag, release = {}, ...development } = row
+  const { prodRevision: prod, stageRevision: stage, previousRevision: previous } = release
+  const base = aca.traffic?.find(t => t.weight === 100)?.revisionName
+  requireThat(!release.resourceId || release.resourceId === aca.id, 'TARGET_CHANGED')
+  requireThat(row.stage === 'dev' ? row.staticUpstream == null && !prod && !previous : row.stage === 'live' &&
+    [aca.upstream, `${aca.upstream}/`].includes(row.staticUpstream) && release.development && revisionFor(app, prod) && stage, 'UPSTREAM_CONFLICT')
+  requireThat(revisionFor(app, base) && (!stage || (revisionFor(app, stage) && validDigest(release.stageDigest) &&
+    release.stageUpstream === (stage === prod ? aca.upstream : aca.stageUpstream))) &&
+    (!previous || (revisionFor(app, previous) && previous !== prod)) &&
+    sameTraffic(aca.traffic, trafficFor(base, prod, stage)), 'UNSAFE_TRAFFIC')
+  const next = { ...release, generation: aca.generation, resourceId: aca.id, prodRevision: prod ?? null, previousRevision: previous ?? null,
+    development: prod ? release.development : development }
+  if (!prod) next.bootstrapRevision = base
+  const delta = { release: next }
+  const draft = publication(next.development)
+  next.change = `${record.deploymentId}/switch`
+  if (operation === 'deploy') {
+    requireThat(![base, stage, previous].includes(revision), 'REVISION_COLLISION')
+    next.stageRevision = revision
+    next.stageSettings = draft
+    next.reviewedDraft = draft
+  } else {
+    requireThat(record.requesterAdmin === true && revisionFor(app, targetRevision) && targetRevision !== prod &&
+      targetRevision === (operation === 'promote' ? stage : previous), 'INVALID_PROMOTION')
+    if (!prod) Object.assign(delta, firstApproval(record.promotionJson), { stage: 'live', staticUpstream: aca.upstream })
+    else requireThat(record.promotionJson == null, 'INVALID_PROMOTION')
+    const settings = operation === 'promote' ? release.stageSettings : release.previousSettings
+    requireThat(settings && (operation !== 'promote' || JSON.stringify(draft) === JSON.stringify(release.reviewedDraft)), 'SETTINGS_CHANGED')
+    Object.assign(delta, publication(settings))
+    next.previousSettings = prod ? publication(row) : null
+    if (stage === targetRevision && prod) {
+      next.stageSettings = next.previousSettings
+      next.reviewedDraft = draft
+    }
+    next.transitionId = record.deploymentId
+    next.previousRevision = prod ?? null
+    next.prodRevision = targetRevision
+    next.stageRevision = stage === targetRevision && prod ? prod : stage
+  }
+  next.stageUpstream = next.stageRevision === next.prodRevision ? aca.upstream : aca.stageUpstream
+  return { delta, traffic: trafficFor(base, next.prodRevision, next.stageRevision), base }
+}
+
+const deploymentRevision = (app, id) => `${app}--d${id.split('.')[1].replaceAll('-', '').slice(0, 20)}`
+
+async function verifyFailedRevision(record, aca, bootstrap, cloud) {
+  const { app } = record
+  const id = aca.marker?.split('/')[0]
+  const restored = aca.marker === `${id}/restore`
+  requireThat(validId(id) && id.startsWith(`${app}.`) && id !== record.deploymentId &&
+    (restored || aca.marker === `${id}/revision`) && aca.revision === deploymentRevision(app, id), 'TARGET_CHANGED')
+  const prior = await bootstrap.readDeployment(id)
+  const state = prior?.workerState
+  requireThat(prior?.deploymentId === id && prior.app === app && prior.appEtag === record.appEtag &&
+    prior.autoPrepare === true && prior.operation === 'deploy' && prior.status === 'failed' &&
+    state?.operation === 'deploy' && state.revision === true && !state.pending && !state.committing &&
+    (restored
+      ? prior.errorCode === 'ROUTE_PROBE_FAILED' && state.switch === true && state.restore === true
+      : prior.errorCode === 'REVISION_PROBE_FAILED' && !state.switch && !state.restore) &&
+    sameTraffic(state.traffic, trafficFor(`${app}--bootstrap`, null, aca.revision)) &&
+    state.targetId === aca.id && state.generation === aca.generation && state.originalChange === aca.change &&
+    state.snapshot === aca.snapshot && concrete(state.templateHash) && state.templateHash === aca.templateHash &&
+    sameTraffic(state.original, aca.traffic) && validDigest(prior.digest) && state.digest === prior.digest, 'TARGET_CHANGED')
+  const image = `${cloud.registry}/${app}@${prior.digest}`
+  const latest = await cloud.revision(record, aca.revision)
+  requireThat(latest?.ready && latest.image === image && aca.template.containers[0].image === image, 'TARGET_CHANGED')
+}
+
+async function prepareApp({ record, targetId, state, cloud, bootstrap, permitted, guard, poll }) {
+  const { app, deploymentId, appEtag } = record
+  const image = cloud.bootstrapImage, revision = `${app}--bootstrap`
+  const observe = () => cloud.app(record, { provisioning: true })
+  let intent = await bootstrap.read()
+  if (state.targetId) requireThat(intent?.status === 'ready' && intent.generation === state.generation &&
+    state.targetId === targetId, 'TARGET_CHANGED')
+  if (!intent) {
+    requireThat(await observe() === null, 'TARGET_CHANGED')
+    await permitted()
+    // Only the successful inserter may issue PUT. Even a crash before the send is read-only on recovery.
+    intent = await bootstrap.create({ generation: `${app}.${randomUUID()}`, targetId, image })
+    requireThat(await observe() === null, 'TARGET_CHANGED')
+    await permitted()
     await guard()
-    // A failed CAS must stop the runner, not enter compensation under the stale lease.
-    try { await save({ ...patch, workerState: next }) } catch { throw fail('LEASE_LOST') }
-    state = next
+    try { await cloud.createApp(record, intent.generation) } catch (error) {
+      if (error.safeCode && error.safeCode !== 'REMOTE_INDETERMINATE') throw error
+    }
   }
-  const permitted = async () => { await guard(); return authorize(record) }
-  const owned = async (allowMissing = false) => {
-    const mapping = await target(app)
-    requireThat((mapping?.resourceId === targetId && validId(mapping.originDeploymentId) &&
-      mapping.originDeploymentId.split('.')[0] === app && (!state.origin || state.origin === mapping.originDeploymentId)) ||
-      (allowMissing && !mapping), 'TARGET_NOT_OWNED')
-    return mapping
+  const { generation, status } = intent
+  requireThat(intent.appEtag === appEtag && intent.targetId === targetId && intent.image === image &&
+    validId(generation) && generation.startsWith(`${app}.`) && validId(intent.deploymentId) &&
+    intent.deploymentId.startsWith(`${app}.`) && (status === 'ready' ||
+      (status === 'provisioning' && intent.deploymentId === deploymentId)), 'TARGET_CHANGED')
+  if (record.status !== 'queued') return
+  const aca = await poll(async () => {
+    const value = await observe()
+    if (!value?.ready) return null
+    const { template } = value
+    requireThat(value.id === targetId && concrete(value.snapshot) && value.generation === generation &&
+      value.change === `${generation}/bootstrap` && value.revision === `${app}--${template?.revisionSuffix}` &&
+      template.scale?.minReplicas === 1 && template.scale.maxReplicas === 2 &&
+      sameTraffic(value.traffic, trafficFor(revision)), 'TARGET_CHANGED')
+    if (!value.readyRevision) return null
+    requireThat(value.readyRevision === value.revision, 'TARGET_CHANGED')
+    if (value.revision === revision) {
+      requireThat(template.containers[0].image === image, 'TARGET_CHANGED')
+    } else {
+      requireThat(status === 'ready', 'TARGET_CHANGED')
+      await verifyFailedRevision(record, value, bootstrap, cloud)
+    }
+    const pinned = await cloud.revision(record, revision)
+    if (!pinned?.ready) return null
+    requireThat(pinned.image === image, 'TARGET_CHANGED')
+    return value
+  })
+  await permitted()
+  if (status === 'provisioning') await bootstrap.ready(intent)
+  return aca
+}
+
+export async function runDeployment({ record, save, guard, authorize, commit, cloud, bootstrap, drain, pause = () => sleep(5000), polls = 240 }) {
+  if (terminal.has(record.status) || record.status === 'awaitingUpload') return
+  const { deploymentId: id, app, operation, status } = record
+  const state = structuredClone(record.workerState ?? {})
+  const deploy = operation === 'deploy'
+  const rollback = operation === 'rollback'
+  let preparing = false
+  const persist = async (delta, patch = {}) => {
+    await guard()
+    Object.assign(state, delta)
+    try { await save({ ...patch, workerState: { ...state } }) } catch { throw fail('LEASE_LOST') }
   }
-  const poll = async (fn, delayMissing = true) => {
-    for (let n = 0; n < polls; n++) {
+  const permitted = async () => {
+    await guard()
+    const row = await authorize(record)
+    requireThat(row?.etag === record.appEtag && concrete(row.etag), 'APP_NOT_AUTHORIZED')
+    return row
+  }
+  const poll = async fn => {
+    for (let i = 0; i < polls; i++) {
       await guard()
       const value = await fn()
       if (value) return value
-      if (!delayMissing || n + 1 === polls) break
-      await pause()
+      if (i + 1 < polls) await pause()
     }
     throw fail('REMOTE_INDETERMINATE')
   }
-  const mutation = async (name, action, confirm, delta, options = {}) => {
-    await persist({ pending: name })
-    await permitted()
-    await owned(options.newTarget)
-    let responseLost = false
-    try { await action() } catch (e) {
-      if (e.safeCode && e.safeCode !== 'REMOTE_INDETERMINATE') throw e
-      responseLost = true
-    }
-    const observed = await poll(async () => {
-      const current = await confirm()
-      return current?.change === `${id}/${name}` && current.origin === state.origin && current
+  const current = async () => {
+    const aca = await cloud.app(record)
+    requireThat(aca?.id === cloud.targetId(app) && concrete(aca.snapshot), 'UNSAFE_TARGET')
+    if (state.targetId) requireThat(aca.generation === state.generation &&
+      aca.upstream === state.upstream && aca.stageUpstream === state.stageUpstream, 'TARGET_CHANGED')
+    return aca
+  }
+  const verifyRevision = async (name, digest, expectedChange) => {
+    const rev = await poll(async () => {
+      const value = await cloud.revision(record, name)
+      if (rollback && !value) throw fail('REVISION_UNAVAILABLE')
+      if (rollback && value.active === false) {
+        requireThat(!cloud.automatic?.(app) && cloud.activate && !state.switch && !state.pending &&
+          value.image === `${cloud.registry}/${app}@${digest}`, 'REVISION_UNAVAILABLE')
+        if (!state.activating) {
+          const before = await current()
+          requireThat(expectedChange && before.ready && before.change === expectedChange && before.snapshot === state.snapshot &&
+            sameTraffic(before.traffic, state.original), 'TARGET_CHANGED')
+          await persist({ activating: name })
+          await permitted()
+          await cloud.activate(record, name, state.snapshot)
+        }
+        return null
+      }
+      return value?.ready && value
     })
-    await persist({ ...delta(observed), ...(responseLost && name === 'switch' && { reconciledSwitch: true }), pending: null })
-    return observed
+    const prefix = `${cloud.registry}/${app}@`
+    const found = rev.image?.startsWith(prefix) && rev.image.slice(prefix.length)
+    requireThat(validDigest(found) && (!digest || digest === found), 'IMAGE_MISMATCH')
+    return found
   }
-  const appNow = async () => {
-    const current = await cloud.app(record)
-    return current && { ...current, upstream: rootOrigin(current.upstream) }
+  // Persist intent before PATCH. A redelivery can only observe the original change, never reissue it.
+  const mutate = async (step, action, matches) => {
+    if (!state.pending) {
+      await persist({ pending: step })
+      await permitted()
+      try { await action() } catch (e) {
+        if (e.safeCode && e.safeCode !== 'REMOTE_INDETERMINATE') throw e
+      }
+    }
+    requireThat(state.pending === step, 'REMOTE_INDETERMINATE')
+    const observed = await poll(async () => {
+      const aca = await current()
+      if (!aca.ready || aca.marker !== `${id}/${step}`) return null
+      requireThat(step === 'revision' || aca.templateHash === state.templateHash, 'TARGET_CHANGED')
+      requireThat(aca.change === (step === 'switch' ? aca.marker : state.originalChange) && matches(aca), 'TARGET_CHANGED')
+      return aca
+    })
+    await persist({ pending: null, [step]: true, snapshot: observed.snapshot, templateHash: observed.templateHash })
   }
-  const trafficIs = async desired => {
-    const current = await appNow()
-    return current?.id === targetId && current.etag && eqTraffic(current.traffic, desired) ? current : null
-  }
-  const checkCandidate = async () => {
-    const candidate = await cloud.revision(record, revision)
-    if (!candidate?.ready) return null
-    requireThat(candidate.image === `${cloud.registry}/${app}@${state.digest}`, 'IMAGE_MISMATCH')
-    return candidate
+  const restore = () => mutate('restore', () => cloud.traffic(record, state.original, state.snapshot, 'restore', state.originalChange),
+    aca => sameTraffic(aca.traffic, state.original))
+  const checkSwitch = async () => {
+    const aca = await current()
+    requireThat(aca.ready && aca.snapshot === state.snapshot && aca.change === `${id}/switch` &&
+      sameTraffic(aca.traffic, state.traffic), 'TARGET_CHANGED')
   }
   try {
-    requireThat(validId(id) && id.split('.')[0] === app && record.blobName === `${id}.tar.gz`, 'INVALID_DEPLOYMENT')
-    requireThat(typeof record.sourceEtag === 'string' && /^"0x[a-f0-9]+"$/i.test(record.sourceEtag), 'INVALID_SOURCE')
-    if (state.upstream !== undefined) state.upstream = rootOrigin(state.upstream)
-    if (state.priorUpstream !== undefined) state.priorUpstream = optionalOrigin(state.priorUpstream)
-    requireThat(/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(app), 'UNSUPPORTED_APP_NAME')
-    const status = record.status
-    requireThat((status === 'queued' && !state.submitted && !record.runId) ||
-      (status === 'building' && state.submitted) ||
-      (['deploying', 'verifying', 'linking'].includes(status) && state.submitted &&
-        state.runId === record.runId && validDigest(state.digest) && state.digest === record.digest), 'REMOTE_INDETERMINATE')
-    if (cloud.pilot) {
-      requireThat(app === pilotApp || (cloud.trustedApps && app !== 'ikgw-build-input'), 'NOT_PILOT_APP')
-      requireThat(!state.rollbackIntent && (state.pilotVersion === 1 || (status === 'queued' && !Object.keys(state).length)), 'REMOTE_INDETERMINATE')
-      const row = await permitted()
-      if (!state.pilotVersion) {
-        const prior = optionalOrigin(row.staticUpstream)
-        const marker = row.candidateDeploymentId
-        requireThat(prior ? validId(marker) && marker.split('.')[0] === app && marker !== id &&
-          cloud.pilot.address(marker).upstream === prior : !marker, 'UPSTREAM_CONFLICT')
-        requireThat(row.etag && row.etag !== '*', 'UPSTREAM_CONFLICT')
-        const keys = ['target', 'target-alt']
-        const slots = await Promise.all(keys.map(key => target(app, key)))
-        const occupied = slots.filter(Boolean)
-        requireThat(marker ? occupied.length === 1 && occupied[0].originDeploymentId === marker &&
-          cloud.pilot.matchesPriorTarget(marker, occupied[0].resourceId) : !occupied.length, 'PILOT_SLOT_OCCUPIED')
-        await persist({ pilotVersion: 1, slotKey: keys[slots.findIndex(s => !s)],
-          beforeUrl: prior, beforeMarker: marker ?? null, beforeEtag: row.etag })
+    requireThat(validId(id) && id.split('.')[0] === app && ['deploy', 'promote', 'rollback'].includes(operation), 'INVALID_DEPLOYMENT')
+    const revision = deploymentRevision(app, id)
+    const targetId = cloud.targetId(app)
+    const row = await permitted()
+    const first = !!cloud.automatic?.(app) && !row.release
+    requireThat(first === (record.autoPrepare === true) &&
+      (!first || (deploy && row.stage === 'dev' && row.staticUpstream == null)), 'APP_NOT_AUTHORIZED')
+    if (deploy) requireThat(record.blobName === `${id}.tar.gz` && /^"0x[a-f0-9]+"$/i.test(record.sourceEtag), 'INVALID_SOURCE')
+    if (!state.targetId) requireThat(status === 'queued' && !Object.keys(state).length && !record.runId, 'REMOTE_INDETERMINATE')
+    let prepared
+    if (first) {
+      preparing = true
+      prepared = await prepareApp({ record, targetId, state, cloud, bootstrap, permitted, guard, poll })
+      if (prepared && state.targetId) requireThat(prepared.snapshot === state.snapshot, 'TARGET_CHANGED')
+      preparing = false
+    }
+    if (!state.targetId) {
+      const aca = prepared ?? await current()
+      requireThat(aca.ready, 'UNSAFE_TARGET')
+      requireThat(validId(aca.generation) && aca.generation.startsWith(`${app}.`) && (row.release
+        ? matchesRelease(aca, row.release)
+        : deploy && aca.change === `${aca.generation}/bootstrap`), 'TARGET_CHANGED')
+      const { traffic, base } = planRelease(record, row, aca, revision)
+      if (!rollback && !first) {
+        const pinned = await cloud.revision(record, base)
+        requireThat(pinned?.ready, 'UNSAFE_TRAFFIC')
+        if (row.release?.prodRevision) requireThat(validDigest(row.release.prodDigest) &&
+          pinned.image === `${cloud.registry}/${app}@${row.release.prodDigest}`, 'TARGET_CHANGED')
       }
-      requireThat(['target', 'target-alt'].includes(state.slotKey), 'REMOTE_INDETERMINATE')
-    } else targetId = cloud.targetId(app)
-    await permitted()
-    if (state.pending) {
-      // Only a mutation uniquely stamped by this deployment may be recognized after a crash.
-      // An absent or contradictory stamp is not permission to issue the write again.
-      const step = state.pending
-      const current = await appNow()
-      const mapping = await owned(step === 'candidate' && state.isNew)
-      requireThat(current?.etag && current.id === targetId && current.change === `${id}/${step}` &&
-        current.origin === (state.isNew ? id : mapping?.originDeploymentId), 'REMOTE_INDETERMINATE')
-      if (step === 'candidate') {
-        requireThat(current.revision === revision && (state.isNew || eqTraffic(current.traffic, pinned(state.oldRevision))) &&
-          await poll(checkCandidate), 'REMOTE_INDETERMINATE')
-        await persist({ pending: null, candidate: true, upstream: current.upstream, expectedEtag: current.etag })
-      } else if (step === 'switch' || step === 'pin') {
-        requireThat(eqTraffic(current.traffic, pinned(step === 'switch' ? revision : state.oldRevision)), 'REMOTE_INDETERMINATE')
-        await persist({ pending: null, [step === 'switch' ? 'switched' : 'pinned']: true,
-          reconciledSwitch: step === 'switch', expectedEtag: current.etag })
-      } else throw fail('REMOTE_INDETERMINATE')
+      await persist({ targetId, operation, original: aca.traffic, traffic, snapshot: aca.snapshot,
+        generation: aca.generation, originalChange: aca.change, templateHash: aca.templateHash,
+        upstream: aca.upstream, stageUpstream: aca.stageUpstream })
     }
-    if (!state.runId) {
-      const recovery = Boolean(state.submitted)
-      if (!recovery) {
-        // The deterministic taskRun resource name permits GET recovery. PUT is never retried.
-        requireThat(!await cloud.findRun(record, { preflight: true }), 'RUN_COLLISION')
-        await persist({ submitted: true, ...(cloud.gatewayBuild && { gatewayBuild: true }) },
-          { status: 'building', ...(cloud.gatewayBuild && { gatewayBuildRequested: true }) })
-        await permitted()
-        if (!state.gatewayBuild) {
-          try { await cloud.startRun(record) } catch { /* reconcile from ARM, never resubmit */ }
-        }
-      }
-      const runId = await poll(() => cloud.findRun(record), !recovery || state.gatewayBuild)
-      requireThat(typeof runId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/.test(runId), 'REMOTE_INDETERMINATE')
-      await persist({ runId }, { runId })
-    }
-    if (!state.digest) {
-      const run = await poll(async () => {
-        const r = await cloud.getRun(record, state.runId)
-        requireThat(r?.runId === state.runId, 'RUN_MISMATCH')
-        if (['Queued', 'Started', 'Running'].includes(r.status)) return null
-        if (['Failed', 'Canceled', 'Cancelled', 'Error', 'Timeout', 'TimedOut'].includes(r.status)) throw fail('BUILD_FAILED')
-        requireThat(r.status === 'Succeeded', 'REMOTE_INDETERMINATE')
-        return r
-      })
-      const digest = resultDigest(run, { run: state.runId, app, registry: cloud.registry, published: await cloud.publishedDigest(app, state.runId) })
-      await persist({ digest }, { status: 'deploying', digest })
-    }
-    if (cloud.pilot) {
-      await permitted()
-      const dest = cloud.pilot.address(id)
-      let slot = await target(app, state.slotKey)
-      if (!slot && !state.reserved) { await claimTarget(app, dest.id, state.slotKey); slot = await target(app, state.slotKey) }
-      requireThat(slot?.resourceId === dest.id && slot.originDeploymentId === id, 'PILOT_SLOT_OCCUPIED')
-      if (!state.reserved) await persist({ reserved: true })
-      await provisionPilot({ record, pilot: cloud.pilot, state: { ...state }, persist, permitted, poll, target, link })
+    requireThat(state.targetId === targetId && validId(state.generation) && concrete(state.snapshot) &&
+      state.operation === operation && !state.committing &&
+      ['queued', 'building', 'deploying', 'verifying', 'linking'].includes(status), 'REMOTE_INDETERMINATE')
+    const { delta, traffic } = planRelease(record, row, { ...state, id: targetId, traffic: state.original }, revision)
+    requireThat(sameTraffic(state.traffic, traffic), 'REMOTE_INDETERMINATE')
+    if (state.pending === 'restore' || state.restore) {
+      requireThat(state.switch && status === 'linking', 'REMOTE_INDETERMINATE')
+      if (state.pending === 'restore') await restore()
+      const restored = await current()
+      requireThat(restored.ready && restored.snapshot === state.snapshot && restored.marker === `${id}/restore` &&
+        restored.change === state.originalChange && sameTraffic(restored.traffic, state.original), 'TARGET_CHANGED')
+      await persist({}, { status: 'failed', errorCode: 'ROUTE_PROBE_FAILED' })
       return
     }
-    if (!state.planned) {
-      const row = await permitted()
-      const current = await appNow()
-      const mapping = await owned(!current)
-      requireThat(Boolean(current) === Boolean(mapping), 'TARGET_NOT_OWNED')
-      const priorUpstream = optionalOrigin(row.staticUpstream)
-      requireThat(!priorUpstream || current?.upstream === priorUpstream, 'UPSTREAM_CONFLICT')
-      const old = current?.traffic?.[0]
-      const oldRevision = old?.latestRevision ? current.revision : old?.revisionName
-      if (current) {
-        requireThat(current.id === targetId && current.etag && validId(mapping?.originDeploymentId) &&
-          mapping.originDeploymentId.split('.')[0] === app && current.origin === mapping.originDeploymentId &&
-          oldRevision && oldRevision !== revision &&
-          eqTraffic(current.traffic, [old]) && (await cloud.revision(record, oldRevision))?.ready, 'UNSAFE_TRAFFIC')
-      }
-      await persist({ planned: true, isNew: !current, origin: mapping?.originDeploymentId ?? id, originalTraffic: current?.traffic ?? [], oldRevision,
-        expectedEtag: current?.etag, priorUpstream, priorRegistryEtag: row.etag })
-    }
-    if (!state.isNew && !state.pinned) {
-      const desired = pinned(state.oldRevision)
-      if (eqTraffic(state.originalTraffic, desired)) await persist({ pinned: true })
-      else await mutation('pin', () => cloud.traffic(record, desired, state.expectedEtag, 'pin'), () => trafficIs(desired),
-        cur => ({ pinned: true, expectedEtag: cur.etag }))
-    }
-    if (!state.candidate) {
-      const old = state.isNew ? null : pinned(state.oldRevision)
-      await mutation('candidate', async () => {
-        const cur = await appNow()
-        requireThat(state.isNew ? !cur && !await target(app) : cur?.etag === state.expectedEtag &&
-          eqTraffic(cur.traffic, old), 'TARGET_CHANGED')
-        await cloud.candidate(record, state.digest, revision, old, state.expectedEtag)
-      }, async () => {
-        const cur = await appNow()
-        return cur?.id === targetId && cur.etag && (!state.isNew || cur.origin === id) &&
-          cur.revision === revision && (!old || eqTraffic(cur.traffic, old)) && cur
-      }, cur => ({ candidate: true, expectedEtag: cur.etag, upstream: cur.upstream }), { newTarget: state.isNew })
-    }
-    if (state.isNew && !state.mapped) {
-      await permitted()
-      const map = await owned(true), cur = await appNow()
-      requireThat(cur?.id === targetId && cur.origin === id && cur.revision === revision &&
-        cur.etag === state.expectedEtag, 'TARGET_CHANGED')
-      if (!map) await claimTarget(app, targetId)
-      await owned()
-      await persist({ mapped: true })
-    }
-    if (!state.verified) {
-      await persist({}, { status: 'verifying' })
-      await poll(checkCandidate)
-      try { await cloud.probe(record, revision) } catch { throw fail('CANDIDATE_PROBE_FAILED') }
-      await persist({ verified: true }, { status: 'linking' })
-    }
-    if (!state.switched) {
-      const desired = pinned(revision)
-      const current = await appNow()
-      requireThat(current?.etag === state.expectedEtag && (state.isNew || eqTraffic(current.traffic, pinned(state.oldRevision))), 'TARGET_CHANGED')
-      requireThat(await checkCandidate(), 'CANDIDATE_FAILED')
-      const row = await permitted()
-      const upstream = optionalOrigin(row.staticUpstream)
-      requireThat(!upstream || upstream === state.upstream, 'UPSTREAM_CONFLICT')
-      if (eqTraffic(current.traffic, desired)) await persist({ switched: true })
-      else await mutation('switch', () => cloud.traffic(record, desired, state.expectedEtag, 'switch'), () => trafficIs(desired),
-        cur => ({ switched: true, expectedEtag: cur.etag }))
-    }
-    if (!state.linked) {
-      await owned()
-      const row = await permitted()
-      const upstream = optionalOrigin(row.staticUpstream)
-      if (upstream !== state.upstream) {
-        requireThat(!upstream && row.etag === state.priorRegistryEtag && !state.priorUpstream, 'UPSTREAM_CONFLICT')
-        await persist({ pending: 'link' })
+    const next = delta.release
+    if (deploy) {
+      if (!state.submitted) {
+        requireThat(status === 'queued' && !await cloud.findRun(record, { preflight: true }), 'RUN_COLLISION')
         await permitted()
-        await owned()
-        let linkEtag
-        try { linkEtag = await link(record, state.upstream, row.etag) } catch (e) {
-          if (e.statusCode !== 412 && e.safeCode !== 'UPSTREAM_CONFLICT') throw e
-          await persist({ pending: null })
-          throw fail('UPSTREAM_CONFLICT')
-        }
-        requireThat(linkEtag && linkEtag !== '*', 'REMOTE_INDETERMINATE')
-        await persist({ linked: true, linkEtag, pending: null })
-      } else await persist({ linked: true })
+        await persist({ submitted: true }, { status: 'building', gatewayBuildRequested: true })
+      } else requireThat(record.gatewayBuildRequested === true && state.runId === record.runId && state.digest === record.digest &&
+        (status === 'building' ? !state.digest : state.runId && validDigest(state.digest)) &&
+        (!state.runId || /^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/.test(state.runId)),
+        'REMOTE_INDETERMINATE')
+      if (!state.runId) {
+        const runId = await poll(() => cloud.findRun(record))
+        requireThat(typeof runId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/.test(runId), 'RUN_MISMATCH')
+        await persist({ runId }, { runId })
+      }
+      if (!state.digest) {
+        const result = await poll(async () => {
+          const run = await cloud.getRun(record, state.runId)
+          requireThat(run?.runId === state.runId, 'RUN_MISMATCH')
+          if (['Queued', 'Started', 'Running'].includes(run.status)) return null
+          if (['Failed', 'Canceled', 'Cancelled', 'Error', 'Timeout', 'TimedOut'].includes(run.status)) throw fail('BUILD_FAILED')
+          requireThat(run.status === 'Succeeded', 'REMOTE_INDETERMINATE')
+          return run
+        })
+        const digest = resultDigest(result, { run: state.runId, app, registry: cloud.registry,
+          published: await cloud.publishedDigest(app, state.runId) })
+        await persist({ digest }, { status: 'deploying', digest })
+      }
+      requireThat(validDigest(state.digest), 'IMAGE_MISMATCH')
+      if (!state.revision) {
+        if (!state.pending) requireThat(!await cloud.revision(record, revision), 'REVISION_COLLISION')
+        await mutate('revision', () => cloud.createRevision(record, state.digest, revision, state.snapshot),
+          aca => aca.revision === revision && sameTraffic(aca.traffic, state.original))
+      }
+      next.stageDigest = state.digest
     }
-    await owned()
-    const final = await trafficIs(pinned(revision))
-    requireThat(final && final.origin === state.origin && final.upstream === state.upstream && await checkCandidate() &&
-      optionalOrigin((await permitted()).staticUpstream) === state.upstream, 'FINAL_MISMATCH')
-    await persist({}, { status: 'succeeded', appPath: `/app/${app}/` })
+    const target = deploy ? revision : record.targetRevision
+    const expected = deploy ? state.digest : rollback ? row.release.previousDigest : row.release.stageDigest
+    requireThat(validDigest(expected), 'IMAGE_MISMATCH')
+    if (!state.switch && !state.pending) await persist({}, { status: 'verifying' })
+    const digest = await verifyRevision(target, expected, row.release?.change)
+    if (state.activating && !state.activated && !state.pending && !state.switch) {
+      const observed = await current()
+      requireThat(observed.ready && observed.snapshot === state.snapshot && observed.change === row.release.change &&
+        sameTraffic(observed.traffic, state.original), 'TARGET_CHANGED')
+      await persist({ activated: true })
+    }
+    if (!deploy) {
+      next.prodDigest = digest
+      if (rollback) {
+        next.previousDigest = row.release.prodDigest
+        next.stageDigest = next.stageRevision === next.previousRevision ? next.previousDigest : row.release.stageDigest
+        requireThat(validDigest(next.previousDigest) && validDigest(next.stageDigest), 'IMAGE_MISMATCH')
+      } else {
+        next.previousDigest = row.release.prodRevision ? await verifyRevision(row.release.prodRevision, row.release.prodDigest) : null
+        next.stageDigest = next.stageRevision === next.prodRevision ? digest : next.previousDigest
+      }
+    }
+    if (!state.switch) {
+      if (!state.pending) {
+        try { await cloud.probe(record, target) } catch { throw fail('REVISION_PROBE_FAILED') }
+        await verifyRevision(target, digest)
+        const before = await current()
+        requireThat(before.ready && before.snapshot === state.snapshot && sameTraffic(before.traffic, state.original), 'TARGET_CHANGED')
+        await permitted()
+        await persist({}, { status: 'linking' })
+        await drain?.()
+      }
+      await mutate('switch', () => cloud.traffic(record, traffic, state.snapshot, 'switch'), aca => sameTraffic(aca.traffic, traffic))
+    }
+    await checkSwitch()
+    try {
+      if (!deploy) await cloud.probeRoute(record, { preview: false, label: false })
+      if (!rollback) await cloud.probeRoute(record, { preview: true, label: next.stageRevision !== next.prodRevision })
+    } catch { throw fail('ROUTE_PROBE_FAILED') }
+    await verifyRevision(target, digest)
+    await checkSwitch()
+    await permitted()
+    await persist({ committing: true })
+    const etag = await commit(record, delta)
+    requireThat(concrete(etag), 'REMOTE_INDETERMINATE')
+    await persist({ committedEtag: etag }, { status: 'succeeded', previewUrl: `/app/${app}-stage/`,
+      ...(next.prodRevision && { appPath: `/app/${app}/` }) })
   } catch (error) {
     if (error.safeCode === 'LEASE_LOST') throw error
     const code = error.safeCode ?? 'REMOTE_INDETERMINATE'
-    if (cloud.pilot) {
-      const uncertain = state.linkIntent || state.rollbackIntent || ['REMOTE_INDETERMINATE', 'RUN_COLLISION', 'RUN_MISMATCH'].includes(code) ||
-        (state.putIntent && ['TARGET_NOT_OWNED', 'UNSAFE_TARGET', 'PILOT_SLOT_OCCUPIED'].includes(code))
-      await persist({}, { status: uncertain ? 'needsOperator' : 'failed', errorCode: code })
-      return
-    }
-    let operator = Boolean(state.pending) || ['REMOTE_INDETERMINATE', 'RUN_COLLISION', 'RUN_MISMATCH', 'TARGET_CHANGED'].includes(code)
-    if (!operator) {
+    let operator = preparing || Boolean(state.pending || state.switch || state.committing) ||
+      ['REMOTE_INDETERMINATE', 'RUN_COLLISION', 'RUN_MISMATCH', 'TARGET_CHANGED'].includes(code)
+    if (rollback && !state.activating && !state.pending && !state.switch && !state.committing && code === 'REMOTE_INDETERMINATE') operator = false
+    if (state.switch && !state.pending && !state.committing && code === 'ROUTE_PROBE_FAILED') {
       try {
-        if (state.linkEtag) {
-          const row = await permitted()
-          await owned()
-          requireThat(row.etag === state.linkEtag && optionalOrigin(row.staticUpstream) === state.upstream, 'RECOVERY_CONFLICT')
-          await persist({ pending: 'restoreLink' })
-          await link(record, optionalOrigin(state.priorUpstream), state.linkEtag)
-          await persist({ linkEtag: null, pending: null })
-        }
-        if (state.switched && !state.isNew) {
-          const cur = await trafficIs(pinned(revision))
-          requireThat(cur && cur.etag === state.expectedEtag && !state.reconciledSwitch, 'RECOVERY_CONFLICT')
-          await mutation('restoreTraffic', () => cloud.traffic(record, pinned(state.oldRevision), cur.etag, 'restoreTraffic'),
-            () => trafficIs(pinned(state.oldRevision)), () => ({ switched: false }))
-        }
-      } catch (recovery) { if (recovery.safeCode === 'LEASE_LOST') throw recovery; operator = true }
+        await checkSwitch()
+        await restore()
+        operator = false
+      } catch (e) { if (e.safeCode === 'LEASE_LOST') throw e }
     }
     await persist({}, { status: operator ? 'needsOperator' : 'failed', errorCode: code })
   }

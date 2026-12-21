@@ -21,6 +21,10 @@ function main() {
   const target = join(outDir, 'html', 'app', app)
   mkdirSync(target, { recursive: true })
   cpSync(join(root, 'dist'), target, { recursive: true })
+  const stage = `${target}-stage`
+  mkdirSync(stage, { recursive: true })
+  const html = readFileSync(join(target, 'index.html'), 'utf8')
+  writeFileSync(join(stage, 'index.html'), html.replaceAll(`/app/${app}/`, `/app/${app}-stage/`))
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main()

@@ -56,15 +56,17 @@ export function createAzureDeployments(config, log, getApp) {
   const blobs = createDeploymentBlobs(new BlobServiceClient(endpoint.origin, credential), endpoint.pathname.slice(1))
   const table = new TableClient(config.tableEndpoint, config.tableName, credential)
   const queue = new QueueClient(config.queueUrl, credential)
-  const service = createDeployments({ table, blobs, enqueue: id => queue.sendMessage(id), cleanup: config.trustedApps, log })
-  service.trustedApps = config.trustedApps
-  if (config.task) {
+  const { managedApps, acaVerified, autoPrepare, reservedApps } = config
+  const service = createDeployments({ table, blobs, getApp, enqueue: id => queue.sendMessage(id), cleanup: true, log,
+    managedApps, autoPrepare, cleanupApps: acaVerified === true ? config.cleanupApps : undefined })
+  Object.assign(service, { managedApps, acaVerified, autoPrepare, reservedApps })
+  if (acaVerified === true && (managedApps.size || autoPrepare)) {
     let running = false
     service.submitPendingBuild = async () => {
       if (running) return
       running = true
       try {
-        const filter = (config.trustedApps ? '' : "PartitionKey eq 'test-starter' and ") + "status eq 'building' and gatewayBuildRequested eq true"
+        const filter = "operation eq 'deploy' and status eq 'building' and gatewayBuildRequested eq true"
         for await (const row of table.listEntities({ queryOptions: { filter } })) {
           try { await submitGatewayBuild({ ...config, row, table, getApp, credential }) }
           catch { log('deployment: Gateway build submission not confirmed') }

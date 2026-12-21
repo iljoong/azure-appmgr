@@ -1,6 +1,6 @@
 # 환경 선택과 배포 이력
 
-한 환경은 **`TENANT_ID` + `SUBSCRIPTION_ID` + `RESOURCE_GROUP`**으로 식별합니다. 그룹은 Gateway가 속한 그룹입니다. 다른 그룹의 ACR이나 Worker가 관리하는 후보 그룹은 해당 환경의 리소스 목록에 기록합니다. 같은 그룹에 Gateway가 여러 개라면 앱 이름을 명시하고 상태·이력·업데이트를 앱별로 구분합니다.
+한 환경은 **`TENANT_ID` + `SUBSCRIPTION_ID` + `RESOURCE_GROUP`**으로 식별합니다. 그룹은 Gateway가 속한 그룹입니다. 다른 그룹의 ACR이나 Worker가 관리하는 앱 그룹은 해당 환경의 리소스 목록에 기록합니다. `APPS_RESOURCE_GROUP`은 같은 구독의 이름이며 공백·누락 시 `RESOURCE_GROUP`을 사용합니다. 그룹 변경은 자동 이관이나 이력 초기화가 아닙니다. 같은 그룹에 Gateway가 여러 개라면 앱 이름을 명시하고 상태·이력·업데이트를 앱별로 구분합니다.
 
 ```text
 infra/environments/

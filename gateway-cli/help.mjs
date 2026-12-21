@@ -12,6 +12,7 @@ export const usage = `gwctl — Gateway 개발 앱 관리 CLI
   gwctl apps list                          접근 가능한 개발 앱 조회
   gwctl apps show <앱 ID>                   개발 앱 등록 정보 조회
   gwctl apps config <앱 ID>                 앱 프로젝트용 설정 JSON 출력
+  gwctl apps sync <앱 ID> [옵션]             웹 설정을 로컬 app.config.json에 반영
   gwctl apps add <앱 ID> [옵션]               새 개발 앱 추가
   gwctl apps set <앱 ID> [옵션]               기존 개발 앱 부분 수정
   gwctl apps create <앱 ID> [옵션]            스타터 ZIP으로 새 앱 프로젝트를 만들고 등록
@@ -118,6 +119,7 @@ Ctrl+C 또는 로컬 대기 시간 초과는 서버 배포를 취소하지 않�
   gwctl apps list                         개발 앱 목록을 출력합니다.
   gwctl apps show <앱 ID>                   개발 앱의 등록 정보를 출력합니다.
   gwctl apps config <앱 ID>                 프로젝트용 app.config.json을 출력합니다.
+  gwctl apps sync <앱 ID> [옵션]             웹 설정을 현재 폴더의 app.config.json에 반영합니다.
   gwctl apps add <앱 ID> [옵션]               새 개발 앱을 추가합니다.
   gwctl apps set <앱 ID> [옵션]               기존 개발 앱에서 지정한 필드만 수정합니다.
   gwctl apps create <앱 ID> [옵션]            스타터 ZIP으로 새 앱 프로젝트를 만들고 등록합니다.
@@ -184,20 +186,29 @@ allowApply를 생략하면 false입니다. 프로필을 변경하거나 로그�
   gwctl auth status
   gwctl auth status --profile demo
   gwctl auth status --all`,
+  'apps sync': `개발 앱의 웹 설정을 현재 폴더의 app.config.json에 반영합니다. 배포하거나 레지스트리를 수정하지 않습니다.
+
+사용법: gwctl apps sync <앱 ID> [--dry-run] [--no-confirm]
+
+app과 Gateway 프로필 주소를 확인한 뒤 빈 gatewayUrl을 채우고 displayName, description, apis를 덮어씁니다.
+빈 apis는 연결 해제입니다. port, deploy 등 다른 로컬 설정은 유지합니다.
+--dry-run은 대상과 차이만 표시합니다. 실제 변경에는 allowApply: true와 앱 ID 입력이 필요합니다.
+--no-confirm은 앱 ID 입력과 대화형 터미널 요구를 생략합니다.`,
   'apps deploy': `현재 앱 폴더의 Git HEAD 커밋을 등록된 Gateway 개발 앱에 배포합니다.
 
 사용법: gwctl apps deploy <앱 ID> [옵션]
 
 처리 순서:
-  1. 앱 폴더의 app.config.json과 Git HEAD를 확인합니다. 커밋하지 않은 변경이 있으면 중단합니다.
+  1. 앱 폴더의 app.config.json과 Git HEAD를 확인합니다. 웹 관리 필드와 빈 주소 보완 외 미커밋 변경은 차단합니다.
   2. Gateway의 개발 앱과 로그인 계정을 확인하고 대상·계정·커밋을 미리 보여 줍니다.
-  3. 승인 후 커밋된 소스를 업로드하고 배포를 접수합니다.
+  3. 승인 후 apps sync와 동일하게 로컬 설정을 갱신하고 해당 설정을 포함한 커밋 소스를 업로드합니다.
   4. 기본적으로 배포 완료까지 기다립니다. --no-wait를 지정하면 접수 후 바로 반환합니다.
 
 Gateway의 클라우드 배포 기능은 기본 비활성입니다. 기능이 활성화된 환경에서 먼저 gwctl auth login을 실행하세요.
 app.config.json의 app은 <앱 ID>와 일치해야 합니다. gatewayUrl이 비어 있지 않으면 프로필의 HTTPS 주소와 일치해야 합니다.
 gatewayUrl이 비어 있으면 Gateway에서 앱 설정을 읽어 ID와 주소를 확인하고, 미리 보기에 verifiedProfile을 표시합니다.
 배포해도 개발 앱이 운영(live)으로 승격되지는 않습니다.
+Git 커밋과 스테이징은 하지 않습니다. 배포 실패 시에도 동기화한 로컬 설정은 유지합니다.
 
 인수:
   <앱 ID>                      필수. app.config.json에 지정된 개발 앱 ID입니다.

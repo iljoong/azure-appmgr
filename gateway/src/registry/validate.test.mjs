@@ -2,6 +2,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { validateApi, validateApp } from './validate.mjs'
 
+test('managed records only accept their own fixed internal ACA or stage label', () => {
+  const input = stageUpstream => ({ app: 'orders', stage: 'dev', release: { stageRevision: 'orders--a', stageUpstream } })
+  const host = 'orders---stage.internal.example.com'
+  assert.equal(validateApp(input(`https://${host}`)).release.stageUpstream, `https://${host}`)
+  for (const upstream of [`http://${host}`, `https://${host}/x`, 'https://other.internal.example.com', 'https://orders.example.com']) {
+    assert.throws(() => validateApp(input(upstream)), { code: 'INVALID_APP' })
+  }
+  assert.throws(() => validateApp(input(`https://${host}`), { staticUpstreamSuffix: '.internal.other.com' }), { code: 'INVALID_APP' })
+})
+
 const suffix = '.internal.example.io'
 const options = { staticUpstreamSuffix: suffix, now: () => new Date('2026-12-07T00:00:00Z') }
 

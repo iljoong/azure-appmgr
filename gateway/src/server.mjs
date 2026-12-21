@@ -8,7 +8,7 @@ import { permitsDelegated } from './management-policy.mjs'
 import { safeReturnTo } from './auth.mjs'
 import { handlePairing } from './pairing.mjs'
 import { parseAppPath, proxyRequest } from './proxy.mjs'
-import { canAccess, canDevelop } from './registry/registry.mjs'
+import { canAccess, canDevelop, canManageDevApp, isManagedApp, projectDevelopment } from './registry/registry.mjs'
 import { isRegistryName } from './registry/validate.mjs'
 import { clearCookie, cookieName, loginBindingCookie, readCookie, sessionCookie } from './sessions.mjs'
 import { homePage } from './ui.mjs'
@@ -77,8 +77,25 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
 
   const caller = req => resolveCaller(req, { sessions, devSessions, cookieName: cookie })
 
+  async function readApp(name) {
+    if (deployments?.autoPrepare || deployments?.managedApps?.has(name) || (name.endsWith('-stage') && deployments?.managedApps?.has(name.slice(0, -6)))) {
+      return registry.authoritative.getApp(name)
+    }
+    const app = await registry.getApp(name)
+    return app?.release ? registry.authoritative.getApp(name) : app
+  }
+
+  async function readDevelopment(name) {
+    const app = await readApp(name)
+    if (!isManagedApp(app, deployments)) return app
+    if (await deployments?.blocked?.(name)) return undefined
+    const dev = projectDevelopment(app)
+    return dev && { ...dev, managed: true, generation: app.release?.generation ?? app.etag }
+  }
+
   // Dev sessions are re-checked on every request so registry changes take effect immediately.
   const stillDeveloping = (who, app) => {
+    if (app && app.generation !== who.dev.generation) return false
     if (app?.enabled && canDevelop(app, who.dev.user)) return true
     if (app?.enabled) devSessions.revokeWhere(app.app, user => !canDevelop(app, user))
     else devSessions.revokeApp(who.dev.app)
@@ -105,24 +122,53 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
     if (!who) return loginResponse(req, res, pathname + search, match.kind === 'api' ? `/app/${match.app}/` : undefined)
     const { session } = who
     let app
+    let preview = false
     try {
-      app = await registry.getApp(match.app)
+      app = who.kind === 'dev' ? await readDevelopment(match.app) : await readApp(match.app)
+      if (!app && match.app.endsWith('-stage') && who.kind !== 'dev') {
+        const name = match.app.slice(0, -6)
+        if (isRegistryName(name) && !name.endsWith('-stage')) {
+          const row = await registry.authoritative.getApp(name)
+          const dev = projectDevelopment(row)
+          if (dev && row.release?.stageUpstream) {
+            preview = true
+            app = { ...dev, staticUpstream: new URL(row.release.stageUpstream) }
+          }
+        }
+      }
     } catch (error) {
       if (error?.code === 'REGISTRY_UNAVAILABLE') return json(res, 503, { code: 'REGISTRY_UNAVAILABLE' })
       throw error
     }
+    if (app && (preview || isManagedApp(app, deployments)) && await deployments?.blocked?.(app.app))
+      return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
     if (who.kind === 'dev') {
       if (!stillDeveloping(who, app)) return json(res, 401, { code: 'DEV_SESSION_INVALID' })
     } else {
       if (!app || !app.enabled) return json(res, 404, { code: 'NOT_FOUND' })
-      if (!canAccess(app, session.user)) return json(res, 403, { code: 'APP_FORBIDDEN' })
+      if (!preview && app.stage === 'dev' && isManagedApp(app, deployments)) return json(res, 404, { code: 'NOT_FOUND' })
+      if (!(preview ? canManageDevApp : canAccess)(app, session.user)) return json(res, 403, { code: 'APP_FORBIDDEN' })
       if (!safeMethods.has(req.method) && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
+    }
+
+    const forward = async options => {
+      if (!deployments?.enter || !(preview || app.managed || isManagedApp(app, deployments))) return proxyRequest(req, res, options)
+      const leave = await deployments.enter(app.app, () => res.destroy())
+      if (!leave) return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
+      try {
+        const current = await registry.authoritative.getApp(app.app)
+        if (!leave.valid() || !current || !app.etag || current.etag !== app.etag) return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
+        if (!res.destroyed) await proxyRequest(req, res, options)
+      } finally {
+        await leave().catch(() => log('deployment: request drain cleanup failed'))
+      }
     }
 
     if (match.kind === 'static') {
       if (!app.staticUpstream) return json(res, 503, { code: 'APP_NOT_DEPLOYED' })
-      return proxyRequest(req, res, {
+      return forward({
         target: app.staticUpstream,
+        previewApp: preview ? app.app : undefined,
         rest: match.rest,
         search,
         forwarded: { prefix: `/app/${match.app}`, publicOrigin: config.publicOrigin },
@@ -160,8 +206,8 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
         return json(res, 502, { code: 'TOKEN_UNAVAILABLE' })
       }
     }
-    return proxyRequest(req, res, {
-      target: who.kind === 'dev' ? api.devUpstream ?? api.upstream : api.upstream,
+    return forward({
+      target: who.kind === 'dev' || preview ? api.devUpstream ?? api.upstream : api.upstream,
       rest: match.rest,
       search,
       token,
@@ -200,7 +246,7 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
 
   async function handleDev(req, res, pathname, search) {
     if (!devSessions) return json(res, 404, { code: 'NOT_FOUND' })
-    const context = { registry, devSessions, config, log }
+    const context = { registry: { getApp: readDevelopment }, devSessions, config, log }
     if (pathname === '/dev/pair') {
       if (req.headers[devHeader] !== undefined) return json(res, 403, { code: 'DEV_SESSION_NOT_ALLOWED' })
       if (req.method === 'POST' && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
@@ -260,7 +306,7 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
       if (who.kind === 'dev') {
         let app
         try {
-          app = await registry.getApp(who.dev.app)
+          app = await readDevelopment(who.dev.app)
         } catch (error) {
           if (error?.code === 'REGISTRY_UNAVAILABLE') return json(res, 503, { code: 'REGISTRY_UNAVAILABLE' })
           throw error

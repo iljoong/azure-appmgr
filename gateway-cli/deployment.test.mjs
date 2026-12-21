@@ -4,17 +4,35 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { createClient } from './client.mjs'
+import { runDeployment } from './deployment.mjs'
+import { prepareConfig } from './sync.mjs'
+import tar from 'tar-stream'
 
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url))
 const authUrl = new URL('./auth.mjs', import.meta.url).href
 const app = 'todo-x'
 const id = `${app}.aaaaaaaa-aaaa-4444-aaaa-aaaaaaaaaaaa`
 const origin = 'https://gw.example'
+const remote = { app, gatewayUrl: origin, displayName: '웹', description: '', apis: ['todo'] }
 const oid = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
 const profile = {
   gatewayOrigin: origin, allowApply: true, tenantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
   apiClientId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', cliClientId: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
 }
+
+test('deployment admission gives fixed operator guidance without echoing server details', async () => {
+  for (const [status, code, text] of [
+    [503, 'ACA_PRECONDITIONS_UNVERIFIED', /ACA.*검증/],
+    [409, 'APP_NOT_AUTHORIZED', /허용 목록/],
+    [409, 'APP_MIGRATION_REQUIRED', /이관/],
+    [409, 'DEPLOYMENT_ACTIVE', /활성 배포/],
+  ]) {
+    const client = createClient(profile, async () => ({ oid }), async () => Response.json({ code, detail: 'private' }, { status }))
+    await assert.rejects(client.startDeployment(app, undefined, 'gateway'), error =>
+      error.status === status && text.test(error.message) && !error.message.includes('private'))
+  }
+})
 
 async function fixture(t) {
   const home = await mkdtemp(join(fileURLToPath(new URL('.', import.meta.url)), '.deploy-test-'))
@@ -38,10 +56,11 @@ async function fixture(t) {
   const commit = git('rev-parse', 'HEAD').toString().trim()
   await writeFile(join(home, 'sibling'), 'outside app is dirty')
   const run = (args, { terminal = 'succeeded', uploadStatus = 201, swap = false, http = false, interrupt = false,
-    remoteConfig = { app, gatewayUrl: origin }, configStatus = 200 } = {}) => {
+    remoteConfig = remote, configStatus = 200, etag = '"v2"', answer } = {}) => {
     const hook = `
       import { registerHooks } from 'node:module'
       import { gunzipSync } from 'node:zlib'
+      ${answer === undefined ? '' : 'process.stdin.isTTY = process.stderr.isTTY = true'}
       let tokens = 0
       globalThis.login = () => ({ oid: (++tokens > 1 && ${swap}) ? ${JSON.stringify(profile.tenantId)} : ${JSON.stringify(oid)}, token: 'test-bearer' })
       registerHooks({load(url,c,next) {
@@ -57,8 +76,9 @@ async function fixture(t) {
           return new Response(null, {status:${uploadStatus}})
         }
         if (path.endsWith('/apps/todo-x')) return Response.json({app:'todo-x',stage:'dev'})
-        if (path.endsWith('/app.config.json')) return Response.json(${JSON.stringify(remoteConfig)}, {status:${configStatus}})
+        if (path.endsWith('/app.config.json')) return Response.json(${JSON.stringify(remoteConfig)}, {status:${configStatus},headers:${JSON.stringify(etag ? { etag } : {})}})
         if (path.endsWith('/apps/todo-x/deployments')) {
+          requests.at(-1).match = new Headers(init.headers).get('if-match')
           requests.at(-1).body = JSON.parse(init.body)
           const expiresAt = new Date(Date.now()+599000).toISOString()
           if (requests.at(-1).body.uploadMode === 'gateway') return Response.json({deploymentId:id,expiresAt,uploadMode:'gateway'}, {status:201})
@@ -72,14 +92,14 @@ async function fixture(t) {
         if (path.endsWith('/logs')) return Response.json({events:[{status:'queued',at:'2026-01-01T00:00:00.000Z',internalUrl:'secret-SAS'}],nextCursor:'4'})
         if (path.endsWith('/'+id)) {
           if (${interrupt}) setTimeout(() => process.kill(process.pid,'SIGINT'), 100)
-          return Response.json({deploymentId:id,status:${JSON.stringify(terminal)},uploadUrl:'secret-SAS'})
+          return Response.json({deploymentId:id,status:${JSON.stringify(terminal)},previewUrl:'/app/${app}-stage/',uploadUrl:'secret-SAS'})
         }
         throw Error('unexpected path')
       }
-      process.on('exit',()=>console.error('TRACE '+JSON.stringify(requests)))
+      process.on('exit',()=>console.error('\\nTRACE '+JSON.stringify(requests)))
     `
     const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(hook)}`, cli, ...args],
-      { cwd, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' })
+      { cwd, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', input: answer === undefined ? undefined : `${answer}\n` })
     const trace = result.stderr.split('\n').find(line => line.startsWith('TRACE '))
     return { ...result, requests: trace ? JSON.parse(trace.slice(6)) : [] }
   }
@@ -87,6 +107,141 @@ async function fixture(t) {
 }
 
 const deploy = ['apps', 'deploy', app, '--json', '--no-confirm']
+const sync = ['apps', 'sync', app, '--no-confirm']
+
+test('CLI prompts once for the exact app ID and keeps synchronized settings after upload failure', async t => {
+  const f = await fixture(t)
+  const read = async () => JSON.parse(await readFile(join(f.cwd, 'app.config.json')))
+  for (const action of ['sync', 'deploy']) {
+    const cancelled = f.run(['apps', action, app], { answer: 'wrong' })
+    assert.match(cancelled.stderr, /취소/)
+    assert.ok(cancelled.requests.every(r => r.method === 'GET'))
+    assert.deepEqual(await read(), f.config)
+  }
+  const failed = f.run(['apps', 'deploy', app], { answer: app, uploadStatus: 412 })
+  assert.equal(failed.status, 1)
+  assert.equal(failed.stderr.match(/승인하려면/g)?.length, 1)
+  assert.match(failed.stderr, /app.config.json.*유지/)
+  assert.deepEqual(await read(), remote)
+})
+
+test('sync previews without writing, applies web fields only, and respects explicit API removal', async t => {
+  const f = await fixture(t)
+  const local = { ...f.config, gatewayUrl: '', port: 5175, deploy: { name: 'local' }, extra: 42 }
+  await f.saveConfig(local)
+  const read = async () => JSON.parse(await readFile(join(f.cwd, 'app.config.json')))
+  const dry = f.run([...sync, '--dry-run'])
+  assert.equal(dry.status, 0, dry.stderr)
+  assert.match(dry.stdout, /"todo"/)
+  assert.deepEqual(await read(), local)
+  assert.match(f.run(sync.slice(0, 3)).stderr, /TTY/)
+  for (const apis of [['todo'], []]) {
+    const result = f.run(sync, { remoteConfig: { ...remote, apis, port: 80, deploy: {} } })
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(result.requests.every(r => r.method === 'GET'))
+    assert.deepEqual(await read(), { ...local, ...remote, apis })
+  }
+})
+
+test('sync preserves unmanaged numeric tokens and deploy detects edits hidden by Number rounding', async t => {
+  const f = await fixture(t)
+  const path = join(f.cwd, 'app.config.json')
+  const raw = `{"app":"${app}","gatewayUrl":"${origin}","extra":[9007199254740993,0.10000000000000001,1e400]}`
+  await writeFile(path, raw)
+  f.git('commit', '-qam', 'numeric settings')
+  assert.equal(f.run(sync).status, 0)
+  const synced = await readFile(path, 'utf8')
+  assert.match(synced, /9007199254740993,\s+0\.10000000000000001,\s+1e400/)
+  await writeFile(path, synced.replace('9007199254740993', '9007199254740992'))
+  assert.match(f.run([...deploy, '--dry-run']).stderr, /커밋/)
+  f.git('add', 'nested project/app.config.json')
+  await writeFile(path, synced)
+  assert.match(f.run([...deploy, '--dry-run']).stderr, /커밋/)
+})
+
+test('sync rejects compact input expanding beyond 128 MiB before returning a preview', async t => {
+  const f = await fixture(t)
+  // Indentation alone adds over 2 KiB per element to this small input.
+  let extra = Array(65536).fill(0)
+  for (let i = 0; i < 1024; i++) extra = [extra]
+  await f.saveConfig({ ...f.config, extra })
+  const path = join(f.cwd, 'app.config.json')
+  const before = await readFile(path)
+  await assert.rejects(prepareConfig(f.cwd, app, origin, remote), /128 MiB/)
+  assert.deepEqual(await readFile(path), before)
+})
+
+test('invalid config or missing concrete deployment ETag cannot update files or start deployment', async t => {
+  const f = await fixture(t)
+  for (const opts of [{ etag: null }, { etag: '*' }, ...[undefined, null, {}, [''], [1]].map(apis => ({ remoteConfig: { ...remote, apis } }))]) {
+    const result = f.run(deploy, opts)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, opts.remoteConfig ? /app.config.json/ : /ETag/)
+    assert.ok(result.requests.every(r => r.method === 'GET'))
+    assert.deepEqual(JSON.parse(await readFile(join(f.cwd, 'app.config.json'))), f.config)
+  }
+})
+
+test('approval cancellation and concurrent edits leave local config untouched and prevent admission', async t => {
+  const f = await fixture(t)
+  const client = createClient(profile, async () => ({ oid }), async url => Response.json(
+    String(url).endsWith('.json') ? remote : { app, stage: 'dev' }, { headers: { etag: '"v2"' } }))
+  for (const action of ['sync', 'deploy']) {
+    for (const edit of [false, true]) {
+      await f.saveConfig(f.config)
+      const confirm = async preview => {
+        assert.match(JSON.stringify(preview), /todo"/)
+        if (edit) await f.saveConfig({ ...f.config, port: 90 })
+        return edit
+      }
+      await assert.rejects(runDeployment({ action, id: app }, { client, cwd: f.cwd, confirm }), edit ? /변경/ : /취소/)
+      assert.deepEqual(JSON.parse(await readFile(join(f.cwd, 'app.config.json'))), edit ? { ...f.config, port: 90 } : f.config)
+    }
+  }
+})
+
+test('repeated deployment replaces tar config with local bytes, never stages, and blocks unrelated changes', async t => {
+  const f = await fixture(t)
+  await f.saveConfig({ ...f.config, gatewayUrl: '', port: 5175 })
+  f.git('commit', '-qam', 'starter')
+  const head = f.git('rev-parse', 'HEAD')
+  for (const apis of [['todo'], ['todo'], []]) {
+    const result = f.run([...deploy, '--no-wait'], { remoteConfig: { ...remote, apis } })
+    assert.equal(result.status, 0, result.stderr)
+    const local = await readFile(join(f.cwd, 'app.config.json'))
+    assert.deepEqual(JSON.parse(local), { ...remote, port: 5175, apis })
+    const extract = tar.extract()
+    let config
+    await new Promise((resolve, reject) => {
+      extract.on('entry', (header, stream, next) => {
+        const chunks = []
+        stream.on('data', chunk => chunks.push(chunk)).on('end', () => {
+          if (header.name === 'app.config.json') config = Buffer.concat(chunks)
+          next()
+        })
+      }).on('finish', resolve).on('error', reject)
+      extract.end(Buffer.from(result.requests.find(r => r.tar).tar, 'base64'))
+    })
+    assert.deepEqual(config, local)
+    assert.deepEqual(f.git('rev-parse', 'HEAD'), head)
+    assert.equal(f.git('diff', '--cached').length, 0)
+  }
+  await f.saveConfig({ ...remote, port: 90 })
+  assert.match(f.run(deploy).stderr, /커밋/)
+  f.git('add', 'nested project/app.config.json')
+  await f.saveConfig({ ...remote, port: 5175 })
+  assert.match(f.run(deploy).stderr, /커밋/)
+})
+
+test('a staged removal of a committed profile address cannot be hidden by restoring only the worktree', async t => {
+  const f = await fixture(t)
+  await f.saveConfig({ ...f.config, gatewayUrl: '' })
+  f.git('add', 'nested project/app.config.json')
+  await f.saveConfig(f.config)
+  const result = f.run([...deploy, '--dry-run'])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /커밋/)
+})
 
 test('explicit gateway mode sends gzip to the authenticated source route and completes only on 201', async t => {
   const { run } = await fixture(t)
@@ -138,11 +293,12 @@ test('no-wait submits only the committed app files, without forwarding Gateway c
   const result = run([...deploy, '--no-wait'])
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(result.requests.map(r => [r.method, r.path]), [
-    ['GET', '/gw/api/dev/apps/todo-x'], ['POST', '/gw/api/dev/apps/todo-x/deployments'],
+    ['GET', '/gw/api/dev/apps/todo-x'], ['GET', '/gw/api/dev/apps/todo-x/app.config.json'], ['POST', '/gw/api/dev/apps/todo-x/deployments'],
     ['PUT', `/upload/${id}.tar.gz`], ['POST', `/gw/api/dev/apps/todo-x/deployments/${id}/complete`],
   ])
-  assert.equal(result.requests[1].body.commit, commit)
-  const blob = result.requests[2]
+  assert.equal(result.requests[2].body.commit, commit)
+  assert.equal(result.requests[2].match, '"v2"')
+  const blob = result.requests[3]
   assert.equal(blob.auth, null)
   assert.notEqual(blob.redirect, 'follow')
   const tar = Buffer.from(blob.tar, 'base64').toString()
@@ -195,6 +351,7 @@ test('wait succeeds only on success, failed outcomes remain JSON, reads reconnec
     const result = run(args, { terminal })
     assert.equal(result.status, code, result.stderr)
     assert.equal(JSON.parse(result.stdout).status, terminal)
+    if (terminal === 'succeeded') assert.equal(JSON.parse(result.stdout).previewUrl, `/app/${app}-stage/`)
     assert.doesNotMatch(result.stdout, /secret-SAS/)
     assert.equal(result.requests.at(-1).path, `/gw/api/dev/deployments/${id}`)
   }

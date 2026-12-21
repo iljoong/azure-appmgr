@@ -37,6 +37,9 @@ class PrepareTest(unittest.TestCase):
             self.assertFalse((root / ".dockerignore").exists())
             self.assertIn("COPY app/", (root / "Dockerfile").read_text())
             self.assertIn("/app/sample/", (root / "default.conf").read_text())
+            self.assertIn("/app/sample-stage/assets/", (root / "default.conf").read_text())
+            self.assertIn("/app/sample-stage/index.html", (root / "default.conf").read_text())
+            self.assertIn("/app/sample-stage/", (root / "Dockerfile").read_text())
 
     def test_rejects_nonregular_or_ambiguous_names_and_wrong_app(self):
         for extra in [("../other", tarfile.REGTYPE, b""), ("a/link", tarfile.SYMTYPE, b""),

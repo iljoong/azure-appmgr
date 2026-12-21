@@ -60,7 +60,16 @@ $appPullIdentityId = "$prefix-acr-pull-mi" # 앱 배포용 ID 이름 또는 리�
 $mode = 'rbac'                            # RBAC + ABAC이면 abac
 $managementEnabled = 'true'              # MANAGEMENT_API_ENABLED
 $cliClientId = ''                        # MANAGEMENT_CLI_CLIENT_ID (gwctl 사용 시 필수)
-$deploymentsEnabled = 'true'             # DEPLOYMENTS_ENABLED (기본 신뢰 팀 구성)
+$deploymentsEnabled = 'true'             # DEPLOYMENTS_ENABLED (플랫폼 구성)
+$appsResourceGroup = ''                  # APPS_RESOURCE_GROUP
+$appsRg = if ($appsResourceGroup.Trim()) { $appsResourceGroup.Trim() } else { $rg }
+$managedApps = ''                        # DEPLOYMENT_MANAGED_APPS (기본 전부 차단)
+$cleanupApps = ''                        # DEPLOYMENT_CLEANUP_APPS (명시 목록 중 별도 승인 대상)
+$autoPrepare = 'false'                   # DEPLOYMENT_AUTO_PREPARE
+$reservedApps = ''                       # DEPLOYMENT_RESERVED_APPS
+$bootstrapImage = ''                     # DEPLOYMENT_BOOTSTRAP_IMAGE (Worker만)
+$acaTagsVerified = 'false'               # DEPLOYMENT_ACA_TAGS_VERIFIED
+$singleWriterVerified = 'false'          # DEPLOYMENT_SINGLE_WRITER_VERIFIED
 $graphEnabled = 'false'                  # REGISTRY_MEMBER_GRAPH_ENABLED
 $workloadProfile = ''                    # 지정 시 실제 프로필 이름 (예: Consumption)
 $peSubnetId = $null                      # PE를 사용할 때만 4.4에서 설정
@@ -82,11 +91,11 @@ $defaultDomain = $aca.properties.defaultDomain
 $location = $aca.location
 $gatewayFqdn = "$gatewayApp.$defaultDomain"
 
-function Invoke-Bicep([string]$Template, [string[]]$Params) {
-  az deployment group what-if --resource-group $rg --template-file $Template --parameters @Params | Out-Host
+function Invoke-Bicep([string]$Template, [string[]]$Params, [string]$TargetGroup = $rg) {
+  az deployment group what-if --resource-group $TargetGroup --template-file $Template --parameters @Params | Out-Host
   if ($LASTEXITCODE -ne 0) { throw "what-if failed: $Template" }
   if ((Read-Host "Apply $Template? (y/N)") -ne 'y') { throw 'Cancelled' }
-  $out = az deployment group create --resource-group $rg --template-file $Template --parameters @Params `
+  $out = az deployment group create --resource-group $TargetGroup --template-file $Template --parameters @Params `
     --query properties.outputs -o json
   if ($LASTEXITCODE -ne 0) { throw "deployment failed: $Template" }
   $out | ConvertFrom-Json
@@ -267,7 +276,11 @@ $tableEndpoint = $reg.tableEndpoint.value
 
 ### 4.7.1 기본 개발 앱 배포 플랫폼
 
-기본 설치에는 **ACA Worker Job, 고정 ACR Task, Storage Queue `deployments`, 비공개 Blob 컨테이너 `upload`, Table `deployments`와 필요한 관리 ID·RBAC**를 포함합니다. 기존 `apps`, `apis` Table과 ACA 환경·ACR은 재사용합니다. GitHub 연결이나 `test-starter` 파일럿 재실행은 필요하지 않습니다. 신뢰 팀의 개발 앱을 같은 구독의 `test-app-rg`에 배포하며 앱별 Azure 권한 격리를 제공하지 않습니다. 이 전제가 맞지 않는 설치만 `$deploymentsEnabled='false'`로 명시하고 이 단계를 건너뜁니다.
+기본 설치에는 **ACA Worker Job, 고정 ACR Task, Storage Queue `deployments`, 비공개 Blob 컨테이너 `upload`, Table `deployments`와 필요한 관리 ID·RBAC**를 포함합니다. 기존 `apps`, `apis` Table과 ACA 환경·ACR은 재사용합니다. 웹 전용 설치는 `$deploymentsEnabled='false'`로 설정하고 이 단계를 건너뜁니다.
+
+**설치와 접수는 별개입니다.** 기본 수동 모드에서 빈 허용 목록은 전부 차단합니다. [기존 작업 배출·명시적 이관 및 ACA 선행 검증](gateway-worker-guide.md#기존-설치-이관)을 마치고 내부 레이블·태그 왕복 및 Worker 외 쓰기 차단을 확인한 뒤에만 `$managedApps`에 준비한 앱 ID를 쉼표로 구분해 넣고 `$acaTagsVerified`와 `$singleWriterVerified` 모두에 `'true'`를 설정합니다. 대상 그룹은 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`)입니다. 플랫폼과 같은 그룹을 쓰면 Worker 권한 범위에 Gateway도 포함될 수 있습니다. 환경·Gateway·Job 이름과 충돌하는 ID는 사용하지 않습니다.
+
+[자동 준비 전환](gateway-worker-guide.md#자동-준비-전환과-중단)은 별도 승인 사항입니다. `$appsResourceGroup`을 전용 그룹으로 지정한 뒤 `$appsRg`를 다시 계산하고 `$autoPrepare='true'`, `$reservedApps`에 실제 플랫폼 이름과 저장소 목록, `$bootstrapImage`에 승인한 전체 digest 참조를 넣습니다. `.env` 값은 자동 적용되지 않습니다. 재배포·개별 미리 보기에도 기존 명시·정리 목록과 플래그를 유지하세요.
 
 1. `infra/build-input/`와 `gateway-worker/`를 **각각 커밋된 트리에서** 빌드합니다. 기존 승인된 digest가 있으면 재빌드 대신 `.env`의 `DEPLOYMENT_HELPER_IMAGE`, `DEPLOYMENT_WORKER_IMAGE`를 사용합니다. 두 값은 태그가 아닌 전체 `@sha256:...` 참조여야 합니다.
 
@@ -302,15 +315,15 @@ $tableEndpoint = $reg.tableEndpoint.value
    $workerImage = $images.worker
    ```
 
-2. 앱 pull ID를 먼저 준비합니다(없으면 [7장](#7-새-앱-배포)의 `identity.bicep`). 후보 그룹이 없으면 `trusted-app-group.bicep`에 Worker principal ID를 생략해 **구독 배포**로 그룹과 전용 역할을 준비합니다. `what-if` 후 변경을 승인하고 `create`를 실행합니다. 기존 그룹은 위치·태그를 변경하지 않습니다.
+2. 앱 pull ID를 먼저 준비합니다(없으면 [7장](#7-새-앱-배포)의 `identity.bicep`). 별도 앱 그룹이 없으면 `apps-group.bicep`에 Worker principal ID를 생략해 **구독 배포**로 그룹과 전용 역할을 준비합니다. `what-if` 후 변경을 승인하고 `create`를 실행합니다. 기존 그룹은 위치·태그를 변경하지 않습니다.
 
    ```powershell
    az deployment sub what-if --subscription $subscriptionId --location $location `
-     --template-file infra\trusted-app-group.bicep --parameters "location=$location"
+     --template-file infra\apps-group.bicep --parameters "location=$location" "appsResourceGroupName=$appsRg"
    # 검토·승인 후
    az deployment sub create --subscription $subscriptionId --location $location `
-     --template-file infra\trusted-app-group.bicep --parameters "location=$location"
-   if ($LASTEXITCODE -ne 0) { throw 'Candidate group preparation failed' }
+     --template-file infra\apps-group.bicep --parameters "location=$location" "appsResourceGroupName=$appsRg"
+   if ($LASTEXITCODE -ne 0) { throw 'App group preparation failed' }
    ```
 
 3. 기본 플랫폼을 적용합니다. `DEPLOYMENT_WORKER_JOB_NAME`, `DEPLOYMENT_WORKER_IDENTITY_NAME`, `DEPLOYMENT_TASK_NAME`을 별도 지정했다면 아래 인수에 각각 `jobName`, `workerIdentityName`, `taskName`으로 추가합니다. 생략 시 `<prefix>-deployment-worker`, `<prefix>-worker-mi`, `<prefix>-app-build`입니다. 접두사가 14자 이상이면 Job 이름만 `<앞10자>-worker-<환경·접두사 hash13자>`로 생성해 31자 제한과 이름 충돌을 처리합니다. 명시적 Job 이름도 소문자 영문자로 시작하는 2~31자여야 합니다.
@@ -323,17 +336,34 @@ $tableEndpoint = $reg.tableEndpoint.value
      az identity show --subscription $subscriptionId -g $rg -n $appPullIdentityId -o json | ConvertFrom-Json
    }
    if ($LASTEXITCODE -ne 0 -or !$pull.id) { throw 'App pull identity lookup failed' }
+   $workerName = "$prefix-worker-mi" # 별도 지정 시 실제 DEPLOYMENT_WORKER_IDENTITY_NAME
+   $deleteIds = '{}'
+   if ($managedApps.Trim() -and $acaTagsVerified -eq 'true' -and $singleWriterVerified -eq 'true') {
+     $workerOid = az identity show --subscription $subscriptionId -g $rg -n $workerName --query principalId -o tsv
+     if ($LASTEXITCODE -ne 0 -or !$workerOid) { throw 'Worker identity lookup failed' }
+     $deleteIds = & ./infra/scripts/resolve-delete-assignments.ps1 -SubscriptionId $subscriptionId `
+       -AppsResourceGroup $appsRg -WorkerPrincipalId $workerOid -ManagedApps $managedApps
+     if (!$deleteIds) { throw 'Assignment lookup failed' }
+   }
    $platform = Invoke-Bicep infra\deployment.bicep @(
+     "workerIdentityName=$workerName", "existingDeleteAssignmentIds=$deleteIds",
      "prefix=$prefix", "location=$location", "environmentName=$environment",
      "storageAccountName=$storageAccountName", "registryName=$registry",
      "registryResourceGroup=$($acr.resourceGroup)", "registryPermissionMode=$mode",
      "gatewayPrincipalId=$gatewayPrincipalId", "pullIdentityId=$($pull.id)",
+     "gatewayAppName=$gatewayApp", "appsResourceGroupName=$appsRg",
+     "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
+     "deploymentAutoPrepare=$autoPrepare", "deploymentReservedApps=$reservedApps",
+     "deploymentBootstrapImage=$bootstrapImage", "deploymentCleanupApps=$cleanupApps",
+     "deploymentSingleWriterVerified=$singleWriterVerified",
      "helperImage=$helperImage", "workerImage=$workerImage")
    ```
 
-   중첩 What-If가 관리 ID의 principal ID를 해석하지 못해 `Unsupported`를 표시하면 **적용을 중단**합니다. Worker ID와 `deployment-task.bicep`의 Task를 먼저 준비한 뒤 실제 principal ID로 `deployment-acr-access.bicep`, `deployment-pull-access.bicep`, `deployment-platform.bicep`을 개별 미리 보기합니다. 후보 그룹 역할도 남으면 `candidate-writer-assignment.bicep`에 실제 역할 ID·Worker principal ID를 전달해 별도 확인합니다. 확인한 범위만 통합 모듈로 적용합니다.
+   기존 관리 앱은 PowerShell 7.4 이상에서 매번 할당 ID를 조회합니다. 앱 그룹 이름은 최초 배포와 대소문자까지 일치시킵니다. 조회 실패·중복·불일치 시 빈 값으로 우회하지 않습니다. `deployment-platform.bicep`, `apps-group.bicep`, `app-writer-assignment.bicep`을 별도로 미리 볼 때도 같은 `existingDeleteAssignmentIds`를 전달합니다.
 
-4. Job의 이미지 digest, `DEPLOYMENT_TRUSTED_APPS=true`, `DEPLOYMENT_BUILD_SUBMITTER=gateway`, 후보 그룹과 큐·Table·Task를 대조합니다. 내부 호환 스위치 `DEPLOYMENT_PILOT_ENABLED=true`는 작업자 실행 조건이며 파일럿으로 앱을 제한한다는 뜻이 아닙니다. Gateway·Worker·Task의 Storage 및 ACR 접근 경로와 RBAC를 확인한 후 다음 단계에서 접수를 엽니다. Table PE는 Blob·Queue에 적용되지 않습니다. 사설 전용 Storage는 Blob·Queue DNS/PE 및 Task 실행 네트워크도 준비해야 합니다.
+   중첩 What-If가 관리 ID의 principal ID를 해석하지 못해 `Unsupported`를 표시하면 **적용을 중단**합니다. Worker ID와 `deployment-task.bicep`의 Task를 먼저 준비한 뒤 실제 principal ID로 `deployment-acr-access.bicep`, `deployment-pull-access.bicep`, `deployment-platform.bicep`을 개별 미리 보기합니다. 앱 그룹 역할도 남으면 `app-writer-assignment.bicep`에 실제 역할 ID·Worker principal ID를 전달해 별도 확인합니다. 확인한 범위만 통합 모듈로 적용합니다.
+
+4. Job의 이미지 digest, `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`(선택한 그룹 전체 ARM ID), 허용 목록·검증 값, 큐·Table·Task를 대조합니다. Gateway만 고정 ACR Task에 제출하고 Worker는 결과를 읽습니다. Gateway·Worker·Task의 Storage 및 ACR 접근 경로와 RBAC를 확인합니다. Table PE는 Blob·Queue에 적용되지 않습니다. 사설 전용 Storage는 Blob·Queue DNS/PE 및 Task 실행 네트워크도 준비해야 합니다.
 
 `$platform.deploymentEndpoints.value`, `$platform.gatewayBuild.value`의 URL·Task ID·ACR 리전과 두 이미지 digest를 환경별 `.env`에 기록합니다. Task의 리전은 ACA 리전이 아니라 실제 ACR 리전입니다. 공유 ACR 모드에서 Worker·앱 pull ID에는 레지스트리 읽기, Task에는 이미지 읽기/쓰기, Gateway에는 지정 Task 제출에 필요한 관리 평면 권한만 부여합니다. 신규 환경의 ABAC 역할도 동적 앱 저장소를 위해 레지스트리 전체 데이터 범위이며 앱별 격리가 아닙니다.
 
@@ -347,6 +377,7 @@ if ($managementEnabled -cnotin 'true','false' -or $graphEnabled -cnotin 'true','
 }
 $gatewayArgs = @(
   "gatewayAppName=$gatewayApp", "environmentName=$environment", "location=$location",
+  "appsResourceGroupName=$appsRg",
   "registryName=$registry", "registryResourceGroup=$($acr.resourceGroup)", "gatewayIdentityId=$gatewayIdentityId",
   "imageDigest=$gatewayDigest", "publicOrigin=https://$gatewayFqdn", "entraTenantId=$tenantId",
   "entraClientId=$entraClientId", "clientSecretUri=$clientSecretUri",
@@ -364,7 +395,11 @@ if ($deploymentsEnabled -ceq 'true') {
   }
   $endpoints = ConvertTo-Json $platform.deploymentEndpoints.value -Compress
   $build = ConvertTo-Json $platform.gatewayBuild.value -Compress
-  $gatewayArgs += @("deploymentEndpoints=$endpoints", "gatewayBuild=$build", 'trustedAppBuilds=true')
+  $gatewayArgs += @("deploymentEndpoints=$endpoints", "gatewayBuild=$build",
+    "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
+    "deploymentAutoPrepare=$autoPrepare", "deploymentReservedApps=$reservedApps",
+    "deploymentCleanupApps=$cleanupApps",
+    "deploymentSingleWriterVerified=$singleWriterVerified")
 } elseif ($deploymentsEnabled -cne 'false') {
   throw 'DEPLOYMENTS_ENABLED must be lowercase true or false'
 }
@@ -417,6 +452,8 @@ $gwOut.fqdn.value
 
 ## 5. 정적 앱 업데이트
 
+이 절은 **직접 배포 앱**용입니다. 관리 앱에는 수동 업데이트를 적용하지 마세요. `gwctl`로 STAGE를 갱신한 뒤 관리자가 승인·롤백합니다. 아래 앱 대상은 `$appsRg`이며 6장에서 Gateway에 응용할 때는 반드시 플랫폼 그룹 `$rg`를 사용합니다.
+
 고정 revision을 운영하지 않는 앱은 [7장](#7-새-앱-배포)의 스크립트로 업데이트할 수 있습니다. 고정 revision을 쓰는 운영 앱은 아래처럼 트래픽을 유지한 채 새 revision을 검증합니다. `$targetApp`에 실제 Container App 이름을 넣습니다.
 
 1. 앱 프로젝트 루트에서 새 이미지를 빌드하고 digest를 조회합니다. `app.config.json`의 `app` 값과 `$targetApp`이 같아야 합니다.
@@ -433,9 +470,9 @@ $gwOut.fqdn.value
 2. 게이트웨이 저장소 루트로 돌아와 현재 트래픽을 받는 revision을 확인합니다. 예시는 기존 단일 revision이 100%를 받는 경우입니다. 트래픽이 분할된 경우에는 적용 전 가중치 전체를 보관하고 그대로 전달합니다.
 
    ```powershell
-   az containerapp revision list -g $rg -n $targetApp `
+   az containerapp revision list -g $appsRg -n $targetApp `
      --query "[].{name:name,active:properties.active,health:properties.healthState,traffic:properties.trafficWeight}" -o table
-   $current = az containerapp revision list -g $rg -n $targetApp --query '[?properties.trafficWeight == `100`].name | [0]' -o tsv
+   $current = az containerapp revision list -g $appsRg -n $targetApp --query '[?properties.trafficWeight == `100`].name | [0]' -o tsv
    if (-not $current) { throw 'Expected one live revision with 100 percent traffic' }
    ```
 
@@ -445,9 +482,10 @@ $gwOut.fqdn.value
    $traffic = ConvertTo-Json -InputObject @(@{ revisionName = $current; weight = 100 }) -Compress
    Invoke-Bicep infra\app.bicep @(
      "appName=$targetApp", "environmentName=$environment", "location=$location",
+     "environmentResourceGroup=$rg",
      "registryName=$registry", "registryResourceGroup=$($acr.resourceGroup)",
      "pullIdentityId=$pullIdentityId", "imageDigest=$appDigest",
-     "pinnedTraffic=$traffic") | Out-Null
+     "pinnedTraffic=$traffic") $appsRg | Out-Null
    ```
 
    `$pullIdentityId`는 현재 앱이 쓰는 이미지 pull 관리 ID의 전체 리소스 ID입니다. 전용 워크로드 프로필을 사용하면 기존 `workloadProfileName`도 전달합니다.
@@ -459,7 +497,7 @@ $gwOut.fqdn.value
 5. 트래픽을 새 revision으로 전환합니다.
 
    ```powershell
-   $appId = az containerapp show -g $rg -n $targetApp --query id -o tsv
+   $appId = az containerapp show -g $appsRg -n $targetApp --query id -o tsv
    Set-AcaPinnedTraffic $appId @(@{ revisionName = '<new-revision>'; weight = 100 })
    ```
 
@@ -490,9 +528,9 @@ $gwOut.fqdn.value
 
 개발 PC에서 Blob에 직접 접근할 수 있으면 기본 SAS 방식을 사용합니다. 방화벽으로 직접 접근이 막히고 Gateway에서는 Blob에 접근할 수 있는 경우 `gwctl apps deploy <앱 ID> --upload-mode gateway`를 사용하세요. 이 모드는 SAS URL을 발급하지 않으며 실패 시 다른 방식으로 자동 재시도하지 않습니다.
 
-신뢰 팀 모드의 배포 대상은 아래 레거시 절차의 `app.config.json` 설정이 아니라 **서버가 지정한 공용 `test-app-rg`**입니다. 배포마다 내부 ACA 이름(`gwc-…`)은 달라지지만 미리보기 주소 `/app/<앱 ID>/`는 유지됩니다. 앱 등록 삭제가 Azure 리소스까지 삭제하지는 않습니다. 운영자는 [이전 후보 그룹 폐기](../infra/README.md#이전-후보-그룹-폐기) 절차를 따르세요.
+클라우드 배포 대상은 `app.config.json`이 아닌 **서버가 정한 그룹의 내부 ACA**입니다. 수동 대상은 미리 준비하며, 자동 모드는 명시 목록 밖의 신규 앱만 Worker가 최초 생성합니다. 앱 ID와 이름이 같고 `Multiple`에서 특정 리비전에 100% 고정되어야 합니다. 앱 OID 멤버만 STAGE를 배포해 `/app/<앱 ID>-stage/`에서 확인합니다. `/app/<앱 ID>/` 게시 승인과 직전 운영본 롤백은 관리자만 요청합니다.
 
-아래 1~4단계는 **Azure 권한이 있는 운영자의 레거시 직접 배포**입니다. 스타터의 `scripts/deploy.ps1`로 직접 빌드·배포할 환경에서만 사용하세요. [7.1](#71-blob-소스-클라우드-배포-검증)은 운영자가 Blob 경로를 단계별로 검증할 때만 사용하며, 두 절차를 이어서 실행하지 않습니다.
+아래 1~4단계는 **Azure 권한이 있는 운영자의 직접 배포**입니다. 스타터의 `scripts/deploy.ps1`로 직접 빌드·배포할 환경에서만 사용하세요. [7.1](#71-blob-소스-클라우드-배포-검증)은 운영자가 Blob 경로를 단계별로 검증할 때만 사용하며, 두 절차를 이어서 실행하지 않습니다.
 
 1. [스타터 README](../apps/starter-template/README.md)에 따라 앱을 설정·등록하고 페어링으로 확인합니다. 개발 앱을 쓴다면 배포와 검토 후 관리자가 운영으로 승격할 수 있습니다.
 2. 사용할 관리 ID에 새 앱의 ACR 저장소를 pull할 권한이 있는지 확인합니다. 공유 앱 pull ID를 새로 준비하거나 권한을 추가하는 운영자는 `infra/identity.bicep`의 `appNames`에 권한을 줄 앱 이름을 지정합니다(ACR 저장소 이름 = 앱 ID = Container App 이름).

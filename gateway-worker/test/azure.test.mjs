@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { createAzureCloud, verifySite } from '../azure.mjs'
 
 const group = '/subscriptions/12345678-0000-4000-8000-0123456789ab/resourceGroups/dev'
-const env = { DEPLOYMENT_ACR_TASK_ID: `${group}/providers/Microsoft.ContainerRegistry/registries/images/tasks/build`,
+const env = { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group + '-apps', DEPLOYMENT_MANAGED_APPS: 'other, demo',
+  DEPLOYMENT_ACA_TAGS_VERIFIED: 'true', DEPLOYMENT_SINGLE_WRITER_VERIFIED: 'true',
+  DEPLOYMENT_ACR_TASK_ID: `${group}/providers/Microsoft.ContainerRegistry/registries/images/tasks/build`,
   DEPLOYMENT_ACR_LOGIN_SERVER: 'images.azurecr.io', DEPLOYMENT_ACA_ENVIRONMENT_ID: `${group}/providers/Microsoft.App/managedEnvironments/dev`,
   DEPLOYMENT_ACA_LOCATION: 'westus', DEPLOYMENT_ACA_DOMAIN: 'sample.westus.azurecontainerapps.io',
   DEPLOYMENT_PULL_IDENTITY_ID: `${group}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/pull` }
@@ -12,82 +14,171 @@ const record = { app: 'demo', deploymentId: id, blobName: `${id}.tar.gz`, source
 const client = (handler, extra = {}) => createAzureCloud({ env, credential: { getToken: async () => ({ token: 'test' }) },
   fetcher: handler, ...extra })
 
-test('named TaskRun overrides contain only fixed source name, ETag and repository', async () => {
-  const calls = []
-  await client(async (u, init) => {
-    calls.push({ u, init })
-    return Response.json({ location: 'westus', properties: { loginServer: env.DEPLOYMENT_ACR_LOGIN_SERVER } })
-  }).startRun(record)
-  const put = calls.find(c => c.init.method === 'PUT')
-  assert.match(put.u, /\/taskRuns\/d123456780000400080000123456789ab\?/)
-  const req = JSON.parse(put.init.body).properties.runRequest
-  assert.equal(req.taskId, env.DEPLOYMENT_ACR_TASK_ID)
-  assert.deepEqual(Object.fromEntries(req.overrideTaskStepProperties.values.map(x => [x.name, x.value])),
-    { blob_name: record.blobName, source_etag: '0xABC123', image_name: 'demo' })
-  assert.equal(put.init.headers['If-None-Match'], '*')
+const automatic = { ...env, DEPLOYMENT_MANAGED_APPS: '', DEPLOYMENT_AUTO_PREPARE: 'true',
+  DEPLOYMENT_RESERVED_APPS: 'gateway,platform/image', DEPLOYMENT_BOOTSTRAP_IMAGE: `images.azurecr.io/bootstrap@sha256:${'a'.repeat(64)}` }
+
+test('automatic scope requires an isolated group, fixed bootstrap digest and reserved names, not destructive rights', async () => {
+  const cloud = client(async () => assert.fail(), { env: automatic })
+  assert.equal(cloud.targetId('demo'), `${group}-apps/providers/Microsoft.App/containerApps/demo`)
+  const operator = client(fetch, { env: { ...automatic, MAINTENANCE_CLIENT_ID: 'operator', DEPLOYMENT_MANAGED_APPS: 'other' } })
+  assert.throws(() => operator.targetId('demo'))
+  for (const name of ['bootstrap', 'gateway', 'demo-stage', 'ikgw-build-input', 'bad--name', 'bad/name'])
+    assert.throws(() => cloud.targetId(name))
+  for (const delta of [{ DEPLOYMENT_RESERVED_APPS: '' }, { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group.toUpperCase() },
+    { DEPLOYMENT_MANAGED_APPS: 'gateway' }, { DEPLOYMENT_BOOTSTRAP_IMAGE: 'images.azurecr.io/bootstrap:latest' },
+    { DEPLOYMENT_BOOTSTRAP_IMAGE: automatic.DEPLOYMENT_BOOTSTRAP_IMAGE.replace('images', 'other') },
+    { DEPLOYMENT_ACA_LOCATION: '' }, { DEPLOYMENT_ACR_LOGIN_SERVER: 'other.azurecr.io',
+      DEPLOYMENT_BOOTSTRAP_IMAGE: automatic.DEPLOYMENT_BOOTSTRAP_IMAGE.replace('images', 'other') }])
+    assert.throws(() => client(fetch, { env: { ...automatic, ...delta } }))
+  await assert.rejects(cloud.removeApp(record, 'snapshot'), /APP_NOT_AUTHORIZED/)
+  await assert.rejects(cloud.deactivate(record, 'demo--old', 'snapshot'), /APP_NOT_AUTHORIZED/)
+  await assert.rejects(cloud.activate({ ...record, operation: 'rollback', requesterAdmin: true, targetRevision: 'demo--old' },
+    'demo--old', 'snapshot'), /APP_NOT_AUTHORIZED/)
 })
 
-test('an ACA without a concrete ETag cannot receive a traffic PATCH', async () => {
+test('automatic ARM bootstrap uses only configured resources and distinguishes missing from pending and errors', async () => {
+  let response, body
+  const cloud = client(async (url, init) => {
+    assert.equal(new URL(url).pathname, `${group}-apps/providers/Microsoft.App/containerApps/demo`)
+    if (init.method === 'PUT') { body = JSON.parse(init.body); return new Response(null, { status: 202 }) }
+    return response
+  }, { env: automatic })
+  const r = { ...record, operation: 'deploy', autoPrepare: true }
+  for (const status of [403, 500]) {
+    response = new Response(null, { status })
+    await assert.rejects(cloud.app(r, { provisioning: true }), /REMOTE_INDETERMINATE/)
+  }
+  response = new Response(null, { status: 404 })
+  assert.equal(await cloud.app(r, { provisioning: true }), null)
+  await cloud.createApp(r, id)
+  const pull = env.DEPLOYMENT_PULL_IDENTITY_ID
+  assert.deepEqual(body, { location: 'westus',
+    tags: { 'appmgr-app': 'demo', 'appmgr-managed': 'true', 'appmgr-generation': id, 'appmgr-change': `${id}/bootstrap` },
+    identity: { type: 'UserAssigned', userAssignedIdentities: { [pull]: {} } },
+    properties: { environmentId: env.DEPLOYMENT_ACA_ENVIRONMENT_ID, configuration: {
+      activeRevisionsMode: 'Multiple', registries: [{ server: 'images.azurecr.io', identity: pull }],
+      ingress: { external: false, allowInsecure: false, targetPort: 8080, traffic: [{ revisionName: 'demo--bootstrap', weight: 100 }] },
+    }, template: { revisionSuffix: 'bootstrap', scale: { minReplicas: 1, maxReplicas: 2 },
+      containers: [{ name: 'demo', image: automatic.DEPLOYMENT_BOOTSTRAP_IMAGE, resources: { cpu: 0.25, memory: '0.5Gi' } }] } } })
+  body.id = cloud.targetId('demo')
+  response = Response.json({ id: body.id, properties: { provisioningState: 'Creating' } })
+  assert.equal((await cloud.app(r, { provisioning: true })).ready, false)
+  body.properties.configuration.ingress.fqdn = `demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}`
+  Object.assign(body.properties, { provisioningState: 'Succeeded', latestRevisionName: 'demo--bootstrap', latestReadyRevisionName: 'demo--bootstrap' })
+  response = Response.json(body)
+  assert.equal((await cloud.app(r, { provisioning: true })).ready, true)
+  delete body.tags['appmgr-managed']
+  response = Response.json(body)
+  await assert.rejects(cloud.app(r, { provisioning: true }), /TARGET_CHANGED/)
+})
+
+test('online deactivation is opt-in within the managed set', async () => {
+  await assert.rejects(client(async () => Response.json({})).deactivate({ ...record, operation: 'cleanup' }, 'demo--old', 'snapshot'), /APP_NOT_AUTHORIZED/)
+  assert.throws(() => client(fetch, { env: { ...env, DEPLOYMENT_CLEANUP_APPS: 'foreign' } }))
+  const enabled = client(fetch, { env: { ...env, DEPLOYMENT_CLEANUP_APPS: 'demo' } })
+  assert.equal(enabled.cleanupAllowed('demo'), true)
+  assert.equal(enabled.cleanupAllowed('other'), false)
+})
+
+test('a healthy active revision scaled to zero can be probed without waiting for a running replica', async () => {
+  const name = 'demo--bootstrap'
+  const properties = { active: true, replicas: 0, runningState: 'ScaledToZero', healthState: 'Healthy',
+    provisioningState: 'Provisioned', fqdn: `${name}.internal.${env.DEPLOYMENT_ACA_DOMAIN}`, template: { containers: [{ image: 'bootstrap' }] } }
+  const cloud = client(async url => Response.json({ id: new URL(url).pathname, name, properties }))
+  assert.equal((await cloud.revision(record, name)).ready, true)
+  properties.active = false
+  assert.equal((await cloud.revision(record, name)).ready, false)
+  properties.active = true
+  properties.healthState = 'Unhealthy'
+  assert.equal((await cloud.revision(record, name)).ready, false)
+})
+
+test('reads every revision page including inactive and failed revisions and rejects foreign continuations', async () => {
+  let next, calls = 0
+  const cloud = client(async url => {
+    calls++
+    const page = new URL(url)
+    assert.equal(page.pathname, `${cloud.targetId('demo')}/revisions`)
+    if (!page.searchParams.has('skip')) {
+      assert.equal(page.searchParams.has('$filter'), false)
+      return Response.json({ value: ['a', 'b'].map(x => ({ name: `demo--${x}`, properties: { active: true } })),
+        nextLink: next ?? `${url}&skip=2` })
+    }
+    return Response.json({ value: ['c', 'd', 'e'].map(x => ({ name: `demo--${x}`,
+      properties: { active: false, replicas: 0, provisioningState: 'Failed' } })) })
+  })
+  const items = await cloud.listRevisions(record)
+  assert.equal(items.length, 5)
+  assert.equal(items[4].properties.active, false)
+  next = 'https://example.org/revisions'
+  await assert.rejects(cloud.listRevisions(record))
+  assert.equal(calls, 3)
+})
+
+test('requires an explicit same-subscription group, verified conditions and allowlisted fixed app', () => {
+  for (const delta of [{ DEPLOYMENT_APPS_RESOURCE_GROUP_ID: undefined }, { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group.replace('1234','9876') },
+    { DEPLOYMENT_MANAGED_APPS: ' ' }, { DEPLOYMENT_MANAGED_APPS: '*' }, { DEPLOYMENT_ACA_TAGS_VERIFIED: 'false' }])
+    assert.throws(() => client(fetch, { env: { ...env, ...delta } }))
+  const cloud = client(fetch)
+  assert.equal(cloud.targetId('demo'), `${group}-apps/providers/Microsoft.App/containerApps/demo`)
+  assert.throws(() => cloud.targetId('elsewhere'))
+  assert.equal(cloud.startRun, undefined)
+})
+
+test('all operations require independent exclusive-writer verification', () => {
+  assert.throws(() => client(fetch, { env: { ...env, DEPLOYMENT_SINGLE_WRITER_VERIFIED: undefined } }), /SINGLE_WRITER_REQUIRED/)
+})
+
+test('tagged ACA without ETag preserves tags and rejects changed traffic and replaced apps before writing', async () => {
+  const calls = [], pull = env.DEPLOYMENT_PULL_IDENTITY_ID
+  const tags = { owner: 'ops', 'appmgr-managed': 'true', 'appmgr-app': 'demo', 'appmgr-generation': id, 'appmgr-change': `${id}/bootstrap` }
+  const traffic = [{ revisionName: 'demo--a', weight: 100 }]
+  let scale
+  const cloud = client(async (url, init) => {
+    calls.push(init)
+    assert.equal(new URL(url).pathname, `${group}-apps/providers/Microsoft.App/containerApps/demo`)
+    if (init.method === 'PATCH') return new Response(null, { status: 202 })
+    return Response.json({ id: new URL(url).pathname, tags, identity: { type: 'UserAssigned', userAssignedIdentities: { [pull]: {} } },
+      properties: { environmentId: env.DEPLOYMENT_ACA_ENVIRONMENT_ID, provisioningState: 'Succeeded', configuration: {
+        activeRevisionsMode: 'Multiple', registries: [{ server: env.DEPLOYMENT_ACR_LOGIN_SERVER, identity: pull }],
+        ingress: { external: false, targetPort: 8080, fqdn: `demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}`, traffic } },
+        template: { scale, containers: [{ name: 'demo', image: 'old', env: [{ name: 'KEEP', value: 'yes' }] }] } } })
+  })
+  const digest = `sha256:${'b'.repeat(64)}`
+  const { snapshot } = await cloud.app(record)
+  await cloud.createRevision(record, digest, 'demo--rev', snapshot)
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'GET', 'PATCH'])
+  assert.equal(calls[2].headers['If-Match'], undefined)
+  const body = JSON.parse(calls[2].body)
+  assert.equal(body.tags.owner, 'ops')
+  assert.equal(body.tags['appmgr-operation'], `${id}/revision`)
+  traffic[0].revisionName = 'demo--other'
+  await assert.rejects(cloud.traffic(record, [], snapshot, 'switch'), /TARGET_CHANGED/)
+  traffic[0].revisionName = 'demo--a'
+  tags['appmgr-generation'] = id.replace('1234', '4321')
+  await assert.rejects(cloud.removeApp(record, snapshot))
+  delete tags['appmgr-managed']
+  await assert.rejects(cloud.app(record))
+  assert.equal(calls.filter(c => c.method !== 'GET').length, 1)
+  assert.equal(body.properties.configuration, undefined)
+  assert.equal(body.properties.template.containers[0].image, `images.azurecr.io/demo@${digest}`)
+  assert.equal(body.properties.template.containers[0].env[0].value, 'yes')
+  assert.deepEqual(body.properties.template.scale, { minReplicas: 1, maxReplicas: 2 })
+  tags['appmgr-managed'] = 'true'
+  tags['appmgr-generation'] = id
+  for (const [min, max, expected] of [[null, 10, [1, 2]], [0, 10, [1, 2]], [2, 5, [2, 5]]]) {
+    scale = { minReplicas: min, maxReplicas: max, rules: [{ name: 'custom' }] }
+    await cloud.createRevision(record, digest, 'demo--next', (await cloud.app(record)).snapshot)
+    assert.deepEqual(JSON.parse(calls.at(-1).body).properties.template.scale,
+      { ...scale, minReplicas: expected[0], maxReplicas: expected[1] })
+  }
+})
+
+test('a traffic PATCH requires a prior snapshot', async () => {
   let calls = 0
   const cloud = client(async () => { calls++; throw Error() })
   await assert.rejects(cloud.traffic(record, [{ revisionName: 'demo--old', weight: 100 }], undefined))
   assert.equal(calls, 0)
-})
-
-test('pilot targets a reserved name in a separate resource group, never the logical app', async () => {
-  const config = { ...env, DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID: group.replace('/dev', '/candidates'),
-    DEPLOYMENT_PILOT_ENABLED: 'true' }
-  const r = { ...record, app: 'test-starter', deploymentId: id.replace('demo.', 'test-starter.') }
-  let url, init
-  const cloud = client(async (u, i) => { url = u; init = i; return new Response(null, {status:201}) }, {env:config})
-  const a = cloud.pilot.address(r.deploymentId)
-  await cloud.pilot.create(r, `sha256:${'a'.repeat(64)}`)
-  assert.equal(init.method, 'PUT')
-  assert.equal(new URL(url).pathname, a.id)
-  assert.match(a.id, /\/resourceGroups\/candidates\/providers\/Microsoft.App\/containerApps\/gwc-[0-9a-f]{27}$/)
-  assert.equal(JSON.parse(init.body).tags['appmgr-origin'], r.deploymentId)
-  assert.throws(() => client(fetch, { env: { ...config, DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID: group } }))
-  assert.throws(() => client(fetch, { env: { ...config, DEPLOYMENT_PILOT_ENABLED: 'false' } }))
-})
-
-test('trusted apps write only to test-app-rg and can recognize a previous group slot', async () => {
-  const dest = group.replace('/dev', '/test-app-rg'), old = group.replace('/dev', '/pilot')
-  const config = { ...env, DEPLOYMENT_ACA_ENVIRONMENT_ID: `${dest}/providers/Microsoft.App/managedEnvironments/dev`,
-    DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID: dest, DEPLOYMENT_PREVIOUS_RESOURCE_GROUP_ID: old,
-    DEPLOYMENT_PILOT_ENABLED: 'true', DEPLOYMENT_TRUSTED_APPS: 'true', DEPLOYMENT_BUILD_SUBMITTER: 'gateway' }
-  const writes = []
-  const { pilot } = client(async (u, init) => { writes.push([init.method, new URL(u).pathname]); return new Response(null, {status:201}) }, {env:config})
-  const current = pilot.address(id).id, previous = current.replace(dest, old)
-  assert.ok(pilot.matchesPriorTarget(id, previous))
-  assert.ok(pilot.matchesPriorTarget(id, current))
-  assert.ok(!pilot.matchesPriorTarget(id, previous + '0'))
-  assert.ok(!pilot.matchesPriorTarget(id, current.replace(dest, group)))
-  assert.ok(!client(fetch, { env: { ...config, DEPLOYMENT_PREVIOUS_RESOURCE_GROUP_ID: '' } }).pilot.matchesPriorTarget(id, previous))
-  for (const app of ['demo', 'test-app']) {
-    const deploymentId = id.replace('demo.', `${app}.`)
-    await pilot.create({ app, deploymentId }, `sha256:${'a'.repeat(64)}`)
-    const [method, path] = writes.at(-1)
-    assert.equal(method, 'PUT')
-    assert.ok(path.startsWith(`${dest}/providers/Microsoft.App/containerApps/gwc-`))
-  }
-  assert.throws(() => client(fetch, { env: { ...config, DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID: old } }))
-  assert.throws(() => client(fetch, { env: { ...config, DEPLOYMENT_TRUSTED_APPS: 'false' } }))
-})
-
-test('creates an internal, revision-isolated ACA using create-only and the dedicated identity', async () => {
-  let request
-  const cloud = client(async (_url, init) => { request = init; return new Response(null, { status: 201 }) },
-    { env: { ...env, DEPLOYMENT_ACA_CONDITIONS_VERIFIED: 'true' } })
-  const digest = `sha256:${'b'.repeat(64)}`
-  await cloud.candidate(record, digest, 'demo--rev', null)
-  assert.equal(request.method, 'PUT')
-  assert.equal(request.headers['If-None-Match'], '*')
-  const body = JSON.parse(request.body)
-  assert.equal(body.tags['appmgr-origin'], id)
-  assert.deepEqual(Object.keys(body.identity.userAssignedIdentities), [env.DEPLOYMENT_PULL_IDENTITY_ID])
-  assert.equal(body.properties.template.containers[0].image, `images.azurecr.io/demo@${digest}`)
-  assert.equal(body.properties.configuration.ingress.external, false)
-  assert.equal(body.properties.configuration.activeRevisionsMode, 'Multiple')
 })
 
 test('rejects a matching remote task run name with different source ETag', async () => {
@@ -99,7 +190,78 @@ test('rejects a matching remote task run name with different source ETag', async
   await assert.rejects(cloud.findRun(record), /RUN_MISMATCH/)
 })
 
-test('candidate probe rejects redirects, off-origin assets and HTML fallback for a JS asset', async () => {
+test('internal label verifies the public stage path, including when PROD also serves STAGE', async () => {
+  const urls = []
+  const cloud = client(async url => {
+    urls.push(url)
+    return url.endsWith('.js')
+      ? new Response('export {}', { headers: { 'content-type': 'text/javascript' } })
+      : new Response('<script src="main.js"></script>', { headers: { 'content-type': 'text/html' } })
+  })
+  await cloud.probeRoute(record, { preview: true, label: true })
+  await cloud.probeRoute(record, { preview: true, label: false })
+  assert.equal(urls[1], `https://demo---stage.internal.${env.DEPLOYMENT_ACA_DOMAIN}/app/demo-stage/main.js`)
+  assert.equal(urls[3], `https://demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}/app/demo-stage/main.js`)
+})
+
+test('promotion tolerates one cold HTML timeout on the former PROD now serving STAGE', async () => {
+  const base = `https://demo---stage.internal.${env.DEPLOYMENT_ACA_DOMAIN}/app/demo-stage/`
+  const urls = []
+  const cloud = client(async url => {
+    urls.push(url)
+    if (urls.length === 1) throw new DOMException('cold start', 'TimeoutError')
+    return url.endsWith('.js')
+      ? new Response('export {}', { headers: { 'content-type': 'text/javascript' } })
+      : new Response('<script src="main.js"></script>', { headers: { 'content-type': 'text/html' } })
+  })
+  await cloud.probeRoute({ ...record, operation: 'promote' }, { preview: true, label: true })
+  assert.deepEqual(urls, [base, base, `${base}main.js`])
+})
+
+test('promotion route retry never masks repeated timeouts, HTTP errors or asset failures', async () => {
+  for (const [failure, expected] of [['timeout', 2], ['http', 1], ['asset', 2], ['prod', 1]]) {
+    let calls = 0
+    const cloud = client(async url => {
+      calls++
+      if (failure === 'http') return new Response('', { status: 503 })
+      if (failure === 'asset' && !url.endsWith('.js'))
+        return new Response('<script src="main.js"></script>', { headers: { 'content-type': 'text/html' } })
+      throw new DOMException('timeout', 'TimeoutError')
+    })
+    const stage = failure !== 'prod'
+    await assert.rejects(cloud.probeRoute({ ...record, operation: 'promote' }, { preview: stage, label: stage }),
+      failure === 'http' ? /INVALID_ASSET/ : { name: 'TimeoutError' })
+    assert.equal(calls, expected, failure)
+  }
+})
+
+test('revision probe retries a cold start once and still checks both paths and scripts', async () => {
+  const paths = []
+  const cloud = client(async url => {
+    paths.push(new URL(url).pathname)
+    if (paths.length === 1) throw new DOMException('cold start', 'TimeoutError')
+    return url.endsWith('.js')
+      ? new Response('export {}', { headers: { 'content-type': 'text/javascript' } })
+      : new Response('<script src="main.js"></script>', { headers: { 'content-type': 'text/html' } })
+  })
+  await cloud.probe(record, 'demo--b')
+  assert.deepEqual(paths, ['/app/demo/', '/app/demo/', '/app/demo/main.js', '/app/demo-stage/', '/app/demo-stage/main.js'])
+})
+
+test('revision probe stops on a second timeout or the first invalid response', async () => {
+  for (const timeout of [true, false]) {
+    let calls = 0
+    const cloud = client(async () => {
+      calls++
+      if (timeout && calls <= 2) throw new DOMException('cold start', 'TimeoutError')
+      return new Response('unavailable', { status: 503 })
+    })
+    await assert.rejects(cloud.probe(record, 'demo--b'), timeout ? { name: 'TimeoutError' } : /INVALID_ASSET/)
+    assert.equal(calls, timeout ? 2 : 1)
+  }
+})
+
+test('revision probe rejects redirects, off-origin assets and HTML fallback for a JS asset', async () => {
   const origin = 'https://demo--d1.internal.sample.westus.azurecontainerapps.io'
   for (const [source, type, status] of [['https://outside.test/a.js', 'text/javascript', 200],
     ['/app/demo/main.js', 'text/html', 200], ['/app/demo/main.js', 'text/javascript', 302]]) {

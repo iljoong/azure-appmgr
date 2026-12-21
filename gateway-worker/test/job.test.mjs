@@ -1,14 +1,175 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { currentApp, deploymentTableName, finishBatch, processMessage } from '../job.mjs'
+import * as job from '../job.mjs'
+import { currentApp, deploymentTableName, finishBatch, processMessage, prepareInventory } from '../job.mjs'
 
 const app = 'demo', requesterOid = '12345678-0000-4000-8000-0123456789ab'
-const record = { app, requesterOid, deploymentId: `${app}.${requesterOid}`, requesterAdmin: true }
+const record = { app, requesterOid, deploymentId: `${app}.${requesterOid}`, requesterAdmin: true, operation: 'deploy', appEtag: 'etag' }
 const registry = obj => ({ getEntity: async () => ({ etag: 'etag', data: JSON.stringify({ app, stage: 'dev', ...obj }) }) })
+
+test('automatic reauthorization checks marker, alias, direct upstream and release before allowing live promotion', async () => {
+  const cloud = { automatic: () => true, targetId: () => 'resource' }
+  const row = { members: [requesterOid] }
+  const apps = { getEntity: async (_, key) => key === app ? registry(row).getEntity() : null }
+  const first = { ...record, autoPrepare: true }
+  await assert.rejects(currentApp(apps, record, cloud))
+  assert.equal((await currentApp(apps, first, cloud)).stage, 'dev')
+  await assert.rejects(currentApp(registry(row), first, cloud))
+  await assert.rejects(currentApp(apps, first, { ...cloud, automatic: () => false }))
+  row.staticUpstream = 'https://other'
+  await assert.rejects(currentApp(apps, first, cloud))
+  Object.assign(row, { stage: 'live', release: { resourceId: 'resource', generation: record.deploymentId,
+    change: `${record.deploymentId}/switch`, development: { members: [requesterOid] } } })
+  await assert.rejects(currentApp(apps, first, cloud))
+  assert.equal((await currentApp(apps, { ...record, operation: 'promote', targetRevision: 'demo--a' }, cloud)).stage, 'live')
+})
+
+test('bootstrap intent is insert-only and readiness is conditional on the original Table ETag', async () => {
+  let row
+  const store = job.bootstrapStore({
+    getEntity: async () => row,
+    createEntity: async item => { row = { ...item, etag: 'one' }; return { etag: 'one' } },
+    updateEntity: async (delta, mode, options) => {
+      assert.equal(mode, 'Merge')
+      assert.deepEqual(options, { etag: 'one' })
+      Object.assign(row, delta)
+    },
+  }, record, async () => {})
+  await store.create({ generation: record.deploymentId, targetId: 'resource', image: 'image' })
+  assert.deepEqual(row, { partitionKey: app, rowKey: 'bootstrap', status: 'provisioning', deploymentId: record.deploymentId,
+    appEtag: 'etag', generation: record.deploymentId, targetId: 'resource', image: 'image', etag: 'one' })
+  await store.ready(await store.read())
+  assert.equal(row.status, 'ready')
+})
+test('bootstrap recovery reads prior Worker evidence by deployment ID within the app partition', async () => {
+  const workerState = { revision: true, snapshot: 'observed' }
+  const store = job.bootstrapStore({
+    getEntity: async (partitionKey, rowKey) => {
+      if (partitionKey !== app || rowKey !== record.deploymentId) throw { statusCode: 404 }
+      return { partitionKey, rowKey, ...record, status: 'failed', workerStateJson: JSON.stringify(workerState) }
+    },
+  }, { ...record, deploymentId: 'new' }, async () => {})
+  const prior = await store.readDeployment(record.deploymentId)
+  assert.deepEqual(prior.workerState, workerState)
+  assert.equal(prior.status, 'failed')
+  assert.equal(await store.readDeployment('missing'), null)
+})
+
+test('inventory sorts complete rows and retains the previous pointer after page failure or concurrent change', async () => {
+  const rows = [], release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a', previousRevision: 'demo--b' }
+  const cloud = {
+    targetId: () => 'resource',
+    app: async () => ({ id: 'resource', ready: true, generation: 'g', change: 'change', snapshot: 'one', traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] }),
+    listRevisions: async () => ['b', 'a', 'c'].map(x => ({ name: `demo--${x}`, properties: {
+      createdTime: x === 'c' ? '2026-02-01T00:00:00Z' : '2026-01-01T00:00:00Z', active: x !== 'c',
+      provisioningState: x === 'c' ? 'Failed' : 'Provisioned', replicas: 0,
+    } })),
+  }
+  const options = { record, apps: registry({ release }), cloud, deployments: {
+    listEntities: () => [], createEntity: async row => rows.push(JSON.parse(row.data)),
+  } }
+  const previous = await prepareInventory(options)
+  assert.equal(previous.count, 3)
+  assert.deepEqual(rows.map(x => x.name), ['demo--c', 'demo--a', 'demo--b'])
+  assert.deepEqual(rows[1].roles, ['PROD', 'STAGE'])
+  assert.equal(rows[2].previous, true)
+  assert.equal(rows[0].weight, 0)
+  assert.equal(rows[0].replicas, 0)
+  const read = cloud.app
+  cloud.app = async () => ({ ...await read(), traffic: [{ label: 'prod', revisionName: 'demo--b', weight: 100 }] })
+  assert.equal((await prepareInventory(options)).status, 'mismatch')
+  cloud.app = read
+  assert.equal(await prepareInventory({ ...options, record: { ...record, operation: 'refresh', appEtag: 'old' } }), null)
+  cloud.listRevisions = async () => { throw Error('page 2') }
+  assert.deepEqual(await prepareInventory({ ...options, previous }), { ...previous, status: 'stale' })
+  assert.equal((await prepareInventory({ ...options, previous: { ...previous, status: 'mismatch' } })).status, 'mismatch')
+  assert.equal((await prepareInventory(options)).status, 'error')
+  cloud.listRevisions = async () => { release.generation = 'other'; return [] }
+  assert.equal(await prepareInventory({ ...options, previous }), null)
+})
+test('a superseded refresh cannot publish or leave its own staged snapshot rows', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  const rows = new Map()
+  const deployments = {
+    createEntity: async row => { rows.set(row.rowKey, row); release.generation = 'changed' },
+    deleteEntity: async (_, key) => rows.delete(key),
+  }
+  const cloud = { targetId: () => 'resource', listRevisions: async () => [{ name: 'demo--a', properties: {} }],
+    app: async () => ({ id: 'resource', ready: true, generation: 'g', change: 'change', snapshot: 'one', traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] }) }
+  const apps = { getEntity: async () => ({ etag: 'etag', data: JSON.stringify({ release }) }) }
+  assert.equal(await prepareInventory({ record: { ...record, operation: 'refresh' }, apps, deployments, cloud }), null)
+  assert.equal(rows.size, 0)
+})
+
+test('deletion checks ownership and resumes after a lost response without touching a replacement', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  const apps = registry({ release })
+  let remote = { id: 'resource', generation: 'g', change: 'change', snapshot: 'e', ready: true,
+    traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] }, writes = 0, deleted = false
+  apps.deleteEntity = async (pk, key, options) => {
+    assert.deepEqual([pk, key, options], ['v1', 'demo', { etag: 'etag' }])
+    deleted = true
+  }
+  const command = { ...record, operation: 'delete', generation: 'g', workerState: {} }
+  const options = { record: command, apps, guard: async () => {}, polls: 2, pause: async () => {}, deployments: { listEntities: () => [] },
+    save: async patch => Object.assign(command, patch), cloud: { targetId: () => 'resource', app: async () => remote,
+      removeApp: async (_r, snapshot) => { assert.equal(snapshot, 'e'); writes++; throw Error('lost') } } }
+  release.generation = 'other'
+  await assert.rejects(job.deleteManagedApp(options))
+  release.generation = 'g'
+  remote.change = 'another'
+  await assert.rejects(job.deleteManagedApp(options))
+  assert.equal(writes, 0)
+  remote.change = 'change'
+  remote.generation = 'replacement'
+  await assert.rejects(job.deleteManagedApp(options), /TARGET_CHANGED/)
+  remote.generation = 'g'
+  await assert.rejects(job.deleteManagedApp(options), /lost/)
+  assert.equal(deleted, false)
+  await assert.rejects(job.deleteManagedApp(options), /DELETE_PENDING/)
+  options.pause = async () => { remote = null }
+  await job.deleteManagedApp(options)
+  assert.equal(writes, 1)
+  assert.equal(deleted, true)
+  assert.equal(command.status, 'succeeded')
+})
+
+test('accepted asynchronous delete waits for absence without repeating DELETE', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  let present = true, writes = 0, removed = false
+  const apps = registry({ release })
+  apps.deleteEntity = async () => { assert.equal(present, false); removed = true }
+  const cloud = { targetId: () => 'resource', removeApp: async () => { writes++ },
+    app: async () => present ? { generation: 'g', id: 'resource', change: 'change', snapshot: 's', ready: writes === 0,
+      traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] } : null }
+  await job.deleteManagedApp({ record: { ...record, operation: 'delete', generation: 'g', workerState: {} },
+    apps, cloud, deployments: { listEntities: () => [] }, guard: async () => {}, save: async () => {},
+    pause: async () => { assert.equal(writes, 1); present = false } })
+  assert.equal(writes, 1)
+  assert.equal(removed, true)
+})
+
+test('delete redelivery stops on a replacement after removal or an inconclusive ARM read', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'x' }
+  const cloud = { targetId: () => 'resource', app: async () => ({ generation: 'new' }) }
+  const command = { ...record, operation: 'delete', generation: 'g', workerState: { removed: true } }
+  const options = { record: command, apps: registry({ release }), guard: async () => {}, cloud, deployments: { listEntities: () => [] } }
+  await assert.rejects(job.deleteManagedApp(options), /TARGET_CHANGED/)
+  command.workerState = { deleting: 's' }
+  cloud.app = async () => { throw new DOMException('timeout', 'TimeoutError') }
+  await assert.rejects(job.deleteManagedApp(options), /REMOTE_INDETERMINATE/)
+})
+
 test('requires current membership, never trusts the queued admin snapshot', async () => {
   for (const row of [{ members: [] }, { stage: 'live', members: [requesterOid] }, { app: 'other', members: [requesterOid] }])
     await assert.rejects(currentApp(registry(row), record))
   assert.equal((await currentApp(registry({ members: [{ oid: requesterOid }] }), record)).etag, 'etag')
+  const live = registry({ stage: 'live', members: [], release: { development: { members: [requesterOid] } } })
+  assert.equal((await currentApp(live, record)).stage, 'live')
+  for (const delta of [{ operation: undefined }, { appEtag: '*' }, { appEtag: 'old' }, { operation: 'rollback' },
+    { operation: 'promote', targetRevision: 'demo--b', requesterAdmin: 'true' }])
+    await assert.rejects(currentApp(live, { ...record, ...delta }))
+  assert.equal((await currentApp(live, { ...record, operation: 'rollback', targetRevision: 'demo--a' })).stage, 'live')
 })
 
 test('terminal Table batch applies two independent If-Match conditions and checks both inner responses', async () => {
@@ -31,6 +192,34 @@ test('only accepts relay overrides paired with the matching queue', () => {
   assert.equal(deploymentTableName(queue, 'relay012345abcdef'), 'relay012345abcdef')
   assert.equal(deploymentTableName('https://storage.queue.core.windows.net/builds'), 'deployments')
   assert.throws(() => deploymentTableName('https://storage.queue.core.windows.net/builds', 'relay012345abcdef'), /INVALID_CONFIGURATION/)
+})
+
+test('refresh preempted during writes discards only its own rows and acknowledges redelivery', async () => {
+  const row = { ...record, operation: 'refresh', status: 'queued', etag: 'v0' }
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  const lock = { deploymentId: row.deploymentId, etag: 'lock' }
+  const items = new Set(['rev.old.0'])
+  let acknowledgements = 0
+  const deployments = {
+    getEntity: async (_, key) => structuredClone(key === 'active' ? lock : key === 'revisions'
+      ? { prefix: 'rev.old.', count: 1, generation: 'g', observedAt: 'time' } : row),
+    updateEntity: async delta => Object.assign(row, delta, { etag: 'v1' }),
+    createEntity: async item => {
+      items.add(item.rowKey)
+      Object.assign(row, { status: 'expired', etag: 'v2' })
+      lock.deploymentId = 'next'
+    },
+    deleteEntity: async (_, key) => items.delete(key),
+  }
+  const cloud = { targetId: () => 'resource', listRevisions: async () => [{ name: 'demo--a', properties: {} }],
+    app: async () => ({ id: 'resource', ready: true, generation: 'g', change: 'change', snapshot: 'one', traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] }) }
+  const options = { deployments, apps: registry({ release }), cloud, message: { messageText: record.deploymentId },
+    queue: { deleteMessage: async () => { acknowledgements++ } } }
+  await processMessage(options)
+  await processMessage(options)
+  assert.equal(acknowledgements, 2)
+  assert.deepEqual([...items], ['rev.old.0'])
+  assert.equal(lock.deploymentId, 'next')
 })
 
 test('terminal message redelivery never requires a live active lock or reruns a job', async () => {

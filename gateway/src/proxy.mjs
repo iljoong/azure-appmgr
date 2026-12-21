@@ -47,18 +47,23 @@ function requestHeaders(req, { token, forwarded }) {
   return headers
 }
 
-function rewriteLocation(location, target, rewriteBase) {
-  if (rewriteBase === undefined && location.startsWith('/') && !location.startsWith('//')) return location
+function rewriteLocation(location, target, rewriteBase, previewApp) {
+  if (!previewApp && rewriteBase === undefined && location.startsWith('/') && !location.startsWith('//')) return location
   let url
   try { url = new URL(location, target) } catch { return undefined }
   if (url.origin !== target.origin) return undefined
+  if (previewApp) {
+    const prefix = `/app/${previewApp}`
+    const path = url.pathname.replace(new RegExp(`^${prefix}(?:-stage)?(?=/|$)`), '')
+    return `${prefix}-stage${path || '/'}${url.search}${url.hash}`
+  }
   if (rewriteBase === undefined) return url.pathname + url.search + url.hash
   const base = target.pathname.replace(/\/$/, '')
   const path = base && url.pathname.startsWith(`${base}/`) ? url.pathname.slice(base.length) : url.pathname
   return rewriteBase + path + url.search + url.hash
 }
 
-function responseHeaders(upstream, target, rewriteBase) {
+function responseHeaders(upstream, target, rewriteBase, previewApp) {
   const drop = connectionTokens(upstream.headers)
   const headers = {}
   for (const [name, value] of Object.entries(upstream.headers)) {
@@ -66,11 +71,11 @@ function responseHeaders(upstream, target, rewriteBase) {
     headers[name] = value
   }
   if (headers.location !== undefined) {
-    const location = rewriteLocation(String(headers.location), target, rewriteBase)
+    const location = rewriteLocation(String(headers.location), target, rewriteBase, previewApp)
     if (location === undefined) delete headers.location
     else headers.location = location
   }
-  headers['cache-control'] ??= 'private, no-store'
+  if (previewApp || !headers['cache-control']) headers['cache-control'] = 'private, no-store'
   return headers
 }
 
@@ -94,7 +99,7 @@ function limitBytes(maxBodyBytes) {
   })
 }
 
-export function proxyRequest(req, res, { target, rest, search, token, forwarded, maxBodyBytes, timeoutMs = 30_000, rewriteBase }) {
+export function proxyRequest(req, res, { target, rest, search, token, forwarded, maxBodyBytes, timeoutMs = 30_000, rewriteBase, previewApp }) {
   return new Promise(resolve => {
     if (maxBodyBytes !== undefined && Number(req.headers['content-length']) > maxBodyBytes) {
       errorResponse(res, 413, 'REQUEST_TOO_LARGE')
@@ -125,7 +130,7 @@ export function proxyRequest(req, res, { target, rest, search, token, forwarded,
         return
       }
       settled = true
-      res.writeHead(response.statusCode ?? 502, responseHeaders(response, target, rewriteBase))
+      res.writeHead(response.statusCode ?? 502, responseHeaders(response, previewApp ? url : target, rewriteBase, previewApp))
       // SSE upstreams may send headers long before the first event; pass them on immediately.
       if (String(response.headers['content-type'] ?? '').toLowerCase().startsWith('text/event-stream')) res.flushHeaders()
       pipeline(response, res, () => {})

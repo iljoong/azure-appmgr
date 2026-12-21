@@ -11,6 +11,8 @@ describe('renderNginx', () => {
   it('앱 이름으로 모든 위치를 치환한다', () => {
     expect(out).toContain('location /app/todo-x/assets/')
     expect(out).toContain('/app/todo-x/index.html')
+    expect(out).toContain('/app/todo-x-stage/index.html')
+    expect(out).toContain('location /app/todo-x-stage/assets/')
     expect(out).not.toContain('__APP_NAME__')
   })
 

@@ -1,12 +1,19 @@
 import { readFile } from 'node:fs/promises'
 import { adminPage } from './admin-page.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
-import { canDevelop, isAdmin, serializeApi, serializeApp, serializeStoredApp } from './registry/registry.mjs'
+import { canDevelop, isAdmin, isManagedApp, serializeApi, serializeApp, serializeStoredApp } from './registry/registry.mjs'
+import { guid } from './registry/members.mjs'
+import { appFromDeploymentId, canDeactivate, canDeploy, saveAppSettings } from './deployment-api.mjs'
 
 const adminScript = new URL('../public/admin.js', import.meta.url)
-const apiPattern = /^\/gw\/api\/(apps|apis)(?:\/([^/]+))?(\/dev-sessions|\/promote)?$/
+const operationErrors = new Set([
+  'APP_NOT_AUTHORIZED', 'DEACTIVATION_PENDING', 'DELETE_PENDING', 'DRAIN_TIMEOUT', 'IMAGE_MISMATCH', 'INVALID_PROMOTION',
+  'REMOTE_INDETERMINATE', 'REVISION_FAILED', 'REVISION_PROBE_FAILED', 'REVISION_UNAVAILABLE',
+  'ROUTE_PROBE_FAILED', 'SETTINGS_CHANGED', 'TARGET_CHANGED', 'UNSAFE_TARGET', 'UNSAFE_TRAFFIC', 'UPSTREAM_CONFLICT',
+])
+const apiPattern = /^\/gw\/api\/(apps|apis)(?:\/([^/]+))?(\/dev-sessions|\/promote|\/rollback|\/deactivate|\/operations\/([^/]+))?$/
 
-export async function handleAdmin(req, res, pathname, { caller, registry, devSessions, formAction, log }) {
+export async function handleAdmin(req, res, pathname, { caller, registry, deployments, devSessions, formAction, log }) {
   if (!isAdmin(caller.session.user)) return fail(res, 403, 'ADMIN_REQUIRED')
   const actor = caller.session.user.username
   const audit = (action, target) => log(JSON.stringify({ audit: 'registry', actor, action, target }))
@@ -31,7 +38,16 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
   } catch {
     return fail(res, 404, 'NOT_FOUND')
   }
-  const serialize = isApps ? serializeApp : serializeApi
+  const serialize = isApps ? app => {
+    const result = serializeApp(app)
+    if (isManagedApp(app, deployments)) {
+      const { prodRevision, stageRevision, previousRevision } = app.release ?? {}
+      result.managed = true
+      result.revisions = { prodRevision, stageRevision, previousRevision: app.release?.historyId ? previousRevision : null,
+        allowed: canDeploy(deployments, app.app) }
+    }
+    return result
+  } : serializeApi
 
   try {
     if (match[3] === '/dev-sessions') {
@@ -43,21 +59,73 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
       return send(res, 204)
     }
 
-    if (match[3] === '/promote') {
+    if (match[4]) {
+      if (!isApps || !deployments || appFromDeploymentId(match[4]) !== name) return fail(res, 404, 'NOT_FOUND')
+      if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
+      const row = await deployments.get(name, match[4])
+      if (!row || !['promote', 'rollback', 'delete', 'deactivate', 'cleanup'].includes(row.operation)) return fail(res, 404, 'NOT_FOUND')
+      const { deploymentId, operation, status, errorCode } = row
+      const result = { deploymentId, operation, status }
+      if (status === 'failed' || status === 'needsOperator')
+        result.error = operationErrors.has(errorCode) ? errorCode : 'DEPLOYMENT_FAILED'
+      return json(res, 200, result, { 'Cache-Control': 'private, no-store' })
+    }
+    if (['/promote', '/rollback', '/deactivate'].includes(match[3])) {
       if (!isApps) return fail(res, 404, 'NOT_FOUND')
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       const body = await readJson(req)
-      const existing = await registry.getApp(name)
+      const existing = await registry.authoritative.getApp(name)
       if (!existing) return fail(res, 404, 'NOT_FOUND')
-      if (existing.stage === 'live') return fail(res, 409, 'ALREADY_LIVE')
+      const managed = isManagedApp(existing, deployments)
+      if (!managed && match[3] !== '/promote') return fail(res, 404, 'NOT_FOUND')
+      if (!managed && existing.stage === 'live') return fail(res, 409, 'ALREADY_LIVE')
       const etag = ifMatch(req)
       if (!etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
       if (etag !== existing.etag) return fail(res, 412, 'RECORD_MODIFIED')
+      if (managed) {
+        const operation = match[3].slice(1)
+        const requesterOid = caller.session.user.oid
+        if (!canDeploy(deployments, name) || !guid.test(requesterOid)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
+        const release = existing.release
+        if (operation === 'deactivate') {
+          if (!deployments.cleanupApps?.has(name)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
+          const { revisions } = body
+          if (Object.keys(body).length !== 1 || !Array.isArray(revisions) || !revisions.length ||
+              new Set(revisions).size !== revisions.length || revisions.some(target => typeof target !== 'string' ||
+                !target.startsWith(`${name}--`) || !/^[a-z0-9][a-z0-9-]*$/.test(target.slice(name.length + 2))))
+            return fail(res, 400, 'INVALID_REVISIONS')
+          const targetsJson = JSON.stringify(revisions)
+          if (revisions.length > 50 || targetsJson.length > 32000) return fail(res, 413, 'BODY_TOO_LARGE')
+          if (!release?.generation || !release.change || !release.resourceId ||
+              !canDeactivate(await deployments.revisions(name, release.generation), revisions))
+            return fail(res, 409, 'REVISION_MISMATCH')
+          const accepted = await deployments.transition({ app: name, operation, appEtag: etag, requesterOid,
+            generation: release.generation, targetsJson })
+          audit(operation, name)
+          return json(res, 202, accepted)
+        }
+        const targetRevision = operation === 'promote' ? release?.stageRevision : release?.previousRevision
+        if (!targetRevision || targetRevision === release.prodRevision) return fail(res, 409, 'REVISION_UNAVAILABLE')
+        if (body.revision !== targetRevision) return fail(res, 412, 'RECORD_MODIFIED')
+        if (operation === 'rollback' && !release.historyId) return fail(res, 409, 'HISTORY_MISSING')
+        let promotionJson
+        if (existing.stage === 'dev') {
+          if (operation !== 'promote' || !['all', 'members'].includes(body.access)) return fail(res, 400, 'INVALID_APP', { field: 'access' })
+          if (body.enabled !== undefined && typeof body.enabled !== 'boolean') return fail(res, 400, 'INVALID_APP', { field: 'enabled' })
+          const members = body.access === 'members' ? await membersFor(body.members ?? [], []) : []
+          promotionJson = JSON.stringify({ access: body.access, members, enabled: body.enabled ?? true })
+        }
+        const accepted = await deployments.transition({ app: name, operation, appEtag: etag, targetRevision, requesterOid, promotionJson,
+          generation: release.generation ?? release.resourceId })
+        audit(operation, name)
+        return json(res, 202, accepted)
+      }
       if (body.access === undefined) return fail(res, 400, 'INVALID_APP', { field: 'access' })
       const base = serializeStoredApp(existing)
       delete base.etag
       const members = await membersFor(body.members, existing.members)
-      const record = await registry.updateApp({ ...base, stage: 'live', access: body.access, members, enabled: body.enabled ?? true }, actor, etag)
+      const record = await saveAppSettings(deployments, existing, etag, () =>
+        registry.updateApp({ ...base, stage: 'live', access: body.access, members, enabled: body.enabled ?? true }, actor, etag))
       audit('promote-app', name)
       await devSessions?.revokeWhere(name, user => !canDevelop(record, user))
       return json(res, 200, serializeApp(record), { ETag: record.etag })
@@ -65,11 +133,11 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
 
     if (name === undefined) {
       if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
-      return json(res, 200, (await (isApps ? registry.listApps() : registry.listApis())).map(serialize))
+      return json(res, 200, (await (isApps ? registry.authoritative.listApps() : registry.listApis())).map(serialize))
     }
 
     if (req.method === 'GET') {
-      const record = await (isApps ? registry.getApp(name) : registry.getApi(name))
+      const record = await (isApps ? registry.authoritative.getApp(name) : registry.getApi(name))
       return record ? json(res, 200, serialize(record), { ETag: record.etag }) : fail(res, 404, 'NOT_FOUND')
     }
 
@@ -78,7 +146,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
       const key = isApps ? 'app' : 'name'
       if (body[key] !== undefined && body[key] !== name) return fail(res, 400, 'NAME_MISMATCH', { field: key })
       const input = { ...body, [key]: name }
-      const existing = await (isApps ? registry.getApp(name) : registry.getApi(name))
+      const existing = await (isApps ? registry.authoritative.getApp(name) : registry.getApi(name))
       const etag = ifMatch(req)
       if (!existing && etag) return fail(res, 412, 'RECORD_MODIFIED')
       if (existing && !etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
@@ -88,22 +156,45 @@ export async function handleAdmin(req, res, pathname, { caller, registry, devSes
         return json(res, 200, serializeApi(record), { ETag: record.etag })
       }
       if (existing && etag !== existing.etag) return fail(res, 412, 'RECORD_MODIFIED')
+      if (Object.hasOwn(body, 'release')) return fail(res, 400, 'INVALID_APP', { field: 'release' })
+      if (!existing && name.endsWith('-stage')) return fail(res, 409, 'APP_EXISTS')
+      const managed = isManagedApp(existing, deployments) || deployments?.managedApps?.has(name)
+      if (managed) {
+        if (await deployments?.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
+        if (!existing || (body.staticUpstream ?? null) !== (existing.staticUpstream?.href ?? null)) return fail(res, 409, 'MANAGED_APP')
+        input.release = existing.release
+      }
       input.members = await membersFor(body.members, existing?.members)
       const { icon = existing?.icon, iconColor = existing?.iconColor } = input
       input.icon = icon
       input.iconColor = iconColor
       input.stage = existing?.stage ?? 'live'
-      const record = await (existing ? registry.updateApp(input, actor, etag) : registry.createApp(input, actor))
+      const save = () => existing ? registry.updateApp(input, actor, etag) : registry.createApp(input, actor)
+      const record = await saveAppSettings(deployments, existing, etag, save)
       audit('put-app', name)
       await devSessions?.revokeWhere(name, user => !canDevelop(record, user))
-      return json(res, 200, serializeApp(record), { ETag: record.etag })
+      return json(res, 200, serialize(record), { ETag: record.etag })
     }
 
     if (req.method === 'DELETE') {
       const etag = ifMatch(req)
       if (!etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
       if (isApps) {
-        await registry.deleteApp(name, etag)
+        const existing = await registry.authoritative.getApp(name)
+        if (isManagedApp(existing, deployments) && (!existing?.release || !deployments?.managedApps?.has(name) ||
+            !canDeploy(deployments, name))) return fail(res, 409, 'MANAGED_APP')
+        if (existing?.release) {
+          if (existing.etag !== etag) return fail(res, 412, 'RECORD_MODIFIED')
+          const requesterOid = caller.session.user.oid
+          const { generation, change, resourceId } = existing.release
+          if (!guid.test(requesterOid) || !generation || !change || !resourceId ||
+              !req.headers['content-type'] || (await readJson(req)).confirm !== name) return fail(res, 409, 'MANAGED_APP')
+          await devSessions?.revokeApp(name)
+          const accepted = await deployments.transition({ app: name, operation: 'delete', appEtag: etag, generation, requesterOid })
+          audit('delete-managed-app', name)
+          return json(res, 202, accepted)
+        }
+        await saveAppSettings(deployments, existing, etag, () => registry.deleteApp(name, etag))
         audit('delete-app', name)
         await devSessions?.revokeApp(name)
       } else {

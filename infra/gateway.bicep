@@ -1,6 +1,7 @@
 targetScope = 'resourceGroup'
 
 param gatewayAppName string
+param appsResourceGroupName string = ''
 param environmentName string
 @description('Location of the existing Container Apps environment, not the resource group.')
 param location string
@@ -20,10 +21,14 @@ param managementApiEnabled bool = false
 param managementCliClientId string = ''
 @description('Default installs pass deployment.bicep outputs after platform validation. Null preserves explicitly disabled or legacy installs.')
 param deploymentEndpoints { queueUrl: string, uploadContainerUrl: string }?
-@description('Fixed build Task for Gateway-submitted pilot builds; use with the matching worker submission mode.')
+@description('Fixed Task for Gateway-submitted builds. Required to enable deployment endpoints.')
 param gatewayBuild { taskId: string, location: string }?
-@description('Accept builds from registered development apps in a trusted team sharing one ACR.')
-param trustedAppBuilds bool = false
+param deploymentManagedApps string = ''
+param deploymentAutoPrepare bool = false
+param deploymentReservedApps string = ''
+param deploymentCleanupApps string = ''
+param deploymentAcaTagsVerified bool = false
+param deploymentSingleWriterVerified bool = false
 @description('Optional operator-verified user identities for adding app members by UPN. Does not grant membership.')
 param registryMemberDirectory { oid: string, upn: string }[] = []
 @description('Enable Graph UPN lookup. Requires a separately granted Graph User.Read.All application role on the gateway identity.')
@@ -55,6 +60,27 @@ resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' existing =
   name: registryName
   scope: resourceGroup(registryResourceGroup)
 }
+
+var selectedGroup = empty(trim(appsResourceGroupName)) ? resourceGroup().name : trim(appsResourceGroupName)
+var missingBuild = deploymentEndpoints == null || empty(trim(gatewayBuild.?taskId ?? '')) || empty(trim(gatewayBuild.?location ?? ''))
+var appsGroupName = deploymentAutoPrepare && (!deploymentAcaTagsVerified || !deploymentSingleWriterVerified || toLower(selectedGroup) == toLower(resourceGroup().name) || missingBuild)
+  ? fail('Automatic preparation requires verified writes, a dedicated apps group, deployment endpoints and a fixed build Task.')
+  : selectedGroup
+var platformNames = [toLower(trim(gatewayAppName)), toLower(environmentName)]
+var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contains(platformNames, toLower(trim(app)))))
+  ? fail('A managed app ID conflicts with a platform resource name.')
+  : deploymentManagedApps
+var managedAppIds = empty(trim(managedApps)) ? [] : map(split(managedApps, ','), app => trim(app))
+var reserved = empty(trim(deploymentReservedApps)) ? [] : map(split(deploymentReservedApps, ','), app => trim(app))
+var reservedText = join(reserved, '')
+var invalidReserved = filter(range(0, length(reservedText)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789._/-', substring(reservedText, i, 1)))
+var conflicts = filter(union(reserved, ['bootstrap', 'ikgw-build-input']), app => empty(app) || contains('._/-', take(app, 1)) || contains(managedAppIds, app))
+var reservedApps = (deploymentAutoPrepare && (empty(trim(deploymentReservedApps)) || !empty(filter(platformNames, app => !contains(reserved, app))))) || !empty(invalidReserved) || !empty(conflicts)
+  ? fail('Reserve lowercase platform and repository names separately from managed apps.') : join(reserved, ',')
+var requestedCleanup = empty(trim(deploymentCleanupApps)) ? [] : map(split(deploymentCleanupApps, ','), app => trim(app))
+var cleanupApps = !empty(filter(requestedCleanup, app => empty(app) || !contains(managedAppIds, app)))
+  ? fail('Cleanup requires an explicit subset of managed apps.')
+  : union(requestedCleanup, [])
 
 resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
   name: gatewayAppName
@@ -108,15 +134,18 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
               { name: 'MANAGEMENT_API_ENABLED', value: 'true' }
               { name: 'MANAGEMENT_CLI_CLIENT_ID', value: managementCliClientId }
             ] : [])
-            ...(deploymentEndpoints != null ? [
+            ...(deploymentEndpoints != null && gatewayBuild != null ? [
               { name: 'DEPLOYMENTS_ENABLED', value: 'true' }
               { name: 'DEPLOYMENT_QUEUE_URL', value: deploymentEndpoints!.queueUrl }
               { name: 'DEPLOYMENT_UPLOAD_CONTAINER_URL', value: deploymentEndpoints!.uploadContainerUrl }
-              ...(gatewayBuild != null ? [
-                { name: 'DEPLOYMENT_ACR_TASK_ID', value: gatewayBuild!.taskId }
-                { name: 'DEPLOYMENT_ACR_LOCATION', value: gatewayBuild!.location }
-                { name: 'DEPLOYMENT_TRUSTED_APPS', value: trustedAppBuilds ? 'true' : 'false' }
-              ] : [])
+              { name: 'DEPLOYMENT_ACR_TASK_ID', value: gatewayBuild!.taskId }
+              { name: 'DEPLOYMENT_ACR_LOCATION', value: gatewayBuild!.location }
+              { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+              { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
+              { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
+              { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
+              { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
+              { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
             ] : [])
             { name: 'REGISTRY_STORE', value: 'table' }
             { name: 'REGISTRY_MEMBER_GRAPH_ENABLED', value: registryMemberGraphEnabled ? 'true' : 'false' }
@@ -127,6 +156,7 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
             { name: 'AZURE_CLIENT_ID', value: gatewayIdentityClientId }
             { name: 'GATEWAY_STATIC_UPSTREAM_SUFFIX', value: empty(staticUpstreamSuffix) ? '.internal.${environment.properties.defaultDomain}' : staticUpstreamSuffix }
             { name: 'RESOURCE_GROUP_NAME', value: resourceGroup().name }
+            { name: 'APPS_RESOURCE_GROUP', value: appsGroupName }
             { name: 'ACA_ENVIRONMENT_NAME', value: environmentName }
             { name: 'CONTAINER_REGISTRY_NAME', value: registryName }
             { name: 'APP_PULL_IDENTITY_ID', value: appPullIdentityId }

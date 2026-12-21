@@ -67,6 +67,7 @@ jobs:
           docker build --tag appmgr-build-input:ci infra/build-input
           docker run --rm appmgr-build-input:ci python -c "from azure.identity import ManagedIdentityCredential; from azure.storage.blob import BlobClient"
           docker build --tag appmgr-deployment-worker:ci gateway-worker
+          docker build --tag appmgr-bootstrap:ci infra/bootstrap
       - name: Compile Bicep without Azure login
         run: |
           az bicep install --only-show-errors

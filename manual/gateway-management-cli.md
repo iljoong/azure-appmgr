@@ -135,8 +135,12 @@ gwctl auth logout --profile test
 
 ### 선택 기능: 클라우드 배포
 
-1. **배포 대상을 준비합니다.** 운영자가 클라우드 배포를 활성화한 Gateway에서 앱 멤버 계정으로 로그인합니다. 새 프로젝트라면 [`apps create`](#스타터로-새-앱-프로젝트-만들기)로 프로젝트와 개발 앱을 함께 만들고, 기존 프로젝트라면 `apps add` 또는 Web으로 등록한 뒤 `apps config`로 설정을 받습니다. 앱 ID는 영문 소문자로 시작하는 2~31자로, 숫자와 하이픈을 사용할 수 있습니다(연속·마지막 하이픈 및 `ikgw-build-input` 제외). Azure 구독 로그인은 필요하지 않습니다.
-2. **앱 폴더에서 소스와 대상을 확인합니다.** `npm run verify`로 스타터를 검사하고 배포할 소스와 `app.config.json`을 Git에 커밋합니다. 앱 폴더에 미커밋 변경이 있으면 중단합니다. CLI는 설정의 앱 ID와 프로필 주소를 대조합니다. `gatewayUrl`이 비어 있으면 Gateway에서 설정을 읽어 일치 여부를 확인합니다.
+1. **배포 대상을 준비합니다.** 기본은 운영자가 [고정 ACA와 허용 목록](gateway-worker-guide.md#운영-기능-활성화와-인수-검증)을 준비합니다. [자동 모드](gateway-worker-guide.md#자동-준비-전환과-중단)에서는 등록된 신규 앱의 첫 배포가 ACA 준비까지 포함합니다. 앱 OID 멤버 계정으로 로그인합니다. 관리자도 예외가 아닙니다. 새 프로젝트라면 [`apps create`](#스타터로-새-앱-프로젝트-만들기)로 프로젝트와 개발 앱을 함께 만들고, 기존 프로젝트라면 `apps add` 또는 Web으로 등록한 뒤 `apps config`로 설정을 받습니다. 앱 ID는 영문 소문자로 시작하는 2~31자로, 숫자와 하이픈을 사용할 수 있습니다(연속·마지막 하이픈, `-stage` 접미사, `bootstrap`, `ikgw-build-input` 및 환경 예약명 제외). Azure 구독 로그인은 필요하지 않습니다.
+2. **앱 폴더에서 소스와 대상을 확인합니다.** `npm run verify`로 스타터를 검사하고 배포할 소스와 `app.config.json`을 Git에 커밋합니다. 배포는 HEAD 기준이며 아래 웹 필드와 빈 주소 보완 외의 미커밋 변경은 차단합니다.
+
+   `gwctl apps sync my-app --dry-run`으로 차이를 보고 `gwctl apps sync my-app`으로 로컬 일반 파일만 갱신할 수 있습니다. `--no-confirm`은 확인을 생략합니다. 앱 ID와 선택 프로필 주소가 맞아야 하며 빈 `gatewayUrl`은 채웁니다. 웹의 `displayName`, `description`, `apis`가 우선합니다(`[]`는 해제, 누락은 오류). `port`, `deploy` 등은 보존합니다. sync는 등록 변경·배포를 하지 않으며 `apps config`는 계속 표준 출력만 사용합니다.
+
+   deploy는 같은 동기화를 포함하므로 별도 sync가 필요 없습니다. 한 번 확인하면 설정을 교체하고 동일한 파일을 HEAD 아카이브에 넣습니다. 자동 스테이징·커밋은 없으며 이후 배포 실패 시에도 갱신된 파일은 남습니다. 설정 버전(ETag)이 없는 구형 Gateway는 먼저 업데이트하세요. 접수 시 `If-Match` 불일치(412)는 웹 설정을 다시 확인한 뒤 새로 미리 봅니다.
 3. **미리 보고 배포합니다.** `--dry-run`으로 Gateway 주소, 로그인 계정, 커밋과 업로드 방식을 확인합니다. 실제 실행에는 `allowApply: true`와 앱 ID 입력 승인이 필요합니다. 기본 `sas`는 개발 PC에서 Blob에 직접 연결합니다. PC에서 Blob 접근이 막혀 있고 Gateway는 접근할 수 있다면 `--upload-mode gateway`로 중계합니다. 두 방식 사이에 자동 폴백은 없습니다.
 
    ```powershell
@@ -159,9 +163,9 @@ gwctl auth logout --profile test
    gwctl deployments wait <배포 ID>
    ```
 
-5. **인증된 화면에서 확인합니다.** `succeeded` 뒤 개발자 페이지의 ▶ 또는 `/app/<앱 ID>/`에서 앱과 정적 자산을 확인합니다. 배포는 기존 수동 ACA를 인수하지 않으며, 앱을 랜딩 페이지에 게시하거나 `live`로 승격하지 않습니다.
+5. **STAGE를 확인합니다.** `succeeded` 뒤 개발자 페이지의 미리보기 또는 `previewUrl`(`/app/<앱 ID>-stage/`)에서 앱과 정적 자산·API를 확인합니다. 배포는 PROD 트래픽을 바꾸지 않습니다. 첫 관리자 승인 전에는 `/app/<앱 ID>/`가 열리지 않습니다. 승인 뒤에도 같은 앱 ID로 다음 STAGE를 배포합니다. 직전 운영본으로의 롤백은 관리자만 요청합니다.
 
-신뢰 팀 모드에서는 배포마다 내부 후보 ACA 이름(`gwc-…`)이 달라져도 `/app/<앱 ID>/`는 유지됩니다. 공유 환경은 앱별 Azure 권한을 격리하지 않습니다. Worker는 실행 시 현재 앱 멤버를 다시 확인하므로 앱 멤버가 아닌 관리자의 요청은 완료되지 않습니다. `needsOperator` 등은 재접수하지 말고 운영자에게 배포 ID를 전달하세요. 토큰·SAS URL은 공유하지 않습니다. 기능 활성화와 복구는 [Worker 운영 가이드](gateway-worker-guide.md#운영-기능-활성화와-인수-검증)를 참고하세요.
+`APP_MIGRATION_REQUIRED`이면 기존 연결이나 별칭 충돌을 운영자가 확인하고 [명시적으로 이관](gateway-worker-guide.md#기존-설치-이관)해야 합니다. `needsOperator` 등은 재접수하지 말고 운영자에게 배포 ID를 전달하세요. 토큰·SAS URL은 공유하지 않습니다.
 
 ## 로그인 및 권한 문제 확인
 
@@ -172,6 +176,8 @@ gwctl auth logout --profile test
 | 동의가 필요하거나 `AADSTS65001` | 공개 CLI 앱에 새 위임 권한이 추가됐고 해당 테넌트에서 관리자 동의가 부여됐는지 확인합니다. |
 | 로그인 성공 후 `Gateway HTTP 401` | 운영 리비전이 새 인증 설정으로 전환됐는지 확인합니다. 전환됐다면 토큰 버전 `2`, `apiClientId`와 `cliClientId`가 서버의 두 앱 ID와 일치하는지 확인하고 다시 로그인합니다. |
 | `Gateway HTTP 403` 또는 개발 앱 `404` | `403`은 Web 앱의 엔터프라이즈 애플리케이션 역할과 위임 scope부터 확인합니다. `API_REQUIRES_ADMIN`은 API 카탈로그의 연결 정책을 확인합니다. `404`는 앱 ID, `dev` 단계, 개발자 본인의 OID 멤버십을 확인합니다. |
+| 배포 시작 `503 ACA_PRECONDITIONS_UNVERIFIED` | 운영자가 ACA 내부 레이블·태그 왕복 및 Worker 단일 작성자를 검증하고 [양쪽 검증 플래그](gateway-worker-guide.md#운영-기능-활성화와-인수-검증)를 설정해야 합니다. 업로드 방식이나 `--no-confirm`으로 우회할 수 없습니다. |
+| 배포 시작 `409 APP_NOT_AUTHORIZED` | 운영자에게 [고정 ACA 준비](gateway-worker-guide.md#운영-최초-고정-aca-준비)와 Gateway·Worker 허용 목록 반영을 요청합니다. `APP_MIGRATION_REQUIRED`는 기존 연결·별칭 이관, `DEPLOYMENT_ACTIVE`는 진행 중인 작업을 확인합니다. 구버전 Gateway는 검증 미완료·미허용도 404로 응답합니다. |
 
 오류를 전달할 때는 오류 코드와 발생 시각만 공유하고, 액세스 토큰이나 브라우저 콜백 URL은 공유하지 마세요.
 

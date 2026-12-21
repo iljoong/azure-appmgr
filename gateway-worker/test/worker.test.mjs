@@ -14,236 +14,495 @@ test('requires one run-specific output and the separately published digest', () 
   assert.throws(() => check([image], `sha256:${'b'.repeat(64)}`))
 })
 
+const upstream = 'https://demo.internal.sample.westus.azurecontainerapps.io'
+const stageUpstream = upstream.replace('demo.', 'demo---stage.')
+const policy = { access: 'all', members: [], enabled: false }
 function fixture() {
-  const record = { app, deploymentId: id, status: 'queued', sourceEtag: '"0x123"', blobName: `${id}.tar.gz` }
+  const dev = { app, stage: 'dev', members: ['developer'], apis: ['todo'], staticUpstream: null, etag: 'r' }
+  const aca = { id: 'resource', generation: id, change: `${id}/bootstrap`, snapshot: 'a', ready: true, upstream, stageUpstream, traffic: [{ revisionName: 'demo--initial', weight: 100 }] }
+  const revisions = new Map([['demo--initial', digest]])
   const calls = []
-  let aca = { id: 'resource', etag: 'a', origin: id, upstream: 'https://internal', revision: 'old', traffic: [{ latestRevision: true, weight: 100 }] }
-  let appRow = { staticUpstream: null, etag: 'r' }
-  let n = 0
-  const cloud = {
-    registry, targetId: () => 'resource',
-    findRun: async () => n ? run : null,
-    startRun: async () => { calls.push('build'); n++ },
-    getRun: async () => ({ status: 'Succeeded', runId: run, outputImages: [image] }),
-    publishedDigest: async () => digest,
-    app: async () => structuredClone(aca),
-    revision: async (_r, rev) => ({ ready: true, image: rev === 'old' ? 'old-image' : `${registry}/${app}@${digest}` }),
-    candidate: async (_r, _d, rev, _old, etag) => {
-      assert.equal(etag, aca.etag); calls.push('candidate')
-      assert.deepEqual(aca.traffic, [{ revisionName: 'old', weight: 100 }])
-      aca = { ...aca, etag: 'c', revision: rev, change: `${id}/candidate` }
+  const f = { dev, aca, calls, record: {}, polls: 2, pause: async () => {}, guard: async () => {},
+    authorize: async () => structuredClone(dev), save: async patch => Object.assign(f.record, structuredClone(patch)),
+    commit: async (_r, delta) => { calls.push('commit'); Object.assign(dev, delta); dev.etag += 'r'; return dev.etag },
+    cloud: {
+      registry, targetId: () => 'resource', app: async () => structuredClone(aca),
+      findRun: async () => f.record.gatewayBuildRequested ? run : null,
+      getRun: async () => ({ status: 'Succeeded', runId: run, outputImages: [image] }), publishedDigest: async () => digest,
+      revision: async (_r, name) => revisions.has(name) ? { ready: true, image: `${registry}/${app}@${revisions.get(name)}` } : null,
+      createRevision: async (r, d, revision, snapshot) => {
+        assert.equal(snapshot, aca.snapshot); calls.push('revision'); revisions.set(revision, d)
+        Object.assign(aca, { snapshot: snapshot + 'c', revision, marker: `${r.deploymentId}/revision` })
+      },
+      traffic: async (r, traffic, snapshot, step, original) => {
+        assert.equal(snapshot, aca.snapshot); calls.push(step)
+        const marker = `${r.deploymentId}/${step}`
+        Object.assign(aca, { traffic, snapshot: snapshot + 't', marker, change: original ?? marker })
+      },
+      probe: async () => { calls.push('probe') },
+      probeRoute: async (_r, { preview }) => { calls.push(preview ? 'stage' : 'prod') },
     },
-    traffic: async (_r, traffic, etag, step) => {
-      assert.equal(etag, aca.etag); calls.push(`traffic:${traffic[0].revisionName}`)
-      aca = { ...aca, traffic, etag: `${aca.etag}t`, change: `${id}/${step}` }
+    async execute(operation = 'deploy', extra = {}) {
+      const deploymentId = id.replace('1234', String(1000 + dev.etag.length))
+      f.record = { app, deploymentId, status: 'queued', operation, appEtag: dev.etag, ...(operation === 'deploy'
+        ? { sourceEtag: '"0x123"', blobName: `${deploymentId}.tar.gz` }
+        : { requesterAdmin: true, targetRevision: operation === 'rollback' ? dev.release?.previousRevision : dev.release?.stageRevision }), ...extra }
+      await runDeployment(f)
+      return f.record.status
     },
-    probe: async () => { calls.push('probe') },
   }
-  return { record, calls, cloud, polls: 2, pause: async () => {}, getAca: () => aca, save: async patch => Object.assign(record, structuredClone(patch)),
-    guard: async () => {}, authorize: async () => appRow, target: async () => ({resourceId:'resource',originDeploymentId:id}), claimTarget: async () => {},
-    link: async (_r, value, etag) => {
-      assert.equal(etag, appRow.etag); calls.push('link'); appRow = { staticUpstream: value, etag: 'r2' }; return 'r2'
-    },
-  }
+  return f
 }
 
-test('pins before creating candidate, probes before switching and linking', async () => {
-  const f = fixture()
-  await runDeployment(f)
-  assert.equal(f.record.status, 'succeeded')
-  assert.equal(f.record.digest, digest)
-  assert.deepEqual(f.calls, ['build', 'traffic:old', 'candidate', 'probe', `traffic:${f.getAca().revision}`, 'link'])
-})
-
-test('Gateway submission mode checkpoints a request and waits without issuing a worker PUT', async () => {
-  const f = fixture()
-  f.cloud.gatewayBuild = true
-  f.cloud.findRun = async () => f.record.gatewayBuildRequested ? run : null
-  await runDeployment(f)
-  assert.equal(f.record.status, 'succeeded')
-  assert.ok(!f.calls.includes('build'))
-})
-
-test('build runs without a worker Blob adapter; only the trusted Task needs source access', async () => {
-  const f = fixture()
-  f.cloud.checkSource = async () => { throw Error('worker has no Blob access') }
-  await runDeployment(f)
-  assert.equal(f.record.status, 'succeeded')
-})
-
-test('an equivalent Gateway-normalized upstream is never rewritten on redeployment', async () => {
-  const f = fixture()
-  f.authorize = async () => ({ staticUpstream: 'https://internal/', etag: 'r' })
-  await runDeployment(f)
-  assert.equal(f.record.status, 'succeeded')
-  assert.ok(!f.calls.includes('link'))
-})
-
-test('normalization during a final read does not break conditional link rollback', async () => {
-  const f = fixture(), authorize = f.authorize, revision = f.cloud.revision
-  f.authorize = async r => {
-    const row = await authorize(r)
-    return { ...row, staticUpstream: row.staticUpstream && `${row.staticUpstream}/` }
+function automaticFixture() {
+  const f = fixture(), { aca, cloud } = f
+  const revision = cloud.revision, read = cloud.app
+  const name = 'demo--bootstrap'
+  cloud.automatic = () => true
+  cloud.bootstrapImage = `${registry}/bootstrap@${digest}`
+  cloud.app = async () => f.present ? read() : null
+  cloud.revision = async (r, n) => n === name ? { ready: true, image: cloud.bootstrapImage } : revision(r, n)
+  f.bootstrap = {
+    read: async () => f.intent,
+    create: async data => {
+      f.calls.push('intent')
+      f.intent = { ...data, status: 'provisioning', deploymentId: f.record.deploymentId, appEtag: f.dev.etag }
+      return f.intent
+    },
+    ready: async () => { f.intent.status = 'ready'; f.calls.push('ready') },
   }
-  f.cloud.revision = async (r, rev) => f.calls.includes('link') ? null : revision(r, rev)
-  await runDeployment(f)
-  assert.equal(f.record.status, 'failed')
-  assert.deepEqual(f.calls.filter(c => c === 'link'), ['link', 'link'])
-  assert.deepEqual(f.getAca().traffic, [{ revisionName: 'old', weight: 100 }])
+  cloud.createApp = async (_, generation) => {
+    f.calls.push('PUT')
+    f.present = true
+    Object.assign(aca, { generation, change: `${generation}/bootstrap`, revision: name, readyRevision: name,
+      traffic: [{ revisionName: name, weight: 100 }], template: { containers: [{ image: cloud.bootstrapImage }],
+        scale: { minReplicas: 1, maxReplicas: 2 }, revisionSuffix: 'bootstrap' } })
+    f.afterPut?.()
+  }
+  f.first = () => f.execute('deploy', { autoPrepare: true })
+  return f
+}
+
+test('lost PUT response reconciles before build, then same-generation retry, approval and redeployment never recreate', async () => {
+  const f = automaticFixture(), build = f.cloud.getRun
+  f.afterPut = () => { throw Error('lost response') }
+  f.cloud.getRun = async () => ({ status: 'Failed', runId: run })
+  assert.equal(await f.first(), 'failed')
+  assert.equal(f.record.errorCode, 'BUILD_FAILED')
+  assert.deepEqual(f.calls, ['intent', 'PUT', 'ready'])
+  f.cloud.getRun = build
+  const deploymentId = id.replace('1234', '9999')
+  assert.equal(await f.execute('deploy', { autoPrepare: true, deploymentId, blobName: `${deploymentId}.tar.gz` }), 'succeeded')
+  assert.equal(f.dev.release.generation, f.intent.generation)
+  assert.equal(await f.execute('promote', { promotionJson: JSON.stringify(policy) }), 'succeeded')
+  assert.equal(await f.execute(), 'succeeded')
+  f.present = false
+  assert.notEqual(await f.execute(), 'succeeded')
+  assert.equal(f.calls.filter(x => x === 'PUT').length, 1)
 })
 
-test('non-root, credentialed, query and fragment upstreams are not comparable even when identical', async () => {
-  for (const upstream of ['https://internal/sub', 'https://internal/./', 'https://internal//',
-    'https://user@internal', 'https://@internal', 'https://internal?', 'https://internal#', 'https://internal\\', 'http://internal']) {
-    const f = fixture()
-    f.getAca().upstream = upstream
-    f.authorize = async () => ({ staticUpstream: upstream, etag: 'r' })
-    await runDeployment(f)
-    assert.equal(f.record.status, 'failed', upstream)
-    assert.ok(!f.calls.includes('candidate'))
+async function failedProbeFixture(route = false) {
+  const f = automaticFixture(), { createRevision } = f.cloud
+  const method = route ? 'probeRoute' : 'probe'
+  const probe = f.cloud[method]
+  f.cloud.createRevision = async (...args) => {
+    await createRevision(...args)
+    const { aca } = f
+    aca.readyRevision = aca.revision
+    aca.template.revisionSuffix = aca.revision.slice(app.length + 2)
+    aca.template.containers[0].image = `${registry}/${app}@${digest}`
+    aca.templateHash = 'deployed'
+  }
+  f.cloud[method] = async () => { throw Error('probe') }
+  assert.equal(await f.first(), 'failed')
+  assert.equal(f.record.errorCode, route ? 'ROUTE_PROBE_FAILED' : 'REVISION_PROBE_FAILED')
+  f.prior = f.record
+  f.bootstrap.readDeployment = async key => key === f.prior?.deploymentId ? f.prior : null
+  f.cloud[method] = probe
+  const deploymentId = id.replace('1234', '9999')
+  f.retry = () => f.execute('deploy', { autoPrepare: true, deploymentId, blobName: `${deploymentId}.tar.gz` })
+  return f
+}
+
+test('fresh deployment after a failed revision probe reuses the pinned bootstrap without PUT', async () => {
+  const f = await failedProbeFixture()
+  const failed = f.aca.revision
+  assert.equal(await f.retry(), 'succeeded', f.record.errorCode)
+  assert.notEqual(f.dev.release.stageRevision, failed)
+  assert.equal(f.dev.release.bootstrapRevision, 'demo--bootstrap')
+  assert.equal(f.calls.filter(c => c === 'PUT').length, 1)
+})
+
+test('fresh deployment after a restored route probe failure reuses bootstrap without PUT', async () => {
+  const f = await failedProbeFixture(true)
+  assert.equal(f.aca.marker, `${f.prior.deploymentId}/restore`)
+  assert.equal(await f.retry(), 'succeeded', f.record.errorCode)
+  assert.equal(f.dev.release.bootstrapRevision, 'demo--bootstrap')
+  assert.deepEqual(f.calls.filter(c => ['PUT', 'switch', 'restore'].includes(c)), ['PUT', 'switch', 'restore', 'switch'])
+})
+
+for (const route of [false, true]) test(`${route ? 'route' : 'revision'} probe retry requires matching worker evidence and pinned bootstrap`, async () => {
+  for (const corrupt of [
+    f => { f.prior = null },
+    f => { f.prior.status = 'needsOperator' },
+    f => { f.prior.errorCode = 'BUILD_FAILED' },
+    f => { f.prior.workerState.generation = id },
+    f => { f.prior.workerState.snapshot = 'other' },
+    f => { f.prior.workerState.revision = false },
+    f => { f.prior.workerState.switch = !route },
+    f => { f.prior.workerState.restore = !route },
+    f => { f.prior.workerState.pending = 'restore' },
+    f => { f.prior.workerState.digest = `sha256:${'b'.repeat(64)}` },
+    f => { f.prior.workerState.traffic[1].revisionName = 'demo--other' },
+    f => { f.prior.errorCode = route ? 'REVISION_PROBE_FAILED' : 'ROUTE_PROBE_FAILED' },
+    f => { f.aca.marker = `${f.prior.deploymentId}/${route ? 'revision' : 'restore'}` },
+    f => { f.prior.appEtag = 'other' },
+    f => { f.dev.etag = 'other' },
+    f => { f.aca.marker = `${id}/revision` },
+    f => { f.aca.readyRevision = f.aca.revision = 'demo--other' },
+    f => { f.aca.template.containers[0].image = 'wrong' },
+    f => { f.aca.traffic[0].latestRevision = true },
+    ...['demo--bootstrap', 'latest'].map(name => f => {
+      const read = f.cloud.revision
+      f.cloud.revision = (r, n) => n === (name === 'latest' ? f.aca.revision : name)
+        ? { ready: true, image: 'wrong' } : read(r, n)
+    }),
+  ]) {
+    const f = await failedProbeFixture(route)
+    corrupt(f)
+    assert.equal(await f.retry(), 'needsOperator', String(corrupt))
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+    assert.equal(f.calls.filter(c => c === 'PUT').length, 1)
   }
 })
 
-test('lost submission with no remote evidence retains lock; never resubmits', async () => {
-  const f = fixture()
-  f.cloud.startRun = async () => { f.calls.push('build'); throw Error('lost response') }
-  await runDeployment(f)
-  await runDeployment(f)
-  assert.equal(f.record.status, 'needsOperator')
-  assert.deepEqual(f.calls, ['build'])
+test('unknown creation and redelivery never repeat PUT or adopt a new registration', async () => {
+  const f = automaticFixture()
+  f.afterPut = () => { f.present = false; throw Error('lost') }
+  assert.equal(await f.first(), 'needsOperator')
+  assert.equal(await f.first(), 'needsOperator')
+  f.present = true
+  f.dev.etag = 'replaced'
+  assert.equal(await f.first(), 'needsOperator')
+  assert.deepEqual(f.calls, ['intent', 'PUT'])
+  f.dev.etag = 'r'
+  assert.equal(await f.first(), 'succeeded')
+  assert.equal(f.calls.filter(x => x === 'PUT').length, 1)
 })
 
-test('unmapped existing app is never adopted', async () => {
-  const f = fixture(); f.target = async () => null
-  await runDeployment(f)
-  assert.equal(f.record.status, 'failed')
-  assert.deepEqual(f.calls, ['build'])
-})
-
-test('failed probe preserves working revision', async () => {
-  const f = fixture(); f.cloud.probe = async () => { throw Error('invalid candidate') }
-  await runDeployment(f)
-  assert.equal(f.record.status, 'failed')
-  assert.deepEqual(f.getAca().traffic, [{ revisionName: 'old', weight: 100 }])
-  assert.ok(!f.calls.includes('link'))
-})
-
-test('recovers persisted submission from exact remote run without a second build', async () => {
-  const f = fixture()
-  f.record.workerState = { submitted: true }; f.record.status = 'building'
-  f.cloud.findRun = async () => run
-  await runDeployment(f)
-  assert.equal(f.record.status, 'succeeded')
-  assert.ok(!f.calls.includes('build'))
-})
-
-test('new internal target is recorded only after the created app proves its origin', async () => {
-  const f = fixture()
-  let mapping, cur
-  f.target = async () => mapping
-  f.claimTarget = async (_app, id) => { f.calls.push('map'); mapping = id }
-  f.cloud.app = async () => cur
-  f.cloud.candidate = async (_r, _d, rev, old) => {
-    assert.equal(old, null)
-    cur = { id: 'resource', etag: 'a', upstream: 'https://internal', revision: rev,
-      origin: 'wrong-origin', traffic: [{ revisionName: rev, weight: 100 }] }
-  }
-  await runDeployment(f)
-  assert.equal(f.record.status, 'needsOperator')
-  assert.ok(!mapping && !f.calls.includes('link'))
-})
-
-test('new application is claimed before probing, switching, and linking', async () => {
-  const f = fixture()
-  let mapping, cur
-  f.target = async () => mapping
-  f.claimTarget = async (_app, resourceId) => {
-    f.calls.push('map'); mapping = { resourceId, originDeploymentId: id }
-  }
-  f.cloud.app = async () => cur
-  f.cloud.candidate = async (_r, _d, rev, old) => {
-    assert.equal(old, null)
-    cur = { id: 'resource', etag: 'a', upstream: 'https://internal', revision: rev,
-      origin: id, change: `${id}/candidate`, traffic: [{ latestRevision: true, weight: 100 }] }
-  }
-  f.cloud.traffic = async (_r, traffic, etag, step) => {
-    assert.equal(etag, cur.etag)
-    cur = { ...cur, traffic, etag: 'b', change: `${id}/${step}` }
-    f.calls.push(step)
-  }
-  await runDeployment(f)
-  assert.equal(f.record.status, 'succeeded')
-  assert.deepEqual(f.calls, ['build', 'map', 'probe', 'switch', 'link'])
-})
-
-test('retains the lock when another actor changed traffic after our switch', async () => {
-  const f = fixture()
-  f.link = async () => { throw Error('concurrent writer') }
-  await runDeployment(f)
-  assert.equal(f.record.status, 'needsOperator')
-  assert.deepEqual(f.calls.filter(c => c === 'traffic:old'), ['traffic:old'])
-})
-
-test('resumes after candidate write and lost checkpoint without creating another revision', async () => {
-  const f = fixture(), save = f.save
-  let crashed = false
-  f.save = async p => {
-    if (!crashed && p.workerState.candidate) { crashed = true; throw Error('crash') }
-    return save(p)
-  }
-  await assert.rejects(runDeployment(f), /LEASE_LOST/)
-  assert.equal(f.record.workerState.pending, 'candidate')
-  await runDeployment(f)
-  assert.equal(f.record.status, 'succeeded')
-  assert.equal(f.calls.filter(c => c === 'candidate').length, 1)
-})
-
-test('definite link CAS failure restores only our switched traffic', async () => {
-  const f = fixture()
-  f.link = async () => { throw Object.assign(Error(), { statusCode: 412 }) }
-  await runDeployment(f)
-  assert.equal(f.record.status, 'failed')
-  assert.deepEqual(f.getAca().traffic, [{ revisionName: 'old', weight: 100 }])
-})
-
-test('uncertain rollback never overwrites a concurrent traffic change', async () => {
-  const f = fixture()
-  f.link = async () => { f.getAca().etag = 'someone-else'; throw Object.assign(Error(), { statusCode: 412 }) }
-  await runDeployment(f)
-  assert.equal(f.record.status, 'needsOperator')
-  assert.equal(f.calls.filter(c => c === 'traffic:old').length, 1)
-})
-
-test('promotion or deletion before switch does not expose a failed candidate', async () => {
-  for (const reason of ['promoted', 'deleted']) {
-    const f = fixture(), authorize = f.authorize
-    f.authorize = async r => {
-      if (f.calls.includes('probe')) throw Object.assign(Error(reason), { safeCode: 'APP_NOT_AUTHORIZED' })
-      return authorize(r)
+test('queued checkpoint redelivery checks the durable generation before requesting a build', async () => {
+  for (const corrupt of [f => { f.intent.generation = id }, f => { f.aca.template.containers[0].image = 'wrong' }]) {
+    const f = automaticFixture(), save = f.save
+    f.save = async patch => {
+      if (patch.status === 'building') throw Error('interrupted')
+      await save(patch)
     }
+    await assert.rejects(f.first(), /LEASE_LOST/)
+    f.save = save
+    corrupt(f)
     await runDeployment(f)
-    assert.equal(f.record.status, 'failed')
-    assert.deepEqual(f.getAca().traffic, [{ revisionName: 'old', weight: 100 }])
+    assert.equal(f.record.status, 'needsOperator')
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+    assert.equal(f.calls.filter(x => x === 'PUT').length, 1)
   }
 })
 
-test('unknown ACR status and inconsistent build checkpoint require an operator', async () => {
-  const f = fixture()
-  f.cloud.getRun = async () => ({ status: 'Unexpected', runId: run })
-  await runDeployment(f)
-  assert.equal(f.record.status, 'needsOperator')
-  const missing = fixture()
-  missing.record.status = 'building'
-  await runDeployment(missing)
-  assert.equal(missing.record.status, 'needsOperator')
-  assert.deepEqual(missing.calls, [])
+test('missing manual app, same-name collision, failed read and revoked authorization cannot create', async () => {
+  for (const setup of [
+    f => { f.cloud.automatic = () => false },
+    f => { f.present = true },
+    f => { f.cloud.app = async () => { throw Error('403') } },
+    f => { f.authorize = async () => f.intent ? null : f.dev },
+    f => { f.cloud.app = async () => f.intent ? f.aca : null },
+  ]) {
+    const f = automaticFixture()
+    setup(f)
+    assert.notEqual(await f.execute('deploy', { autoPrepare: f.cloud.automatic() }), 'succeeded')
+    assert.equal(f.calls.includes('PUT'), false)
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+  }
 })
 
-test('a candidate that stopped being healthy before switching never receives traffic', async () => {
-  const f = fixture(), revision = f.cloud.revision
-  f.cloud.revision = async (r, rev) => rev !== 'old' && f.calls.includes('probe') ? { ready: false } : revision(r, rev)
+test('bootstrap generation, image, ready revision and traffic mismatches block build', async () => {
+  for (const corrupt of [
+    f => { f.aca.generation = id },
+    f => { f.aca.template.containers[0].image = 'wrong' },
+    f => { f.cloud.revision = async () => ({ ready: true, image: 'wrong' }) },
+    f => { f.aca.readyRevision = 'demo--other' },
+    f => { f.aca.traffic[0].latestRevision = true },
+  ]) {
+    const f = automaticFixture()
+    f.afterPut = () => corrupt(f)
+    assert.equal(await f.first(), 'needsOperator')
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+  }
+})
+
+test('Gateway-only build creates a verified STAGE without moving the pinned default', async () => {
+  const f = fixture()
+  assert.equal(await f.execute(), 'succeeded', f.record.errorCode)
+  assert.equal(f.record.gatewayBuildRequested, true)
+  assert.equal(f.record.previewUrl, '/app/demo-stage/')
+  assert.equal(f.record.appPath, undefined)
+  assert.equal(f.dev.staticUpstream, null)
+  assert.equal(f.dev.release.stageDigest, digest)
+  assert.equal(f.dev.release.stageUpstream, stageUpstream)
+  assert.equal(f.dev.release.prodRevision, null)
+  assert.equal(await f.execute(), 'succeeded')
+  assert.deepEqual(f.aca.traffic, [{ revisionName: 'demo--initial', weight: 100 }, { revisionName: f.aca.revision, label: 'stage', weight: 0 }])
+})
+
+test('first approval separates developer policy; promotion swaps roles and rollback preserves a newer STAGE', async () => {
+  const f = fixture()
+  const ok = async (...args) => assert.equal(await f.execute(...args), 'succeeded', f.record.errorCode)
+  await ok()
+  const a = f.aca.revision
+  await ok('promote', { promotionJson: JSON.stringify(policy) })
+  assert.deepEqual(f.aca.traffic, [{ revisionName: a, weight: 100, label: 'prod' }])
+  assert.equal(f.dev.stage, 'live'); assert.equal(f.dev.staticUpstream, upstream)
+  assert.deepEqual(f.dev.release.development.members, ['developer']); assert.deepEqual(f.dev.release.development.apis, ['todo'])
+  assert.equal(f.dev.release.development.release, undefined)
+  await ok()
+  const b = f.aca.revision
+  assert.equal(f.dev.release.prodRevision, a)
+  await ok('promote')
+  assert.deepEqual([f.dev.release.prodRevision, f.dev.release.stageRevision, f.dev.release.previousRevision], [b, a, a])
+  await ok('rollback')
+  assert.deepEqual([f.dev.release.prodRevision, f.dev.release.stageRevision, f.dev.release.previousRevision], [a, b, b])
+  await ok('promote'); await ok()
+  const c = f.aca.revision
+  await ok('rollback')
+  assert.deepEqual(f.aca.traffic, [{ revisionName: a, weight: 100, label: 'prod' }, { revisionName: c, weight: 0, label: 'stage' }])
+  assert.deepEqual([f.dev.release.prodRevision, f.dev.release.stageRevision, f.dev.release.previousRevision], [a, c, b])
+  assert.equal(f.dev.staticUpstream, upstream); assert.deepEqual(f.dev.members, []); assert.equal(f.dev.enabled, false)
+  assert.equal(f.calls.filter(c => c === 'revision').length, 3)
+})
+
+test('promotion pins reviewed settings and rollback restores publication without reverting access or a new draft', async () => {
+  const f = fixture()
+  f.dev.displayName = 'First'
+  await f.execute()
+  const generation = f.dev.release.generation
+  const approval = { promotionJson: JSON.stringify(policy) }
+  f.dev.apis = ['unreviewed']
+  assert.equal(await f.execute('promote', approval), 'failed')
+  f.dev.apis = ['todo']
+  assert.equal(await f.execute('promote', approval), 'succeeded')
+  Object.assign(f.dev.release.development, { displayName: 'Second', apis: ['second'] })
+  await f.execute()
+  assert.equal(await f.execute('promote'), 'succeeded')
+  assert.deepEqual(f.dev.apis, ['second'])
+  assert.equal(f.dev.displayName, 'Second')
+  f.dev.members = ['new-owner']
+  f.dev.release.development.apis = ['third']
+  await f.execute()
+  assert.equal(await f.execute('rollback'), 'succeeded')
+  assert.equal(f.dev.displayName, 'First')
+  assert.deepEqual(f.dev.apis, ['todo'])
+  assert.deepEqual(f.dev.members, ['new-owner'])
+  assert.deepEqual(f.dev.release.development.apis, ['third'])
+  assert.equal(f.dev.release.generation, generation)
+})
+
+test('rollback depends on the recovery target, not the failing PROD or an unrelated broken STAGE', async () => {
+  const f = fixture()
+  await f.execute()
+  await f.execute('promote', { promotionJson: JSON.stringify(policy) })
+  const a = f.dev.release.prodRevision
+  await f.execute()
+  await f.execute('promote')
+  await f.execute()
+  const c = f.dev.release.stageRevision
+  const read = f.cloud.revision
+  f.cloud.revision = (r, name) => name === a ? read(r, name) : { ready: false }
+  f.cloud.probeRoute = async (_r, { preview }) => { if (preview) throw Error('stage unavailable') }
+  assert.equal(await f.execute('rollback'), 'succeeded')
+  assert.deepEqual([f.dev.release.prodRevision, f.dev.release.stageRevision], [a, c])
+})
+
+test('rollback wakes only the matching inactive revision before draining and switching', async () => {
+  const f = fixture()
+  await f.execute()
+  await f.execute('promote', { promotionJson: JSON.stringify(policy) })
+  await f.execute()
+  await f.execute('promote')
+  const target = f.dev.release.previousRevision
+  const read = f.cloud.revision
+  let active = false
+  f.cloud.revision = async (r, name) => name === target && !active
+    ? { ...await read(r, name), active: false, ready: false } : read(r, name)
+  f.cloud.activate = async (r, name) => { assert.equal(name, target); active = true; f.calls.push('activate') }
+  f.drain = async () => { f.calls.push('drain') }
+  f.calls.length = 0
+  assert.equal(await f.execute('rollback'), 'succeeded')
+  assert.deepEqual(f.calls.slice(0, 4), ['activate', 'probe', 'drain', 'switch'])
+})
+
+test('unavailable rollback target leaves production serving without an operator hold', async () => {
+  const f = fixture()
+  await f.execute()
+  await f.execute('promote', { promotionJson: JSON.stringify(policy) })
+  await f.execute()
+  await f.execute('promote')
+  const before = structuredClone(f.aca)
+  const read = f.cloud.revision
+  f.cloud.revision = (r, name) => name === f.dev.release.previousRevision ? { active: false, ready: false } : read(r, name)
+  assert.equal(await f.execute('rollback'), 'failed')
+  assert.deepEqual(f.aca, before)
+})
+
+test('stale or incomplete approvals and rollback without previous PROD never write', async () => {
+  const f = fixture()
+  await f.execute(); f.calls.length = 0
+  for (const fields of [{}, { promotionJson: '{}' }, { requesterAdmin: false }, { targetRevision: 'demo--other' }, { appEtag: 'stale' }]) {
+    const extra = Object.keys(fields).length ? { promotionJson: JSON.stringify(policy), ...fields } : fields
+    assert.notEqual(await f.execute('promote', extra), 'succeeded')
+  }
+  assert.notEqual(await f.execute('rollback'), 'succeeded')
+  assert.deepEqual(f.calls, [])
+})
+
+test('unknown targets, automatic traffic, unexpected groups, old operations and stale registry rows fail closed', async () => {
+  for (const change of [f => { f.cloud.app = async () => null }, f => { f.aca.traffic = [{ latestRevision: true, weight: 100 }] },
+    f => { f.dev.release = { resourceId: 'elsewhere' } }, f => { f.dev.staticUpstream = 'https://other' },
+    f => { f.aca.traffic.push({ label: 'unknown', revisionName: 'demo--extra', weight: 0 }) }]) {
+    const f = fixture(); change(f)
+    assert.notEqual(await f.execute(), 'succeeded'); assert.deepEqual(f.calls, [])
+  }
+  for (const extra of [{ operation: undefined }, { appEtag: 'old' }]) {
+    const f = fixture(); assert.notEqual(await f.execute('deploy', extra), 'succeeded'); assert.deepEqual(f.calls, [])
+  }
+})
+
+test('a matching switch marker cannot hide a concurrent template change', async () => {
+  const f = fixture()
+  const write = f.cloud.traffic
+  f.aca.templateHash = 'original'
+  f.cloud.traffic = async (...args) => {
+    await write(...args)
+    f.aca.templateHash = 'foreign'
+  }
+  assert.equal(await f.execute(), 'needsOperator')
+  assert.equal(f.dev.release, undefined)
+  assert.equal(f.calls.includes('restore'), false)
+})
+
+test('probe failure leaves routes and app unchanged; lost request response is reconciled without a second PATCH', async () => {
+  const f = fixture()
+  f.cloud.probe = async () => { throw Error() }
+  assert.equal(await f.execute(), 'failed'); assert.equal(f.dev.release, undefined); assert.equal(f.aca.traffic.length, 1)
+  const g = fixture(), write = g.cloud.traffic
+  g.cloud.traffic = async (...args) => { await write(...args); throw Error('lost') }
+  assert.equal(await g.execute(), 'succeeded'); assert.equal(g.calls.filter(c => c === 'switch').length, 1)
+})
+
+test('missing Gateway TaskRun or unknown build status retains the active lock', async () => {
+  for (const delta of [{ findRun: async () => null }, { getRun: async () => ({ runId: run, status: 'Unknown' }) }]) {
+    const f = fixture(); Object.assign(f.cloud, delta)
+    assert.equal(await f.execute(), 'needsOperator'); assert.deepEqual(f.calls, [])
+  }
+})
+
+test('a different pinned default or a changed PROD image stops the next build', async () => {
+  for (const approved of [false, true]) {
+    const f = fixture()
+    await f.execute()
+    if (approved) {
+      await f.execute('promote', { promotionJson: JSON.stringify(policy) })
+      f.cloud.revision = async () => ({ ready: true, image: 'foreign' })
+    } else {
+      f.aca.traffic[0].revisionName = 'demo--other'
+      f.cloud.revision = async () => ({ ready: true })
+    }
+    assert.equal(await f.execute(), 'needsOperator')
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+  }
+})
+
+test('deploy binds the prepared generation and refuses changed ownership before another build', async () => {
+  for (const field of ['change', 'generation']) {
+    const f = fixture()
+    assert.equal(await f.execute(), 'succeeded')
+    assert.equal(f.dev.release.generation, id)
+    f.aca[field] = 'foreign'
+    f.calls.length = 0
+    assert.equal(await f.execute(), 'needsOperator')
+    assert.deepEqual(f.calls, [])
+  }
+})
+
+test('failed label probe restores only a confirmed own switch; changed snapshot retains the lock', async () => {
+  for (const concurrent of [false, true]) {
+    const f = fixture()
+    f.cloud.probeRoute = async () => { if (concurrent) f.aca.snapshot = 'foreign'; throw Error() }
+    assert.equal(await f.execute(), concurrent ? 'needsOperator' : 'failed')
+    assert.equal(f.aca.traffic.length, concurrent ? 2 : 1)
+    if (!concurrent) assert.equal(f.aca.change, `${id}/bootstrap`)
+    assert.equal(f.dev.release, undefined)
+  }
+})
+
+test('redelivered restore observes the original result and never publishes or retries the switch', async () => {
+  for (const applied of [false, true]) {
+    const f = fixture(), save = f.save, write = f.cloud.traffic
+    let lost = false
+    f.save = async patch => {
+      if (lost) throw Error('lost')
+      await save(patch)
+    }
+    f.cloud.probeRoute = async () => { throw Error('failed') }
+    f.cloud.traffic = async (...args) => {
+      if (args[3] !== 'restore' || applied) await write(...args)
+      if (args[3] === 'restore') lost = true
+    }
+    await assert.rejects(f.execute(), /LEASE_LOST/)
+    assert.equal(f.record.workerState.pending, 'restore')
+    f.save = save
+    f.cloud.probeRoute = async () => {}
+    await runDeployment(f)
+    assert.equal(f.record.status, applied ? 'failed' : 'needsOperator')
+    assert.equal(f.calls.includes('commit'), false)
+    assert.equal(f.calls.filter(c => c === 'restore').length, Number(applied))
+  }
+})
+
+test('lost revision checkpoint reconciles without issuing a second template update', async () => {
+  const f = fixture(), save = f.save
+  f.save = async patch => {
+    if (f.calls.includes('revision')) throw Error()
+    await save(patch)
+  }
+  await assert.rejects(f.execute(), /LEASE_LOST/)
+  f.save = save
   await runDeployment(f)
-  assert.equal(f.record.status, 'failed')
-  assert.ok(!f.calls.includes('link'))
-  assert.deepEqual(f.calls.filter(c => c.startsWith('traffic:')), ['traffic:old'])
+  assert.equal(f.record.status, 'succeeded')
+  assert.equal(f.calls.filter(c => c === 'revision').length, 1)
+})
+
+test('a redelivery cannot publish a checkpoint with another upstream or unverified build', async () => {
+  for (const change of [s => { s.stageUpstream = 'https://other.internal.example.org' }, s => { delete s.runId }]) {
+    const f = fixture(), save = f.save
+    f.save = async patch => {
+      if (patch.status === 'verifying') throw Error()
+      await save(patch)
+    }
+    await assert.rejects(f.execute(), /LEASE_LOST/)
+    f.save = save
+    change(f.record.workerState)
+    await runDeployment(f)
+    assert.equal(f.record.status, 'needsOperator')
+    assert.equal(f.dev.release, undefined)
+    assert.equal(f.aca.traffic.length, 1)
+  }
+})
+
+test('revocation while probing precludes ingress writes; ambiguous app commit keeps the active lock', async () => {
+  const f = fixture()
+  f.cloud.probe = async () => { f.dev.etag = 'newer' }
+  assert.equal(await f.execute(), 'failed')
+  assert.equal(f.aca.traffic.length, 1)
+  const g = fixture()
+  g.commit = async () => { throw Error() }
+  assert.equal(await g.execute(), 'needsOperator')
+  assert.equal(g.aca.traffic.length, 2)
 })

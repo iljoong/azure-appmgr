@@ -50,6 +50,12 @@ export function toApiError(status: number, body: unknown): ApiError {
   })
 }
 
+export function appBase(pathname: string) {
+  const base = import.meta.env.BASE_URL.replace(/\/?$/, '/')
+  const stage = `${base.slice(0, -1)}-stage/`
+  return pathname.startsWith(stage) ? stage : base
+}
+
 export async function apiFetch<T>(
   path: string,
   init: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal } = {},
@@ -61,7 +67,7 @@ export async function apiFetch<T>(
   const { fetchImpl, navigate, location } = resolveDeps(deps)
   const hasBody = init.body !== undefined
   // 클라이언트 라우트(/app/<app>/x/y)에서도 앱 base 기준으로 요청하도록 base를 붙인다.
-  const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`
+  const base = appBase(location.pathname)
   const response = await fetchImpl(`${base}${path}`, {
     method: init.method ?? 'GET',
     headers: hasBody ? { 'Content-Type': 'application/json' } : {},

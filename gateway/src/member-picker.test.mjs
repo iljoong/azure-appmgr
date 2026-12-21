@@ -9,7 +9,7 @@ const ann = { username: 'ann@example.org', oid: '11111111-1111-1111-1111-1111111
 const bob = { upn: 'bob@example.org', oid: '22222222-2222-2222-2222-222222222222' }
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)) }
 
-async function setup(t, { developer = false, failOptions = false, optionsResponse } = {}) {
+async function setup(t, { developer = false, failOptions = false, optionsResponse, managed = false, snapshot } = {}) {
   const user = { ...ann, roles: developer ? ann.roles : ['Gateway.Admin'] }
   const html = developer ? developerPage(user) : adminPage(user)
   const dom = new JSDOM(html, { url: 'http://localhost:8080/gw/admin', runScripts: 'outside-only' })
@@ -18,6 +18,7 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
   window.confirm = () => true
   window.CSS = { escape: value => value }
   const app = { app: 'sample', displayName: 'Sample', description: '', members: [ann.username], apis: [], access: 'members', stage: developer ? 'dev' : 'live', enabled: true, etag: '"app-1"' }
+  if (managed) Object.assign(app, { managed, stage: 'dev', previewPath: '/app/sample-stage/', revisions: { stageRevision: 'sample--a', allowed: true } })
   let directory = { members: [bob], etag: '"dir-1"', graphEnabled: false }
   const requests = []
   window.fetch = async (path, options = {}) => {
@@ -35,6 +36,11 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
     }
     if (path.endsWith('/apis')) return Response.json([])
     if (path.endsWith('/apps')) return Response.json([app])
+    if (path.endsWith('/deactivate')) return Response.json({ deploymentId: 'sample.job' }, { status: 202 })
+    if (path.endsWith('/operations/sample.job')) return Response.json({ operation: 'deactivate', status: 'succeeded' })
+    if (path.endsWith('/revisions')) return Response.json(snapshot ?? { status: 'stale', observedAt: '2026-12-19', items: [
+      { name: 'sample--a', roles: ['STAGE'], weight: 0, replicas: 0, provisioningState: 'Failed' },
+    ] })
     if (method === 'PUT') Object.assign(app, body, { etag: '"app-2"' })
     return Response.json(app)
   }
@@ -44,6 +50,167 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
   await settle()
   return { window, document: window.document, requests, app }
 }
+
+test('developer inventory expands with stale rows and keeps the preview after saving', async t => {
+  const { document, window, requests } = await setup(t, { managed: true, developer: true })
+  const button = [...document.querySelectorAll('#apps button')].find(b => b.textContent === '리비전')
+  button.click()
+  await settle()
+  assert.match(document.querySelector('#apps').textContent, /이전 목록.*sample--a.*STAGE.*0%.*Failed/s)
+  assert.equal(requests.filter(r => r.path.endsWith('/revisions/refresh')).length, 0)
+  document.querySelector('#apps button[aria-expanded="true"]').closest('tr').nextElementSibling.querySelector('button').click()
+  await settle()
+  assert.equal(requests.filter(r => r.path.endsWith('/revisions/refresh')).length, 1)
+  button.click()
+  document.querySelector('#apps button[data-key]').click()
+  document.getElementById('editor').dispatchEvent(new window.Event('submit', { cancelable: true }))
+  await settle()
+  assert.equal(document.querySelector('#apps a[title="미리보기"]').getAttribute('href'), '/app/sample-stage/')
+})
+
+test('admin opens the shared revision snapshot without scheduling a refresh', async t => {
+  const { document, requests } = await setup(t, { managed: true })
+  document.getElementById('dev-apps-tab').click()
+  const button = [...document.querySelectorAll('#dev-apps button')].find(b => b.textContent === '리비전')
+  assert.ok(button)
+  button.click()
+  await settle()
+  assert.match(document.querySelector('#dev-apps').textContent, /sample--a/)
+  assert.deepEqual(requests.filter(r => r.path.includes('/revisions')).map(r => [r.method, r.path]),
+    [['GET', '/gw/api/dev/apps/sample/revisions']])
+})
+
+async function openInventory(t, developer = false) {
+  const snapshot = { status: 'ready', cleanupEnabled: true, observedAt: '2026-12-20T00:00:00Z', items: [
+    { name: 'sample--a', roles: ['STAGE'], active: true, protectedReason: '현재 STAGE', canDeactivate: false },
+    { name: 'sample--b', roles: [], active: true, canDeactivate: true, eligibleAt: '2026-12-21T00:00:00Z' },
+    { name: 'sample--c', roles: [], active: true, canDeactivate: true },
+    { name: 'sample--d', roles: [], active: false, canDeactivate: false },
+  ] }
+  const result = await setup(t, { managed: true, developer, snapshot })
+  const { document } = result
+  if (!developer) document.getElementById('dev-apps-tab').click()
+  const list = document.getElementById(developer ? 'apps' : 'dev-apps')
+  const toggle = [...list.querySelectorAll('button')].find(b => b.textContent === '리비전')
+  toggle.click()
+  await settle()
+  return { ...result, snapshot, panel: toggle.closest('tr').nextElementSibling }
+}
+
+test('developers see protection and earliest cleanup time with inactive revisions collapsed and no cleanup controls', async t => {
+  const { panel } = await openInventory(t, true)
+  assert.match(panel.textContent, /현재 STAGE.*sample--b.*2026-12-21T00:00:00Z/s)
+  const inactive = panel.querySelector('details')
+  assert.equal(inactive.open, false)
+  assert.match(inactive.textContent, /sample--d/)
+  assert.doesNotMatch(inactive.textContent, /sample--b/)
+  assert.deepEqual([...panel.querySelectorAll('button')].map(b => b.textContent), ['새로고침'])
+})
+
+for (const bulk of [false, true]) test(`admin confirms only ${bulk ? 'all eligible revisions' : 'one revision'} before deactivation`, async t => {
+  const { panel, window, requests, document } = await openInventory(t)
+  const buttons = [...panel.querySelectorAll('button')]
+  const singles = buttons.filter(b => b.textContent === '비활성화')
+  assert.equal(singles.length, 2)
+  const action = bulk ? buttons.find(b => b.textContent.includes('일괄 비활성화')) : singles[1]
+  const revisions = bulk ? ['sample--b', 'sample--c'] : ['sample--c']
+  const prompts = []
+  window.confirm = text => prompts.push(text) === 2
+  action.click()
+  assert.equal(requests.some(r => r.method === 'POST'), false)
+  window.setTimeout = callback => queueMicrotask(callback)
+  action.click()
+  await settle()
+  assert.equal(prompts.length, 2)
+  for (const text of prompts) assert.deepEqual(text.match(/sample--\w+/g), revisions)
+  const posts = requests.filter(r => r.method === 'POST')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].path, '/gw/api/apps/sample/deactivate')
+  assert.equal(posts[0].headers['If-Match'], '"app-1"')
+  assert.deepEqual(posts[0].body, { revisions })
+  assert.ok(requests.some(r => r.path === '/gw/api/apps/sample/operations/sample.job'))
+  assert.match(document.getElementById('message').textContent, /비활성화 완료/)
+  assert.equal(requests.filter(r => r.path.endsWith('/revisions')).length, 2)
+})
+
+test('a stale cleanup confirmation reloads the app without retrying the POST', async t => {
+  const { panel, window, requests, app } = await openInventory(t)
+  const fetch = window.fetch
+  let posts = 0
+  app.etag = '"app-2"'
+  window.fetch = (path, options) => {
+    if (path.endsWith('/deactivate')) {
+      posts++
+      return Response.json({ code: 'RECORD_MODIFIED' }, { status: 412 })
+    }
+    return fetch(path, options)
+  }
+  const before = requests.length
+  ;[...panel.querySelectorAll('button')].find(b => b.textContent === '비활성화').click()
+  await settle()
+  assert.equal(posts, 1)
+  assert.ok(requests.slice(before).some(r => r.path === '/gw/api/apps/sample'))
+  assert.equal(panel.isConnected, false)
+})
+
+test('admin cannot reuse cleanup controls during or after an unsafe inventory refresh', async t => {
+  const { panel, snapshot } = await openInventory(t)
+  const refresh = panel.querySelector('button')
+  for (const [status, cleanupEnabled] of [['ready', false], ['stale', true], ['mismatch', true], ['blocked', true]]) {
+    Object.assign(snapshot, { status, cleanupEnabled })
+    refresh.click()
+    assert.equal(panel.querySelectorAll('button').length, 1)
+    await settle()
+    assert.equal(panel.querySelectorAll('button').length, 1)
+  }
+})
+
+test('failed deactivation invalidates the old list and reports the operation without resubmitting', async t => {
+  const { panel, snapshot, window, document, requests } = await openInventory(t)
+  const fetch = window.fetch
+  window.fetch = (path, options) => path.endsWith('/operations/sample.job')
+    ? Response.json({ operation: 'deactivate', status: 'failed', error: 'REVISION_MISMATCH' })
+    : fetch(path, options)
+  window.setTimeout = callback => queueMicrotask(callback)
+  snapshot.status = 'stale'
+  const action = [...panel.querySelectorAll('button')].find(b => b.textContent === '비활성화')
+  action.click()
+  await settle()
+  assert.match(document.getElementById('message').textContent, /비활성화 실패.*REVISION_MISMATCH/)
+  assert.match(panel.textContent, /이전 목록/)
+  assert.equal(panel.querySelectorAll('button').length, 1)
+  assert.equal(requests.filter(r => r.method === 'POST').length, 1)
+})
+
+test('first approval selects production members independently and supports disabled publication', async t => {
+  const { document, window, requests } = await setup(t, { managed: true })
+  const dialog = document.getElementById('promote-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  document.getElementById('dev-apps-tab').click()
+  const approve = [...document.querySelectorAll('#dev-apps button')].find(b => b.textContent === '승인')
+  approve.click()
+  await settle()
+  document.getElementById('promote-access').value = 'members'
+  document.getElementById('promote-access').dispatchEvent(new window.Event('change'))
+  await settle()
+  document.getElementById('promote-cancel').click()
+  assert.equal(requests.filter(r => r.path.endsWith('/promote')).length, 0)
+  approve.click()
+  await settle()
+  assert.equal(document.getElementById('promote-form').checkValidity(), true)
+  document.getElementById('promote-access').value = 'members'
+  document.getElementById('promote-access').dispatchEvent(new window.Event('change'))
+  await settle()
+  const members = document.getElementById('promote-members')
+  assert.equal(members.selectedOptions.length, 0)
+  members.value = bob.upn
+  document.getElementById('promote-enabled').checked = false
+  document.getElementById('promote-form').dispatchEvent(new window.Event('submit', { cancelable: true }))
+  await settle()
+  assert.deepEqual(requests.filter(r => r.path.endsWith('/promote')).map(r => r.body),
+    [{ revision: 'sample--a', access: 'members', members: [bob.upn], enabled: false }])
+})
 
 test('developer edit column opens the app preview in a separate tab without publishing', async t => {
   const { document } = await setup(t, { developer: true })

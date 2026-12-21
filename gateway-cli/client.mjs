@@ -56,7 +56,16 @@ export function createClient(settings, login, fetcher = fetch) {
       if (response.status === 404 && method === 'POST' && /^\/apps\/[^/]+\/deployments$/.test(path)) {
         problem = '배포가 접수되지 않았습니다. Gateway의 배포 API 활성화 여부와 개발 앱 접근 권한을 확인하세요.'
       }
-      if (response.status === 409 && path.includes('/deployments')) problem = '이 앱에 다른 활성 배포가 있습니다.'
+      if ([409, 503].includes(response.status) && method === 'POST' && /^\/apps\/[^/]+\/deployments$/.test(path)) {
+        const code = (await response.json().catch(() => null))?.code
+        if (response.status === 503 && code === 'ACA_PRECONDITIONS_UNVERIFIED') {
+          problem = 'ACA 사전 검증이 완료되지 않았습니다. 운영자에게 내부 레이블과 조건부 변경 검증을 요청하세요.'
+        } else if (response.status === 409) {
+          if (code === 'APP_NOT_AUTHORIZED') problem = '운영자에게 고정 ACA 준비와 배포 허용 목록 등록을 요청하세요.'
+          else if (code === 'APP_MIGRATION_REQUIRED') problem = '운영자에게 기존 앱 이관 및 STAGE 경로 충돌 확인을 요청하세요.'
+          else if (code === 'DEPLOYMENT_ACTIVE') problem = '이 앱에 다른 활성 배포가 있습니다.'
+        }
+      } else if (response.status === 409 && path.includes('/deployments')) problem = '이 앱에 다른 활성 배포가 있습니다.'
       if (response.status === 409 && binary) problem = '이미 업로드했거나 중계할 수 없는 배포입니다.'
       if (response.status === 403 && (await response.json().catch(() => null))?.code === 'API_REQUIRES_ADMIN') {
         problem = 'API_REQUIRES_ADMIN: 관리 ID API의 개발 앱 연결이 허용되지 않았습니다. Gateway 관리자에게 /gw/admin의 API 카탈로그에서 개발 앱 연결을 허용해 달라고 요청하세요.'
@@ -70,7 +79,7 @@ export function createClient(settings, login, fetcher = fetch) {
     read: async (app, configFile = false) => request('GET', app === undefined ? '/apps' : `/apps/${checkApp(app)}${configFile ? '/app.config.json' : ''}`),
     create: body => request('POST', '/apps', body),
     patch: (app, body, etag) => request('PATCH', `/apps/${checkApp(app)}`, body, etag),
-    startDeployment: (app, commit, mode) => request('POST', `/apps/${checkApp(app)}/deployments`, { commit, ...(mode === 'gateway' && { uploadMode: mode }) }, undefined, 201),
+    startDeployment: (app, commit, mode, etag) => request('POST', `/apps/${checkApp(app)}/deployments`, { commit, ...(mode === 'gateway' && { uploadMode: mode }) }, etag, 201),
     uploadSource: (app, id, bytes) => request('PUT', `/apps/${checkApp(app)}/deployments/${checkDeploymentId(id, app)}/source`, bytes, undefined, 201),
     completeDeployment: (app, id) => request('POST', `/apps/${checkApp(app)}/deployments/${checkDeploymentId(id, app)}/complete`, {}, undefined, 202),
     deployment: id => request('GET', `/deployments/${checkDeploymentId(id)}`),

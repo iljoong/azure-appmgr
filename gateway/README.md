@@ -39,7 +39,8 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 | `GET /healthz` | `{ status: 'ok', release, registry: 'ok' \| 'unavailable' }`. 항상 200이며 저장소 장애는 `registry`로만 표시 |
 | `/app/{app}/api/{api}/*` | 쿠키 세션 또는 개발 세션. 앱의 `apis`에 있는 API만 토큰을 붙여 프록시 |
 | `/app/{app}/*` | 쿠키 세션. `staticUpstream`으로 프록시(`Authorization`·쿠키 제거) |
-| `/gw/admin`, `/gw/api/*` | `Gateway.Admin` 역할 필요. 앱·API 관리, 개발 앱 승격(`POST /gw/api/apps/{app}/promote`) |
+| `/app/{app}-stage/*` | 관리 앱의 STAGE 미리보기. Web 개발 관리 권한(관리자 또는 개발자 역할과 앱 멤버십, 기존 UPN 허용)을 확인하며 PROD와 같은 출처입니다. 배포에는 별도로 앱 멤버 OID가 필요합니다. |
+| `/gw/admin`, `/gw/api/*` | `Gateway.Admin` 역할 필요. 앱·API 관리, 개발 앱 승격, 관리 앱의 [승인·롤백과 작업 조회](../manual/registry-app-api-registration-guide.md#12-관리-api-참조) |
 | `/gw/api/member-directory` | 관리자 쿠키로 멤버 디렉터리 조회·등록·수정·삭제. 변경은 구체적인 `If-Match` 필요. `/options`는 관리자·개발자 쿠키에 UPN 선택 목록만 제공 |
 | `/gw/dev`, `/gw/api/dev/*` | `Gateway.Developer`(또는 `Gateway.Admin`) 역할 필요. 개발 앱 관리(`/gw/api/dev/apps`, `/gw/api/dev/apps/{app}`), 개발 세션 조회·전체 취소(`/gw/api/dev/apps/{app}/dev-sessions`)와 API 이름 목록(`GET /gw/api/dev/apis`) |
 | `/dev/pair`, `/dev/token` | 개발 페어링 |
@@ -50,25 +51,29 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 ### 선택적 개발 앱 배포 API
 
-개발자 페이지의 **편집 → ▶ 미리보기**는 `/app/<app-id>/`를 새 탭에서 엽니다. 관리자 승인이나 게시 요청은 하지 않습니다. 아직 앱이 배포되지 않았다면 이 주소에서는 앱을 볼 수 없습니다. 관리자가 앱을 게시(`dev` → `live`)하면 랜딩 페이지에 표시될 수 있습니다. 미리보기와 게시 모두 기존 로그인·앱 접근 검사를 우회하지 않습니다.
+`POST /apps/{app}/deployments`는 현재 개발 앱의 OID 멤버에게만 ACA 검증 미완료(`503 ACA_PRECONDITIONS_UNVERIFIED`)와 정책상 미허용(`409 APP_NOT_AUTHORIZED`)을 구분합니다. 비멤버·없는 앱·배포 서비스 비활성은 404입니다. 기본은 [수동 준비](../manual/gateway-worker-guide.md#운영-최초-고정-aca-준비)입니다. 설정 다운로드의 `ETag`를 `If-Match`로 보내면 현재 앱 버전과 다를 때 접수 전에 412를 반환합니다. 헤더 없는 기존 요청은 유지합니다.
 
-**TODO — 미리보기 접근 정책:** 나중에 개발 앱 링크로 접근할 수 있는 대상을 별도로 제한할지 결정합니다. 현재는 미리보기 전용 권한이나 승인 단계를 추가하지 않습니다.
+`/gw/admin`과 `/gw/dev`에서 관리 앱의 **리비전**을 펼치면 `GET /gw/api/dev/apps/{app}/revisions`로 저장된 목록을 읽습니다. **새로고침**을 눌러야 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202)로 갱신을 요청합니다. 두 경로는 개발 관리 권한이 있는 Web 세션 전용입니다. Worker가 비활성·실패 항목까지 수집하며, 일부 페이지 실패 시 마지막 완전본과 `stale`을 반환합니다. 기존 `mismatch`는 재확인 전까지 유지합니다. [관리자 삭제와 복구](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)는 일반 레코드 삭제와 다릅니다.
 
-서버 단독 실행과 기존 설치의 기본값은 **꺼짐**입니다. [신규 기본 인프라](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)는 `deployment.bicep`으로 Job·Task·Storage·RBAC를 준비한 뒤 이 API를 신뢰 팀 모드로 활성화합니다. 비활성 설치는 배포용 Azure 권한이나 리소스가 필요 없습니다. 활성 시 위임 Bearer(`MANAGEMENT_API_ENABLED=true`) 또는 기존 Web 쿠키를 사용합니다. 모든 요청은 캐시 없이 현재 레지스트리의 개발 단계와 OID 멤버십(관리자는 개발 앱 전체)을 확인합니다. 개발 세션 토큰은 허용하지 않습니다.
+`DEPLOYMENT_CLEANUP_APPS`에 명시한 관리 앱만 [온라인 리비전 비활성화](../manual/gateway-worker-guide.md#온라인-리비전-비활성화)를 허용합니다. Web 관리자는 `POST /gw/api/apps/{app}/deactivate`에 등록 `If-Match`와 `{ "revisions": ["orders--v1"] }`을 보내 최대 50개를 접수합니다(202). 자동 정리는 별도 작업이며 개발자는 보호 사유와 정리 가능 시각만 조회합니다.
+
+관리 앱은 앱 ID와 같은 이름의 내부 ACA 하나를 사용합니다. 개발자 페이지의 미리보기는 `/app/<app-id>-stage/`입니다. `gwctl apps deploy`는 STAGE만 갱신하며 첫 승인 전에는 PROD `/app/<app-id>/`가 열리지 않습니다. `Gateway.Admin`만 운영 승인·직전 운영본 롤백을 요청합니다. 승인 뒤에도 개발 목록에서 같은 앱을 재배포할 수 있습니다. 직접 배포 앱은 기존 `/app/<app-id>/`와 등록·승격 절차를 따릅니다.
+
+기본값은 **꺼짐**입니다. [플랫폼 준비](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼) 및 [기존 작업 배출·명시적 이관](../manual/gateway-worker-guide.md#기존-설치-이관) 후에만 접수를 엽니다. STAGE 배포는 위임 Bearer(`MANAGEMENT_API_ENABLED=true`) 또는 Web 쿠키를 사용하며 개발 세션 토큰은 허용하지 않습니다. 관리자도 앱 멤버 OID 없이는 배포할 수 없습니다.
 
 | `/gw/api/dev` 아래 경로 | 결과 |
 |---|---|
 | `POST /apps/{app}/deployments` | `commit`(전체 Git SHA)과 `uploadMode`는 선택값입니다. 기본 `sas`는 기존 `201 {deploymentId,uploadUrl,expiresAt}`을 반환합니다. `gateway`는 SAS 없이 `201 {deploymentId,uploadMode:"gateway",expiresAt}`을 반환합니다. 두 티켓 모두 10분간 유효합니다. |
 | `PUT /apps/{app}/deployments/{id}/source` | 중계 티켓의 요청자만 `Content-Type: application/gzip`으로 커밋 아카이브(1바이트~32 MiB)를 전송합니다. 201을 받은 후 별도로 완료를 요청하세요. 이미 게시된 Blob은 덮어쓰지 않습니다. 인스턴스당 동시 중계 4건을 초과하면 429입니다. |
 | `POST /apps/{app}/deployments/{id}/complete` | `{}`. 최초 요청자만 허용. Blob ETag와 크기를 고정한 뒤 `202 {deploymentId,status}`. 재호출은 같은 작업을 반환합니다. `202`는 성공 배포가 아니라 접수입니다. |
-| `GET /deployments/{id}` | `{deploymentId,status,error?,digest?,appPath?}`. 다른 앱·권한 철회·앱 승격은 404입니다. |
+| `GET /deployments/{id}` | `{deploymentId,status,error?,digest?,previewUrl?}`. 성공 시 `previewUrl`로 STAGE를 확인합니다. |
 | `GET /deployments/{id}/logs?cursor=0` | `{events:[{status,at}],nextCursor}`. 다음 조회에 숫자 문자열 커서를 사용합니다. 빈 배열이면 현재까지 모두 읽었습니다. 원본 Azure 로그·SAS는 반환하지 않습니다. |
 
-다른 활성 배포는 완료 시 409, 미업로드는 409, 만료는 410, 압축 32 MiB 초과는 413입니다. 배포 상태는 `deployments` Table(파티션=앱, 키=`{app}.{uuid}`)에 저장합니다. 완료 시 같은 파티션의 `active` 잠금 생성과 `queued` 전이를 트랜잭션으로 처리하고 Queue에는 평문 ID만 보냅니다.
+다른 활성 배포는 409, 미업로드는 409, 만료는 410, 압축 32 MiB 초과는 413입니다. 배포 상태는 `deployments` Table(파티션=앱, 키=`{app}.{uuid}`)에 저장합니다. 자동 모드의 명시 목록 밖 앱은 접수부터 `active`를 예약합니다. 완료 시 같은 파티션의 잠금 생성 또는 예약 교체와 `queued` 전이를 트랜잭션으로 처리하고 Queue에는 평문 ID만 보냅니다. 관리자 승인·롤백은 `POST /gw/api/apps/{app}/promote` 또는 `…/rollback`에 현재 `If-Match`와 대상 `revision`을 보냅니다. 첫 승인 시 운영 접근 범위도 정합니다. `202` 뒤 `GET /gw/api/apps/{app}/operations/{id}`로 결과를 확인합니다.
 
-**복구·보존:** Gateway 조정기는 시작 시와 이후 5분마다 만료된 `awaitingUpload`를 `expired`로 바꾸고, 5분 이상 정체되고 유효한 작업 임대가 없는 `queued`~`linking` ID를 재전송합니다. 복제본 0개일 때는 조정기가 실행되지 않으므로 연속 복구가 필요하면 Gateway 최소 복제본을 1개 이상 유지하세요. 신뢰 팀 모드에서는 종료된 배포의 소스 Blob만 ETag 조건으로 삭제합니다(SAS 티켓은 만료 후, `needsOperator`는 하루 후). `needsOperator` 잠금과 `target`·`target-alt` 슬롯은 삭제하지 않습니다. 만료·실패·성공 메타데이터와 이벤트의 보존 기준은 30일입니다.
+**복구·보존:** Gateway 조정기는 시작 시와 이후 5분마다 만료된 `awaitingUpload`를 `expired`로 바꾸고, 5분 이상 정체되고 유효한 작업 임대가 없는 `queued`~`linking` ID를 재전송합니다. 복제본 0개일 때는 조정기가 실행되지 않으므로 연속 복구가 필요하면 Gateway 최소 복제본을 1개 이상 유지하세요. 종료된 배포의 소스 Blob만 ETag 조건으로 삭제합니다(SAS 티켓은 만료 후, `needsOperator`는 하루 후). `needsOperator` 잠금은 삭제하지 않습니다. 만료·실패·성공 메타데이터와 이벤트의 보존 기준은 30일입니다.
 
-Gateway 관리 ID는 직접 모드에서 Blob 위임 키를 발급하고, 중계 모드에서는 지정 컨테이너의 단일 Blob에 블록을 쓰고 조건부로 확정합니다. 두 모드 모두 완료 시 속성을 조회합니다. 신뢰 팀 모드에서는 Gateway가 현재 `dev` 단계·OID 멤버십·활성 잠금을 재확인하고 자신의 ID로 고정 ACR Task에 빌드를 **제출**합니다. 소스를 풀고 이미지를 빌드하는 곳은 Task이며, 후보 ACA를 검증하고 Gateway 연결을 바꾸는 곳은 작업자입니다. 접수 당시 관리자였어도 현재 앱 멤버가 아니면 이 경로로 배포를 완료할 수 없습니다. [작업자 계약](../gateway-worker/README.md) · [그룹 전환·폐기 절차](../infra/README.md#개발-앱-공용-그룹-전환)
+Gateway 관리 ID는 직접 업로드 시 Blob 위임 키를 발급하고, 중계 시 지정 컨테이너의 단일 Blob에 블록을 쓰고 조건부로 확정합니다. 두 방식 모두 완료 시 속성을 조회합니다. **Gateway만** 현재 앱·OID 멤버십·활성 잠금을 재확인하고 자신의 ID로 고정 ACR Task에 빌드를 제출합니다. Task는 소스를 풀고 이미지를 빌드합니다. [Worker](../gateway-worker/README.md)는 빌드 결과를 대조하고 ACA 리비전을 관리합니다. Gateway에 ACA 쓰기 권한을 주지 않습니다.
 
 ## 설정
 
@@ -81,8 +86,13 @@ Gateway 관리 ID는 직접 모드에서 Blob 위임 키를 발급하고, 중계
 | `REGISTRY_TABLE_ENDPOINT` | `table`일 때 필수. 예: `https://<account>.table.core.windows.net` |
 | `DEPLOYMENTS_ENABLED` | 기본 `false`. `true`이면 `REGISTRY_STORE=table`, `REGISTRY_TABLE_ENDPOINT`, 관리 ID GUID `AZURE_CLIENT_ID`, 아래 두 URL이 필요합니다. |
 | `DEPLOYMENT_QUEUE_URL`, `DEPLOYMENT_UPLOAD_CONTAINER_URL` | 운영자가 미리 만든 단일 Storage Queue 및 비공개 Blob 컨테이너의 HTTPS URL. SAS·쿼리 없이 입력합니다. |
-| `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOCATION` | Gateway가 빌드를 제출할 고정 Task ARM ID와 ACR 지역. Job도 같은 Task를 사용하고 `DEPLOYMENT_BUILD_SUBMITTER=gateway`로 설정합니다. |
-| `DEPLOYMENT_TRUSTED_APPS` | 기본 `false`(단일 앱 파일럿). `true`이면 고정 Task가 필요하며 Job도 공유 모드여야 합니다. 등록된 개발 앱의 소스·이미지는 앱 ID로 구분하되 Azure 권한으로 격리하지 않습니다. |
+| `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOCATION` | 배포 시 필수. Worker와 같은 고정 Task ARM ID와 ACR 지역. |
+| `DEPLOYMENT_MANAGED_APPS` | Worker와 동일한 수동 준비 앱 ID 목록. 수동 모드에서 빈 값은 전부 차단합니다. 앱별 Azure RBAC 격리는 아닙니다. |
+| `DEPLOYMENT_AUTO_PREPARE` | 기본 `false`. [전용 그룹과 두 검증을 갖춘 환경](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)에서만 Worker와 함께 활성화합니다. 명시 목록이 비어도 접수·빌드를 허용합니다. |
+| `DEPLOYMENT_RESERVED_APPS` | 자동 모드 필수. Worker와 동일한 쉼표 구분 소문자 플랫폼·저장소 이름. 명시 목록 중복 금지. `bootstrap`, `ikgw-build-input`은 항상 예약합니다. |
+| `DEPLOYMENT_ACA_TAGS_VERIFIED` | 비운영 환경에서 관리 태그·내부 레이블·트래픽 검증 후에만 `true`. 기본 `false`입니다. |
+| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후에만 `true`. RBAC 자동 검사가 아닙니다. 기본 `false`이며 Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. 미검증 시에도 목록에 있는 앱의 직접 변경 보호는 유지합니다. |
+| `APPS_RESOURCE_GROUP` | 같은 구독의 앱 대상 그룹. 비어 있으면 `RESOURCE_GROUP`을 사용합니다. Worker의 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`에는 해당 그룹의 전체 ARM ID를 지정합니다. |
 | `DEPLOYMENT_TABLE_NAME` | 기본 `deployments`. 작업자 없는 중계 인수 시험에만 `relay` + 12자리 소문자 16진수로 지정합니다. 큐 이름은 `relay-` + 같은 값이어야 하며 한쪽만 바꾸면 기동을 거부합니다. 이 큐에 작업자를 연결하지 마세요. |
 | `AZURE_CLIENT_ID` | Table 접근용 user-assigned managed identity client ID(`DefaultAzureCredential`) |
 | `REGISTRY_FILE` | `file`일 때 필수. 저장소 JSON 경로 |
@@ -106,7 +116,7 @@ API 인증의 기본값은 `user`입니다. `managed-identity` API는 사용자 
 - **멤버 디렉터리**: 관리자 화면의 **API 카탈로그** 옆 탭에서 UPN·OID를 등록·편집·삭제합니다. Graph가 비활성이면 운영자가 동일 테넌트에서 확인한 OID를 직접 입력합니다. 파일 저장소와 기존 `apps` Table의 별도 partition에 영속 저장하며 새 앱 멤버 해석에 즉시 반영됩니다. 디렉터리 변경은 기존 앱의 멤버십을 자동 이관·변경·취소하지 않습니다. [운영 설정](../manual/registry-member-migration.md#신규-멤버-디렉터리-관리)
 - **앱 멤버 선택**: 앱 편집의 **+** 버튼으로 디렉터리에서 사용자를 검색·선택하고 UPN 라인의 **×**로 제거한 뒤 저장합니다. 개발자는 본인을 제거할 수 없습니다. 디렉터리에 없는 기존 UPN과 UPN 없는 기존 식별자는 기존 보존 규칙을 유지합니다.
 - **관리 화면**: `Gateway.Admin` 앱 역할을 가진 사용자가 `/gw/admin`에서 앱·API를 관리합니다. **편집**을 누르면 해당 행 바로 아래에 폼이 펼쳐집니다. 레코드를 추가·수정·삭제합니다. 관리 화면에는 개발 세션 표시가 없으며, 관리자는 관리 API(`/gw/api/apps/{app}/dev-sessions`)로 조회·취소합니다. 프로필 메뉴는 사용자 이름 옆에 역할 배지(`Gateway.Admin`→Admin, `Gateway.Developer`→Dev, `Gateway.User`→User)를 표시합니다. 변경은 캐시에 즉시 반영되고 감사 로그 한 줄이 남습니다.
-- **개발자 페이지와 개발 앱**: `Gateway.Developer` 역할(관리자도 개발자로 취급)을 가진 사용자는 `/gw/dev`에서 `stage: dev` 앱을 직접 만들고 수정·삭제합니다. 서버가 개발자가 만들거나 수정한 앱을 `stage: dev`, `enabled: true`, `access: members`로 강제하고, 만든 사람을 `members`에 자동 추가합니다(본인을 빼면 400 `MEMBER_REQUIRED`, 관리자는 예외). 개발자 페이지에는 공개 GitHub Release 최신 `starter-template.zip`을 받는 스타터 다운로드 링크가 있습니다. 개발자는 편집 패널의 **개발 세션**에서 앱의 개발 세션을 보고 전체 취소할 수 있습니다. 개발자는 자기가 멤버인 개발 앱만 보며 다른 사람의 앱이나 `live` 앱은 404 `NOT_FOUND`입니다. 역할이 없으면 403 `DEVELOPER_REQUIRED`입니다. 개발 앱은 홈 목록에 나오지 않고 `access`와 관계없이 멤버와 관리자만 열 수 있습니다. 관리 화면의 **앱(개발)** 탭에서 관리자가 `POST /gw/api/apps/{app}/promote`(본문 `{ access, members?, enabled? }`)로 `live`로 승격하면 개발자 페이지에서는 사라지고 홈에 노출되며, 이미 `live`면 409 `ALREADY_LIVE`입니다. 승격 뒤에도 멤버의 로컬 개발 페어링 권한은 그대로입니다. 감사 action은 `create-dev-app`, `put-dev-app`, `delete-dev-app`, `revoke-dev-sessions`, `promote-app`입니다.
+- **개발자 페이지와 일반 개발 앱**: `Gateway.Developer` 역할(관리자도 개발자로 취급)을 가진 사용자는 `/gw/dev`에서 `stage: dev` 앱을 직접 만들고 수정·삭제합니다. 서버가 개발자가 만들거나 수정한 앱을 `stage: dev`, `enabled: true`, `access: members`로 강제하고, 만든 사람을 `members`에 자동 추가합니다(본인을 빼면 400 `MEMBER_REQUIRED`, 관리자는 예외). 개발자 페이지에는 공개 GitHub Release 최신 `starter-template.zip`을 받는 스타터 다운로드 링크가 있습니다. 개발자는 편집 패널의 **개발 세션**에서 앱의 개발 세션을 보고 전체 취소할 수 있습니다. 개발자는 자기가 멤버인 개발 앱만 보며 다른 사람의 앱이나 일반 `live` 앱은 404 `NOT_FOUND`입니다. 역할이 없으면 403 `DEVELOPER_REQUIRED`입니다. 일반 개발 앱은 홈 목록에 나오지 않고 `access`와 관계없이 멤버와 관리자만 열 수 있습니다. 관리 화면의 **앱(개발)** 탭에서 관리자가 `POST /gw/api/apps/{app}/promote`(본문 `{ access, members?, enabled? }`)로 `live`로 승격하면 개발자 페이지에서는 사라지고 홈에 노출되며, 이미 `live`면 409 `ALREADY_LIVE`입니다. 승격 뒤에도 멤버의 로컬 개발 페어링 권한은 그대로입니다. 감사 action은 `create-dev-app`, `put-dev-app`, `delete-dev-app`, `revoke-dev-sessions`, `promote-app`입니다. 관리 앱은 위 [리비전 배포 절차](#선택적-개발-앱-배포-api)를 따릅니다.
 - **동시성(ETag)**: 목록 응답은 레코드마다 JSON `etag` 필드를, 단건 `GET`·`PUT`·`PATCH`·`POST`·승격 응답은 `etag` 필드와 `ETag` 헤더를 줍니다(저장 데이터에는 포함되지 않음). 기존 레코드의 `PUT`·`PATCH`·`DELETE`·승격은 구체적인 `If-Match`가 필요합니다(누락·`*` 428 `PRECONDITION_REQUIRED`, 오래된 값 412 `RECORD_MODIFIED`). 개발 앱의 `PATCH`는 표시 정보·아이콘·확인된 멤버·API 목록·정적 주소 중 지정한 필드만 수정합니다. 생성은 원자적이어서 같은 이름이 있으면 409 `APP_EXISTS`·`API_EXISTS`입니다. 앱 ID와 API 이름은 생성 후 바꿀 수 없습니다(본문 이름 불일치 400 `NAME_MISMATCH`).
 - **초기 데이터**: 저장소 설정 env를 지정하고 `node scripts/seed-registry.mjs <file.json>`을 실행하면 `{ "apps": [], "apis": [] }` 파일을 검증한 뒤 upsert합니다. 출력은 레코드 이름뿐입니다. 예시는 `registry.sample.json`(`dashboard`는 `pgapi`, `todos`는 `todo` 사용)입니다.
 

@@ -1,5 +1,7 @@
 # 다중 Azure 테넌트 인프라 구축 및 업데이트 실행 계획 (v3)
 
+> **배포 정책 변경:** 아래 후보 배포와 이전 설정은 보관용입니다. 새 설치와 이관은 [현행 설치 절차](../../../infra/SETUP-GUIDE.md)와 [Worker 가이드](../../../manual/gateway-worker-guide.md)를 따릅니다.
+
 > **실행 담당자:** 운영자와 AI가 함께 사용합니다. AI는 `superpowers:executing-plans` 또는 `superpowers:subagent-driven-development`로 아래 항목을 순서대로 수행합니다. 계획 검토는 배포 승인이 아닙니다.
 
 **목표:** 기존 테넌트의 리소스나 GitHub 연동 없이 새 테넌트·구독·리소스 그룹에 ACA 앱 매니저를 구축하고, 다음 환경에서 재현할 수 있는 절차를 남깁니다.

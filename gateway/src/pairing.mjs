@@ -102,7 +102,7 @@ async function handlePair(req, res, query, { caller, registry, devSessions, conf
     return html(res, 200, page, "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://localhost:*; frame-ancestors 'none'")
   }
 
-  const code = devSessions.issueCode({ sessionId, app: app.app, user, challenge })
+  const code = devSessions.issueCode({ sessionId, app: app.app, user, challenge, generation: app.generation })
   const target = new URL(`http://localhost:${port}/__gw/callback`)
   target.searchParams.set('code', code)
   target.searchParams.set('state', state)

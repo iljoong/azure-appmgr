@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+const cwd = new URL('../', import.meta.url)
+const cli = join(homedir(), '.azure/bin', process.platform === 'win32' ? 'bicep.exe' : 'bicep')
+const bicep = existsSync(cli) ? cli : 'bicep'
+const skip = spawnSync(bicep, ['--version']).error?.code === 'ENOENT' && 'Bicep CLI not installed'
+const build = (name) => JSON.parse(execFileSync(bicep,
+  ['build', `${name}.bicep`, '--stdout', '--no-restore'], { cwd }))
+const resource = (template, match) => Object.values(template.resources).find(match)
+const module = (template, suffix) => resource(template, r => r.type === 'Microsoft.Resources/deployments' && r.name.includes(suffix))
+
+test('new installs opt no apps into deployment or unverified ACA writes', () => {
+  assert.match(readFileSync(new URL('.env.example', cwd), 'utf8'), /^DEPLOYMENT_CLEANUP_APPS=$/m)
+  for (const file of ['.env.example', '../gateway/.env.example']) {
+    const config = readFileSync(new URL(file, cwd), 'utf8')
+    assert.match(config, /^DEPLOYMENT_MANAGED_APPS=$/m)
+    assert.match(config, /^DEPLOYMENT_AUTO_PREPARE=false$/m)
+    assert.match(config, /^DEPLOYMENT_RESERVED_APPS=$/m)
+    assert.match(config, /^DEPLOYMENT_ACA_TAGS_VERIFIED=false$/m)
+    assert.match(config, /^DEPLOYMENT_SINGLE_WRITER_VERIFIED=false$/m)
+    assert.doesNotMatch(config, /DEPLOYMENT_TRUSTED_APPS|DEPLOYMENT_ACA_CONDITIONS_VERIFIED/)
+  }
+})
+
+test('automatic mode requires isolated verified targets and a Worker-only bootstrap digest', { skip }, () => {
+  const deployment = build('deployment')
+  const platform = module(deployment, 'deployment-platform').properties
+  const gateway = build('gateway')
+  for (const key of ['deploymentAutoPrepare', 'deploymentReservedApps', 'deploymentBootstrapImage']) {
+    assert.equal(platform.parameters[key]?.value, `[parameters('${key}')]`)
+    const initial = key === 'deploymentAutoPrepare' ? false : ''
+    for (const template of [deployment, platform.template, gateway]) {
+      if (template === gateway && key === 'deploymentBootstrapImage') continue
+      assert.equal(template.parameters[key].defaultValue, initial)
+    }
+  }
+  for (const template of [gateway, platform.template]) {
+    const env = JSON.stringify(resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env)
+    assert.match(env, /DEPLOYMENT_AUTO_PREPARE[^}]*deploymentAutoPrepare/)
+    assert.match(env, /DEPLOYMENT_RESERVED_APPS[^}]*reservedApps/)
+    const vars = template.variables
+    assert.match(vars.appsGroupName, /deploymentAutoPrepare.*toLower.*resourceGroup.*fail\(/)
+    assert.match(vars.reservedApps, /deploymentAutoPrepare.*deploymentReservedApps.*platformNames.*fail\(/)
+    assert.match(vars.reservedApps, /invalidReserved.*conflicts/)
+    assert.match(vars.conflicts, /managedAppIds/)
+    assert.match(vars.appsGroupName, /deploymentAcaTagsVerified.*deploymentSingleWriterVerified/)
+  }
+  assert.doesNotMatch(JSON.stringify(gateway), /DEPLOYMENT_BOOTSTRAP_IMAGE|deploymentBootstrapImage/)
+  const worker = platform.template
+  assert.match(worker.variables.appsGroupName, /externalGroups/)
+  assert.match(worker.variables.externalGroups, /pullIdentityId.*taskResourceId/)
+  assert.match(worker.variables.imagePrefix, /bootstrap@sha256:.*registryLoginServer/)
+  assert.match(worker.variables.invalidHex, /0123456789abcdef/)
+  assert.match(worker.variables.bootstrapImage, /deploymentAutoPrepare.*registryLoginServer.*imagePrefix.*64.*invalidHex.*fail\(/)
+  assert.match(JSON.stringify(worker.resources), /DEPLOYMENT_BOOTSTRAP_IMAGE[^}]*bootstrapImage/)
+  const pull = module(deployment, 'deployment-pull-access').properties
+  assert.equal(pull.template.variables.operatorRoleId.includes('f1a07417-d97a-45cb-824c-7a7467783830'), true)
+  const binding = resource(pull.template, r => r.type === 'Microsoft.Authorization/roleAssignments')
+  assert.match(binding.scope, /userAssignedIdentities.*identityName/i)
+  assert.equal(binding.properties.principalId, "[parameters('workerPrincipalId')]")
+  assert.equal(binding.properties.roleDefinitionId, "[variables('operatorRoleId')]")
+  const joinRole = resource(deployment, r => r.type === 'Microsoft.Authorization/roleDefinitions')
+  assert.deepEqual(joinRole.properties.permissions[0].actions, [
+    'Microsoft.App/managedEnvironments/read', 'Microsoft.App/managedEnvironments/join/action',
+  ])
+  const access = resource(deployment, r => r.type === 'Microsoft.Authorization/roleAssignments')
+  assert.match(access.scope, /managedEnvironments.*environmentName/i)
+  assert.equal(access.properties.principalId, pull.parameters.workerPrincipalId.value)
+})
+
+test('both containers use explicit deployment gates and only Gateway submits builds', { skip }, () => {
+  const deployment = build('deployment')
+  const gateway = build('gateway')
+  const platform = module(deployment, 'deployment-platform').properties
+  const group = module(platform.template, 'appmgr-group').properties
+  const writer = module(group.template, 'appmgr-writer').properties
+  for (const child of [platform, group, writer]) {
+    assert.equal(child.parameters.existingDeleteAssignmentIds?.value, "[parameters('existingDeleteAssignmentIds')]")
+  }
+  const deletion = resource(writer.template, r => r.properties?.roleDefinitionId === "[parameters('deleteRoleDefinitionId')]")
+  assert.match(deletion.name, /existingDeleteAssignmentIds.*managedApps.*guid\(resourceGroup\(\).id, .*workerPrincipalId.*deleteRoleDefinitionId/)
+  assert.equal(platform.parameters.deploymentCleanupApps?.value, "[parameters('deploymentCleanupApps')]")
+  for (const template of [deployment, gateway, platform.template]) {
+    assert.equal(template.parameters.deploymentCleanupApps.defaultValue, '')
+    assert.equal(template.parameters.deploymentManagedApps.defaultValue, '')
+    assert.equal(template.parameters.deploymentAcaTagsVerified.defaultValue, false)
+    assert.equal(template.parameters.deploymentSingleWriterVerified.defaultValue, false)
+    assert.doesNotMatch(JSON.stringify(template), /DEPLOYMENT_(?:TRUSTED_APPS|PILOT_ENABLED|BUILD_SUBMITTER|CANDIDATE_RESOURCE_GROUP_ID|PREVIOUS_RESOURCE_GROUP_ID)|test-app-rg/)
+  }
+  for (const template of [gateway, platform.template]) {
+    const env = resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env
+    assert.match(JSON.stringify(env), /DEPLOYMENT_MANAGED_APPS/)
+    assert.match(JSON.stringify(env), /DEPLOYMENT_CLEANUP_APPS[^}]*join\(variables\('cleanupApps'\), ','\)/)
+    assert.match(template.variables.cleanupApps, /contains\(.*managedAppIds.*fail\(/)
+    assert.match(template.variables.managedAppIds, /split\(variables\('managedApps'\)/)
+    assert.match(JSON.stringify(env), /DEPLOYMENT_ACA_TAGS_VERIFIED[^}]*deploymentAcaTagsVerified/)
+    assert.match(JSON.stringify(env), /DEPLOYMENT_SINGLE_WRITER_VERIFIED[^}]*deploymentSingleWriterVerified/)
+    assert.match(JSON.stringify(template.variables.platformNames), /gatewayAppName/)
+    assert.match(template.variables.managedApps, /platformNames.*fail\(/)
+  }
+  assert.match(JSON.stringify(gateway.resources), /APPS_RESOURCE_GROUP/)
+  const access = module(deployment, 'deployment-acr-access').properties.template
+  const submitters = Object.values(access.resources).filter(r => r.properties.permissions?.[0].actions.some(a => a.endsWith('/write')))
+  assert.equal(submitters.length, 2)
+  for (const role of submitters) {
+    const assignment = resource(access, r => r.properties.roleDefinitionId?.includes(role.name.slice(1, -1)))
+    assert.equal(assignment.properties.principalId, "[parameters('gatewayPrincipalId')]")
+  }
+})
+
+test('reuse only a unique unconditional Worker remover assignment at the exact app scope', {
+  skip: spawnSync('pwsh', ['--version']).error?.code === 'ENOENT' && 'PowerShell not installed',
+}, () => {
+  const run = scenario => execFileSync('pwsh', ['-NoProfile', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $sub = '11111111-1111-1111-1111-111111111111'
+    $worker = '22222222-2222-2222-2222-222222222222'
+    function az {
+      $global:LASTEXITCODE = 0
+      $scope = $args[$args.IndexOf('--scope') + 1]
+      $a = @{name='33333333-3333-4333-8333-333333333333'; scope=$scope; principalId=$worker
+        roleDefinitionId="/subscriptions/$sub/providers/Microsoft.Authorization/roleDefinitions/c78daaa7-3ae8-5d72-a65f-13cd9b1decff"}
+      $rows = @($a)
+      ${scenario}
+      ConvertTo-Json -InputObject $rows -Compress
+    }
+    ./scripts/resolve-delete-assignments.ps1 -SubscriptionId $sub -AppsResourceGroup apps -WorkerPrincipalId $worker -ManagedApps orders
+  `], { cwd, encoding: 'utf8', stdio: 'pipe' })
+  assert.deepEqual(JSON.parse(run('')), { orders: '33333333-3333-4333-8333-333333333333' })
+  assert.deepEqual(JSON.parse(run('$rows = @()')), {})
+  for (const scenario of ['$rows += $a', '$a.scope += "/other"', '$a.principalId = $sub',
+    '$a.condition = "restricted"', '$a.name = "invalid"', '$global:LASTEXITCODE = 1']) {
+    assert.throws(() => run(scenario), /Cannot resolve/)
+  }
+})
+
+test('worker ARM target and ACA role use the same selected resource group', { skip }, () => {
+  const platform = build('deployment-platform')
+  const group = module(platform, 'appmgr-group').properties
+  assert.match(JSON.stringify(platform.variables), /trim\(parameters\('appsResourceGroupName'\)\).*resourceGroup\(\).name/)
+  assert.match(group.parameters.appsResourceGroupName.value, /appsGroupName/)
+  assert.match(JSON.stringify(group.template.variables), /appsResourceGroupName.*fail\(/)
+  const worker = resource(platform, r => r.type === 'Microsoft.App/jobs')
+  const target = worker.properties.template.containers[0].env.find(item => item.name === 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID')
+  assert.match(target.value, /outputs.groupId.value/)
+  const writer = resource(group.template, r => r.type === 'Microsoft.Authorization/roleDefinitions')
+  assert.deepEqual(writer.properties.assignableScopes, [group.template.outputs.groupId.value])
+  assert.deepEqual(writer.properties.permissions[0].actions.sort(), [
+    'Microsoft.App/containerApps/read', 'Microsoft.App/containerApps/revisions/read', 'Microsoft.App/containerApps/write',
+  ])
+  const deletion = resource(group.template, r => r.properties?.permissions?.[0].actions.includes('Microsoft.App/containerApps/delete'))
+  assert.deepEqual(deletion.properties.permissions[0].actions, [
+    'Microsoft.App/containerApps/delete', 'Microsoft.App/containerApps/revisions/activate/action',
+  ])
+  assert.match(JSON.stringify(group.parameters.managedApps), /and\(parameters\('deploymentAcaTagsVerified'\), parameters\('deploymentSingleWriterVerified'\)/)
+  const assignment = module(group.template, 'appmgr-writer').properties.template
+  const scoped = resource(assignment, r => r.type === 'Microsoft.Authorization/roleAssignments' && r.scope)
+  assert.match(scoped.scope, /Microsoft.App\/containerApps/i)
+  assert.match(scoped.scope, /managedApps/)
+  assert.match(JSON.stringify(group.parameters.cleanupApps), /and\(parameters\('deploymentAcaTagsVerified'\), parameters\('deploymentSingleWriterVerified'\)\).*variables\('cleanupApps'\).*createArray\(\)/)
+  const action = 'Microsoft.App/containerApps/revisions/deactivate/action'
+  const cleaner = resource(group.template, r => r.properties?.permissions?.[0].actions.includes(action))
+  assert.deepEqual(cleaner.properties.permissions[0].actions, [action])
+  const bindings = module(group.template, 'appmgr-writer').properties.parameters
+  assert.match(JSON.stringify(bindings.cleanupRoleDefinitionId), /appmgr-revision-cleaner/)
+  assert.equal(bindings.cleanupApps.value, "[parameters('cleanupApps')]")
+  const cleanup = resource(assignment, r => r.properties?.roleDefinitionId === "[parameters('cleanupRoleDefinitionId')]")
+  assert.equal(cleanup.properties.principalId, "[parameters('workerPrincipalId')]")
+  assert.match(cleanup.scope, /Microsoft.App\/containerApps.*managedApps/i)
+  assert.match(cleanup.condition, /contains\(parameters\('cleanupApps'\), parameters\('managedApps'\)\[copyIndex\(\)\]\)/)
+})

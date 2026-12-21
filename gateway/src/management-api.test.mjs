@@ -45,11 +45,85 @@ async function setup(t, enabled = true, suppliedStore, deployments) {
   return { call, cookie, store, logs, registry, devSessions }
 }
 
+test('automatic admission is limited to unconnected registered OID members and rechecks aliases', async t => {
+  const deploymentId = `own.${randomUUID()}`
+  const row = { app: 'own', deploymentId, operation: 'deploy', requesterOid: oid, status: 'awaitingUpload' }
+  const deployments = { managedApps: new Set(), acaVerified: true, autoPrepare: true, reservedApps: new Set(['own']),
+    start: async (...args) => { row.autoPrepare = args[6]; return { deploymentId } }, get: async () => row,
+    complete: async () => ({ status: 'queued' }) }
+  const { call, store } = await setup(t, true, undefined, deployments)
+  const path = `${apps}/own/deployments`
+  for (const name of ['missing', 'legacy', 'other', 'live'])
+    assert.equal((await call(`${apps}/${name}/deployments`, 'POST', headers, {})).status, 404)
+  assert.equal((await call(path, 'POST', headers, {})).status, 409)
+  deployments.reservedApps.clear()
+  assert.equal((await call(path, 'POST', headers, {})).status, 409)
+  row.appEtag = await store.putApp({ ...app, staticUpstream: null })
+  assert.equal((await call(path, 'POST', headers, {})).status, 201)
+  assert.equal(row.autoPrepare, true)
+  await store.putApp({ ...app, app: 'own-stage' })
+  assert.equal((await call(`${path}/${deploymentId}/complete`, 'POST', headers, {})).status, 409)
+  assert.equal((await call(path, 'POST', headers, {})).status, 409)
+})
+
+test('automatic eligibility protects in-progress writes without converting ordinary apps to managed apps', async t => {
+  const deployments = { managedApps: new Set(), acaVerified: true, autoPrepare: true,
+    saveSettings: async () => { throw Object.assign(Error(), { expose: true, code: 'DEPLOYMENT_ACTIVE', status: 409 }) } }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const etag = await store.putApp({ ...app, staticUpstream: null })
+  const auth = { cookie, origin, 'if-match': etag }
+  assert.ok(!(await (await call(`${apps}/own`)).json()).managed)
+  assert.equal((await call(`${apps}/own`, 'PATCH', { ...headers, 'if-match': etag }, { apis: [] })).status, 409)
+  assert.equal((await call('/gw/api/apps/own/promote', 'POST', auth, { access: 'all' })).status, 409)
+  assert.equal((await call('/gw/api/apps/own', 'DELETE', auth)).status, 409)
+  assert.equal((await store.getApp('own')).etag, etag)
+})
+
+test('automatic redeploys do not request creation or change PROD and do not authorize deletion', async t => {
+  const commands = []
+  const deployments = { managedApps: new Set(), acaVerified: true, autoPrepare: true,
+    start: async (...args) => { commands.push(args); return { deploymentId: `own.${randomUUID()}` } },
+    transition: async command => { commands.push(command); return { status: 'queued' } } }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const etag = await store.putApp({ ...app, stage: 'live', release: { generation: `own.${randomUUID()}`, resourceId: 'aca', change: 'change',
+    development: { ...app, apis: [], staticUpstream: null }, prodRevision: 'own--a', stageRevision: 'own--b' } })
+  const auth = { cookie, origin, 'if-match': etag }
+  assert.equal((await call(`${apps}/own/deployments`, 'POST', headers, {})).status, 201)
+  assert.notEqual(commands[0][6], true)
+  assert.deepEqual((await store.getApp('own')).apis, ['managed'])
+  assert.equal((await call('/gw/api/apps/own/promote', 'POST', auth, { revision: 'own--b' })).status, 202)
+  assert.equal((await call('/gw/api/apps/own', 'DELETE', auth, { confirm: 'own' })).status, 409)
+  assert.equal(commands.length, 2)
+})
+
+test('deployment start rejects stale settings after authorization and accepts current or omitted If-Match', async t => {
+  const started = []
+  const { call, store } = await setup(t, true, undefined, {
+    managedApps: new Set(['own']), acaVerified: true,
+    start: async (_name, _oid, _admin, _commit, _mode, etag) => {
+      started.push(etag)
+      return { deploymentId: `own.${randomUUID()}` }
+    },
+  })
+  const path = `${apps}/own/deployments`
+  const old = (await call(`${apps}/own`)).headers.get('etag')
+  const current = await store.putApp({ ...app, staticUpstream: null, apis: [] })
+  const stale = { ...headers, 'if-match': old }
+  assert.equal((await call(path, 'POST', { ...stale, authorization: 'Bearer other-admin' }, {})).status, 404)
+  const conflict = await call(path, 'POST', stale, {})
+  assert.equal(conflict.status, 412)
+  assert.deepEqual(await conflict.json(), { code: 'RECORD_MODIFIED' })
+  assert.deepEqual(started, [])
+  assert.equal((await call(path, 'POST', { ...headers, 'if-match': current }, {})).status, 201)
+  assert.equal((await call(path, 'POST', headers, {})).status, 201)
+  assert.deepEqual(started, [current, current])
+})
+
 test('deployment endpoints require current dev app access; completing also binds the requester', async t => {
   const deploymentId = `own.${randomUUID()}`
-  const row = { deploymentId, app: 'own', requesterOid: oid, status: 'awaitingUpload', eventsJson: '[]' }
+  const row = { deploymentId, app: 'own', requesterOid: oid, operation: 'deploy', status: 'awaitingUpload', eventsJson: '[]' }
   const deployments = {
-    trustedApps: true,
+    managedApps: new Set(),
     upload: async (_row, req) => {
       let bytes = 0
       for await (const chunk of req) bytes += chunk.length
@@ -61,6 +135,17 @@ test('deployment endpoints require current dev app access; completing also binds
   }
   const { call, store, logs } = await setup(t, true, undefined, deployments)
   const start = `${apps}/own/deployments`
+  for (const [verified, status, code] of [[false, 503, 'ACA_PRECONDITIONS_UNVERIFIED'], [true, 409, 'APP_NOT_AUTHORIZED']]) {
+    deployments.acaVerified = verified
+    const denied = await call(start, 'POST', headers, {})
+    assert.equal(denied.status, status)
+    assert.deepEqual(await denied.json(), { code })
+    assert.equal((await call(start, 'POST', { authorization: 'Bearer other-admin' }, {})).status, 404)
+  }
+  deployments.managedApps.add('own')
+  assert.equal((await call(start, 'POST', headers, {})).status, 409)
+  row.appEtag = await store.putApp({ ...app, staticUpstream: null })
+  assert.equal((await call(start, 'POST', { authorization: 'Bearer other-admin' }, {})).status, 404)
   assert.equal((await call(start, 'POST', {}, {})).status, 401)
   for (const token of ['reader', 'visitor']) assert.equal((await call(start, 'POST', { authorization: `Bearer ${token}` }, {})).status, 403)
   for (const name of ['legacy', 'other', 'live']) assert.equal((await call(`${apps}/${name}/deployments`, 'POST', headers, {})).status, 404)
@@ -70,6 +155,11 @@ test('deployment endpoints require current dev app access; completing also binds
   const complete = `${start}/${deploymentId}/complete`
   const source = `${start}/${deploymentId}/source`
   const gzip = { ...headers, 'content-type': 'application/gzip' }
+  deployments.acaVerified = false
+  assert.equal((await call(start, 'POST', headers, {})).status, 503)
+  assert.equal((await call(source, 'PUT', gzip, 'abc')).status, 404)
+  assert.equal((await call(complete, 'POST', headers, {})).status, 404)
+  deployments.acaVerified = true
   assert.equal((await call(source, 'PUT', { ...gzip, authorization: 'Bearer other-admin' }, 'abc')).status, 404)
   assert.equal((await call(source, 'PUT', headers, 'abc')).status, 415)
   assert.equal((await call(source, 'PUT', gzip, 'abc')).status, 201)
@@ -80,6 +170,10 @@ test('deployment endpoints require current dev app access; completing also binds
   assert.deepEqual(await (await call(status)).json(), { deploymentId, status: 'awaitingUpload' })
   assert.equal((await call(`${status}/logs`)).status, 200)
   assert.equal((await call(`${status}/logs?cursor=-1`)).status, 400)
+  row.status = 'succeeded'
+  assert.deepEqual(await (await call(status)).json(), { deploymentId, status: 'succeeded', previewUrl: '/app/own-stage/' })
+  row.appPath = '/app/own/'
+  assert.equal((await (await call(status)).json()).appPath, '/app/own/')
   row.status = 'failed'
   row.errorCode = 'https://blob.invalid/?sig=private'
   row.eventsJson = JSON.stringify([{ status: 'failed', at: '2026-01-01T01:00:00.000Z', raw: row.errorCode }])
@@ -91,6 +185,139 @@ test('deployment endpoints require current dev app access; completing also binds
   for (const path of [status, `${status}/logs`]) assert.equal((await call(path)).status, 404)
   assert.equal((await call(complete, 'POST', headers, {})).status, 404)
   assert.doesNotMatch(JSON.stringify(logs), /sig=private/)
+})
+
+test('unverified allowlisted apps cannot fall back to direct promotion or deletion before first release', async t => {
+  const { call, cookie, store } = await setup(t, true, undefined, { managedApps: new Set(['own']), acaVerified: false })
+  const auth = { cookie, origin, 'if-match': await store.putApp({ ...app, staticUpstream: null }) }
+  const path = '/gw/api/apps/own'
+  assert.equal((await call(`${path}/promote`, 'POST', auth, { access: 'all' })).status, 403)
+  assert.equal((await call(path, 'DELETE', auth)).status, 409)
+  assert.equal((await store.getApp('own')).stage, 'dev')
+})
+
+test('first deploy cannot lose the registration to a direct admin delete before release commit', async t => {
+  const deployments = { managedApps: new Set(['own']), acaVerified: true, blocked: async () => false }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const auth = { cookie, origin, 'if-match': await store.putApp({ ...app, staticUpstream: null }) }
+  assert.equal((await call('/gw/api/apps/own', 'DELETE', auth, { confirm: 'own' })).status, 409)
+  assert.equal((await store.getApp('own')).etag, auth['if-match'])
+})
+
+test('managed promotion is pinned to the reviewed revision and cannot silently publish as a legacy app', async t => {
+  const commands = []
+  const deployments = { managedApps: new Set(['own']), transition: async command => {
+    commands.push(command)
+    return { deploymentId: `own.${randomUUID()}`, status: 'queued' }
+  } }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const auth = { cookie, origin, 'if-match': await store.putApp({ ...app, staticUpstream: null, release: {
+    stageRevision: 'own--a', stageDigest: `sha256:${'a'.repeat(64)}`,
+  } }) }
+  const path = '/gw/api/apps/own/promote'
+  deployments.acaVerified = false
+  assert.equal((await call(path, 'POST', auth, { access: 'all', revision: 'own--a' })).status, 403)
+  assert.equal((await (await call('/gw/api/apps/own', 'GET', auth)).json()).revisions.allowed, false)
+  deployments.acaVerified = true
+  assert.equal((await call(path, 'POST', auth, { access: 'all', revision: 'own--old' })).status, 412)
+  assert.equal((await call(path, 'POST', auth, { access: 'all', revision: 'own--a', enabled: false })).status, 202)
+  assert.equal(JSON.parse(commands[0].promotionJson).enabled, false)
+  assert.equal(commands.length, 1)
+  assert.equal(commands[0].targetRevision, 'own--a')
+  assert.equal(commands[0].appEtag, auth['if-match'])
+  assert.equal((await store.getApp('own')).stage, 'dev')
+  auth['if-match'] = await store.putApp({ ...app, staticUpstream: null, stage: 'live',
+    release: { development: { members: [oid] }, prodRevision: 'own--b', previousRevision: 'own--a', stageRevision: 'own--c' } })
+  const rollback = '/gw/api/apps/own/rollback'
+  assert.equal((await call(rollback, 'POST', auth, { revision: 'own--c' })).status, 412)
+  assert.equal((await call(rollback, 'POST', auth, { revision: 'own--a' })).status, 409)
+  const live = await store.getApp('own')
+  live.release.historyId = `own.${randomUUID()}`
+  auth['if-match'] = await store.putApp(live)
+  deployments.acaVerified = false
+  assert.equal((await call(rollback, 'POST', auth, { revision: 'own--a' })).status, 403)
+  deployments.acaVerified = true
+  assert.equal((await call(rollback, 'POST', auth, { revision: 'own--a' })).status, 202)
+  assert.equal(commands[1].operation, 'rollback')
+  assert.equal(commands[1].targetRevision, 'own--a')
+})
+
+test('Web admin deactivation pins only confirmed active unprotected names on a ready inventory', async t => {
+  const accepted = { deploymentId: `own.${randomUUID()}`, status: 'queued' }
+  const commands = []
+  const items = ['own--a', 'own--b', 'own--c'].map((name, i) => ({ name, active: true, canDeactivate: i !== 2 }))
+  const snapshot = { status: 'ready', items }
+  const deployments = { managedApps: new Set(['own']), acaVerified: true, cleanupApps: new Set(),
+    revisions: async () => snapshot, transition: async command => { commands.push(command); return accepted },
+    get: async () => ({ ...commands[0], ...accepted }) }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const etag = await store.putApp({ ...app, staticUpstream: null, release: {
+    generation: 'g', resourceId: 'resource', stageRevision: 'own--c', change: 'change',
+  } })
+  const path = '/gw/api/apps/own/deactivate'
+  const auth = { cookie, origin, 'if-match': etag }
+  const revisions = ['own--b', 'own--a']
+  const post = (body = { revisions }, headers = auth) => call(path, 'POST', headers, body)
+  assert.equal((await post()).status, 403)
+  deployments.cleanupApps.add('own')
+  assert.equal((await (await call(`${apps}/own/revisions`, 'GET', { cookie })).json()).cleanupEnabled, true)
+  assert.equal((await post(undefined, { authorization: 'Bearer admin' })).status, 403)
+  assert.equal((await post(undefined, { cookie, origin })).status, 428)
+  assert.equal((await post(undefined, { ...auth, 'if-match': '"old"' })).status, 412)
+  for (const invalid of [[], 'own--a', ['own--a', 'own--a'], ['other--a'], [null]]) {
+    assert.equal((await post({ revisions: invalid })).status, 400)
+  }
+  assert.equal((await post({ revisions, operation: 'cleanup' })).status, 400)
+  assert.equal((await post({ revisions: Array.from({ length: 51 }, (_, i) => `own--r${i}`) })).status, 413)
+  assert.equal((await post({ revisions: ['own--c'] })).status, 409)
+  assert.equal((await post({ revisions: ['own--missing'] })).status, 409)
+  snapshot.status = 'stale'
+  assert.equal((await post()).status, 409)
+  assert.equal(commands.length, 0)
+  snapshot.status = 'ready'
+  assert.equal((await post()).status, 202)
+  assert.deepEqual(commands[0], { app: 'own', operation: 'deactivate', requesterOid: oid, appEtag: etag,
+    generation: 'g', targetsJson: JSON.stringify(revisions) })
+  assert.deepEqual(await (await call(`/gw/api/apps/own/operations/${accepted.deploymentId}`, 'GET', { cookie })).json(),
+    { ...accepted, operation: 'deactivate' })
+})
+
+test('admin operation reports the phase and only allowlisted failure codes', async t => {
+  const deploymentId = `own.${randomUUID()}`
+  const row = { deploymentId, operation: 'rollback', status: 'verifying', errorCode: 'secret detail', workerStateJson: 'private' }
+  const { call, cookie } = await setup(t, true, undefined, { get: async () => row })
+  const read = async () => (await call(`/gw/api/apps/own/operations/${deploymentId}`, 'GET', { cookie })).json()
+  assert.deepEqual(await read(), { deploymentId, operation: 'rollback', status: 'verifying' })
+  row.status = 'failed'
+  assert.equal((await read()).error, 'DEPLOYMENT_FAILED')
+  row.errorCode = 'REVISION_PROBE_FAILED'
+  assert.equal((await read()).error, row.errorCode)
+  row.operation = 'deactivate'
+  row.errorCode = 'DEACTIVATION_PENDING'
+  assert.equal((await read()).error, row.errorCode)
+})
+
+test('managed delete needs explicit admin confirmation and pins the reviewed generation', async t => {
+  const commands = []
+  const deployments = { managedApps: new Set(['own']), transition: async command => {
+    commands.push(command)
+    return { deploymentId: `own.${randomUUID()}`, status: 'queued' }
+  } }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const auth = { cookie, origin, 'if-match': await store.putApp({ ...app, staticUpstream: null, release: {
+    generation: 'g', resourceId: 'resource', stageRevision: 'own--a', change: 'change',
+  } }) }
+  const path = '/gw/api/apps/own'
+  deployments.acaVerified = false
+  assert.equal((await call(path, 'DELETE', auth, { confirm: 'own' })).status, 409)
+  deployments.acaVerified = true
+  assert.equal((await call(path, 'DELETE', auth)).status, 409)
+  assert.equal((await call(path, 'DELETE', { ...auth, 'if-match': '"old"' }, { confirm: 'own' })).status, 412)
+  assert.equal(commands.length, 0)
+  assert.equal((await call(path, 'DELETE', auth, { confirm: 'own' })).status, 202)
+  assert.equal(commands[0].operation, 'delete')
+  assert.equal(commands[0].generation, 'g')
+  assert.equal((await store.getApp('own')).release.stageRevision, 'own--a')
 })
 
 test('default disabled deployment service never issues uploads, even to administrators', async t => {
@@ -138,7 +365,10 @@ test('one delegated ReadWrite scope still requires a Web role and an allowed ope
     assert.equal((await call(`${apps}/${name}`, 'PATCH', { ...headers, 'if-match': '"current"' }, { description: 'blocked' })).status, 404)
   }
   const config = `${apps}/own/app.config.json`
-  assert.deepEqual(await (await call(config)).json(), await (await call(config, 'GET', { cookie })).json())
+  const download = await call(config)
+  assert.ok(download.headers.get('etag'))
+  assert.equal(download.headers.get('etag'), (await call(`${apps}/own`)).headers.get('etag'))
+  assert.deepEqual(await download.json(), await (await call(config, 'GET', { cookie })).json())
   for (const [path, method] of [['/gw/api/apis', 'GET'], ['/gw/dev', 'GET'], [`${apps}/own`, 'PUT'], [`${apps}/own`, 'DELETE'],
     [`${apps}/own/dev-sessions`, 'GET'], [`${apps}/own/dev-sessions`, 'DELETE'], ['/gw/api/dev/apis', 'GET']]) {
     assert.equal((await call(path, method)).status, 403, `${method} ${path}`)

@@ -60,6 +60,8 @@ function message(id, text, error = false) {
 }
 
 function failureText(error) {
+  if (error.code === 'DEPLOYMENT_ACTIVE') return '이 앱의 다른 변경 작업이 진행 중이거나 운영자 확인이 필요합니다. 작업 상태를 확인한 뒤 다시 시도하세요. (DEPLOYMENT_ACTIVE)'
+  if (error.code === 'REVISION_MISMATCH') return '등록 정보와 실제 트래픽이 다릅니다. 리비전을 새로고침하고 운영자에게 확인하세요. (REVISION_MISMATCH)'
   if (error.status === 409 && error.code === 'APP_EXISTS') return '이미 사용 중인 앱 ID입니다.'
   if (error.code === 'MEMBER_REQUIRED') return '본인 계정을 앱 멤버에 포함하세요.'
   if (error.code === 'MEMBER_MIGRATION_REQUIRED') return '숨겨진 멤버가 있어 기존 UPN만 삭제하면 권한이 남을 수 있습니다. 운영자가 멤버를 이관한 뒤 다시 삭제하세요.'
@@ -106,10 +108,133 @@ function setActionIcon(control, name, action, title) {
   control.setAttribute('aria-label', `${title} ${action}`)
 }
 
+function revisionTable(items, cleanup) {
+  const table = document.createElement('table')
+  const header = table.createTHead().insertRow()
+  for (const title of ['리비전', '역할', '보호 사유', '자동 정리 가능 시각 (UTC)', '트래픽', '활성', '복제본', '프로비저닝', '실행', '건강', '생성 (UTC)', 'Digest']) {
+    const th = document.createElement('th')
+    th.textContent = title
+    header.append(th)
+  }
+  const body = table.createTBody()
+  for (const item of items) {
+    const line = body.insertRow()
+    const roles = item.previous ? [...item.roles, '직전 PROD'] : item.roles
+    const name = cell(line, item.name)
+    if (cleanup?.targets.has(item.name)) name.append(cleanup.button([item.name], '비활성화'))
+    for (const value of [roles.join(', ') || '—', item.protectedReason || '—', item.eligibleAt || '—',
+      `${item.weight}%`, item.active == null ? null : item.active ? '예' : '아니요',
+      item.replicas, item.provisioningState, item.runningState, item.healthState, item.createdAt, item.digest])
+      cell(line, value ?? '미상')
+  }
+  return table
+}
+
+function revisionPanel(record, actions, group) {
+  const key = record.app
+  const toggle = document.createElement('button')
+  toggle.type = 'button'
+  toggle.textContent = '리비전'
+  toggle.setAttribute('aria-expanded', 'false')
+  actions.append(toggle)
+  const row = document.createElement('tr')
+  row.hidden = true
+  const panel = cell(row, '')
+  panel.colSpan = 7
+  const refresh = document.createElement('button')
+  refresh.type = 'button'
+  refresh.textContent = '새로고침'
+  const status = document.createElement('p')
+  status.setAttribute('role', 'status')
+  const inventory = document.createElement('div')
+  panel.append(refresh, status, inventory)
+  const path = `dev/apps/${encodeURIComponent(key)}/revisions`
+  const labels = { ready: '조회 완료', empty: '배포 기록 없음', refreshing: '갱신 중', stale: '갱신 실패 · 이전 목록',
+    error: '조회 실패', mismatch: '실제 트래픽과 등록된 역할 불일치', blocked: '운영자 확인 필요' }
+  let sequence = 0
+  function cleanupActions(snapshot, current) {
+    if (developer || !record.etag || snapshot.status !== 'ready' || snapshot.cleanupEnabled !== true) return
+    const targets = new Set(snapshot.items.filter(item => item.active === true && item.canDeactivate === true && !item.protectedReason)
+      .map(item => item.name))
+    if (!targets.size) return
+    function button(revisions, text) {
+      const action = document.createElement('button')
+      action.type = 'button'
+      action.className = 'button compact danger'
+      action.dataset.operation = 'deactivate'
+      action.textContent = text
+      action.addEventListener('click', () => {
+        if (busy || !current() || !allowDiscard()) return
+        if (!confirm(`${key}: 다음 리비전을 24시간 대기 없이 비활성화할까요?\n${revisions.join('\n')}`)) return
+        mutate(async () => {
+          const appPath = apiPath('apps', key)
+          try {
+            const { deploymentId } = await call('POST', `${appPath}/deactivate`, { revisions }, record.etag)
+            if (await waitOperation(appPath, deploymentId))
+              message('message', `${key} 리비전 비활성화 완료: ${revisions.join(', ')}`)
+          } catch (error) {
+            if (error.status !== 412) throw error
+            await reload(group, key, false)
+          } finally {
+            if (current()) load(false)
+          }
+        }, 'message')
+      })
+      return action
+    }
+    return { targets, button }
+  }
+  async function load(requestRefresh) {
+    const token = ++sequence
+    const current = () => token === sequence && row.isConnected && !row.hidden
+    refresh.disabled = true
+    inventory.replaceChildren()
+    status.textContent = requestRefresh ? labels.refreshing : '목록 조회 중'
+    try {
+      if (requestRefresh) await call('POST', `${path}/refresh`)
+      for (let i = 0; i < 60 && current(); i++) {
+        const snapshot = await call('GET', path)
+        if (!current()) return
+        status.textContent = `${labels[snapshot.status]} · 마지막 관측: ${snapshot.observedAt ?? '없음'}`
+        const inactive = snapshot.items.filter(item => item.active === false)
+        const cleanup = cleanupActions(snapshot, current)
+        inventory.replaceChildren(revisionTable(snapshot.items.filter(item => item.active !== false), cleanup))
+        if (cleanup) {
+          const batch = [...cleanup.targets].slice(0, 50)
+          const count = cleanup.targets.size > batch.length ? `전체 ${cleanup.targets.size}개 중 첫 ${batch.length}개` : batch.length
+          inventory.prepend(cleanup.button(batch, `일괄 비활성화 (${count})`))
+        }
+        if (inactive.length) {
+          const details = document.createElement('details')
+          const summary = document.createElement('summary')
+          summary.textContent = `비활성 리비전 (${inactive.length})`
+          details.append(summary, revisionTable(inactive))
+          inventory.append(details)
+        }
+        if (snapshot.status !== 'refreshing') return
+        await new Promise(resolve => setTimeout(resolve, 2000))
+      }
+      if (current()) status.textContent = '갱신 대기 시간이 지났습니다. 다시 조회하세요.'
+    } catch (error) {
+      if (current()) status.textContent = failureText(error)
+    } finally {
+      if (current()) refresh.disabled = false
+    }
+  }
+  refresh.addEventListener('click', () => load(true))
+  toggle.addEventListener('click', () => {
+    row.hidden = !row.hidden
+    toggle.setAttribute('aria-expanded', String(!row.hidden))
+    if (row.hidden) sequence++
+    else load(false)
+  })
+  return row
+}
+
 function displayTable(group) {
   if (group === 'members') return
   const app = isApp(group)
-  const rows = records[group].map(record => {
+  const rows = records[group].flatMap(record => {
     const key = recordKey(group, record)
     const title = recordTitle(group, record)
     const row = document.createElement('tr')
@@ -142,7 +267,9 @@ function displayTable(group) {
     actions.append(edit)
     if (developer) {
       const preview = document.createElement('a')
-      preview.href = `/app/${encodeURIComponent(key)}/`
+      if (record.previewPath) preview.href = record.previewPath
+      else if (!record.managed) preview.href = `/app/${encodeURIComponent(key)}/`
+      else preview.setAttribute('aria-disabled', 'true')
       preview.target = '_blank'
       preview.rel = 'noopener noreferrer'
       setActionIcon(preview, 'play', '미리보기', title)
@@ -153,14 +280,33 @@ function displayTable(group) {
       setActionIcon(download, 'download', '설정 다운로드', title)
       actions.append(download)
     }
-    if (group === 'dev-apps') {
+    if (!developer && record.revisions) {
+      const { stageRevision, prodRevision, previousRevision, allowed } = record.revisions
+      for (const [operation, text, revision] of [['promote', '승인', stageRevision], ['rollback', '롤백', previousRevision]]) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.textContent = text
+        button.dataset.operation = operation
+        button.disabled = !allowed || !revision || revision === prodRevision
+        button.title = button.disabled ? `${text} 가능한 리비전이 없습니다.` : `${prodRevision ?? '미게시'} → ${revision}`
+        button.addEventListener('click', () => {
+          if (busy || !allowDiscard()) return
+          if (!prodRevision) return openPromote(record, button)
+          const effect = revision === stageRevision ? '이전 PROD를 STAGE로 교환합니다.' : '현재 STAGE를 유지합니다.'
+          if (!confirm(`${key} ${text}: ${prodRevision} → ${revision}\n${effect}`)) return
+          closeEditor()
+          mutate(() => transition(record, operation, revision), 'message')
+        })
+        actions.append(button)
+      }
+    } else if (group === 'dev-apps') {
       const promote = document.createElement('button')
       promote.type = 'button'
       setActionIcon(promote, 'promote', '등록', title)
       promote.addEventListener('click', () => openPromote(record, promote))
       actions.append(promote)
     }
-    return row
+    return app && record.managed && record.revisions?.allowed !== false ? [row, revisionPanel(record, actions, group)] : [row]
   })
   $(group).tBodies[0].replaceChildren(...(rows.length ? rows : [emptyRow(app ? 7 : 5, emptyText(group))]))
 }
@@ -252,6 +398,7 @@ function fillForm(group, key, record) {
     }
     memberPicker.setMembers(record?.members ?? (developer ? [$('app-members').dataset.selfUpn].filter(Boolean) : []))
     field('staticUpstream').value = record?.staticUpstream ?? ''
+    field('staticUpstream').readOnly = Boolean(record?.managed)
     setOptions(record?.apis ?? [])
   } else {
     field('upstream').value = record?.upstream ?? ''
@@ -268,7 +415,7 @@ function fillForm(group, key, record) {
     $('sessions').tBodies[0].replaceChildren()
     $('revoke').disabled = true
   }
-  $('delete-record').hidden = !key
+  $('delete-record').hidden = !key || Boolean(record?.managed && (developer || !record.revisions?.allowed))
   message('editor-error', '')
   message('message', '')
 }
@@ -317,6 +464,7 @@ function formRecord(group, key) {
 function replaceRecord(group, saved) {
   const key = recordKey(group, saved)
   const index = records[group].findIndex(record => recordKey(group, record) === key)
+  if (developer && saved.managed && index >= 0 && !Object.hasOwn(saved, 'previewPath')) saved.previewPath = records[group][index].previewPath
   if (index >= 0) records[group][index] = saved
   else records[group].push(saved)
 }
@@ -420,25 +568,101 @@ $('delete-record').addEventListener('click', () => {
   const { group, key } = editing
   const references = group === 'apis' ? records.apps.concat(records['dev-apps']).filter(app => app.apis.includes(key)) : []
   const warning = references.length ? ` ${references.map(app => app.displayName).join(', ')} 앱에서 이 API를 사용합니다.` : ''
-  if (!confirm(`${key} 레코드를 삭제할까요?${warning}`)) return
   const current = records[group].find(record => recordKey(group, record) === key)
+  const managed = current?.managed && current.revisions?.stageRevision
+  if (!confirm(managed ? `${key}의 PROD와 STAGE, ACA 및 전체 리비전을 영구 삭제할까요?` : `${key} 레코드를 삭제할까요?${warning}`)) return
   mutate(async () => {
-    await call('DELETE', apiPath(group, key), undefined, current?.etag)
+    const path = apiPath(group, key)
+    const result = await call('DELETE', path, managed ? { confirm: key } : undefined, current?.etag)
+    if (result?.deploymentId && !await waitOperation(path, result.deploymentId)) return
     removeRecord(group, key)
     finish(group, `${key} 레코드를 삭제했습니다.`)
   }, 'editor-error', { group, key })
 })
 
+const operationHints = {
+  REVISION_PROBE_FAILED: '대상 리비전의 기동 상태와 HTML·JS 응답을 확인하세요.',
+  ROUTE_PROBE_FAILED: '전환 경로 응답과 실제 트래픽을 확인하세요.',
+  DRAIN_TIMEOUT: '진행 중인 요청이나 장기 연결을 확인하세요.',
+  DELETE_PENDING: 'ACA 삭제가 아직 확인되지 않았습니다. 삭제를 반복하지 마세요.',
+  REVISION_UNAVAILABLE: '대상 리비전이 존재하고 활성화 가능한지 확인하세요.',
+  IMAGE_MISMATCH: '리비전 이미지와 등록된 digest를 대조하세요.',
+  SETTINGS_CHANGED: '변경된 게시 설정을 검토한 뒤 다시 승인하세요.',
+}
+
+async function waitOperation(path, deploymentId) {
+  const controls = document.querySelectorAll('button[data-operation]:enabled')
+  for (const button of controls) button.disabled = true
+  const names = { promote: '승인', rollback: '롤백', delete: '삭제', deactivate: '리비전 비활성화' }
+  const phases = { queued: '대기 중', verifying: '리비전 검증 중', linking: '트래픽 전환 중', deploying: 'ACA 삭제 확인 중' }
+  message('message', `작업을 접수했습니다: ${deploymentId}`)
+  try {
+    for (let i = 0; i < 120; i++) {
+      await new Promise(resolve => setTimeout(resolve, 2000))
+      const { operation, status, error } = await call('GET', `${path}/operations/${encodeURIComponent(deploymentId)}`).catch(() => {
+        throw new Error(`작업 상태를 조회하지 못했습니다. 재요청 전에 운영자에게 확인하세요. 작업 ID: ${deploymentId}`)
+      })
+      if (status === 'succeeded') return true
+      const name = names[operation] ?? '작업'
+      if (['failed', 'needsOperator', 'expired'].includes(status)) {
+        const state = status === 'needsOperator' ? '운영자 확인 필요' : status === 'expired' ? '만료' : '실패'
+        const hint = operationHints[error] ?? '리비전과 작업 이력을 확인하세요.'
+        throw new Error(`${name} ${state} (${error ?? status}): ${hint} 작업 ID: ${deploymentId}`)
+      }
+      const phase = operation === 'deactivate' && status === 'deploying' ? '비활성화 확인 중' : phases[status]
+      message('message', `${name} · ${phase ?? '처리 중'} · ${deploymentId}`)
+    }
+    message('message', `아직 처리 중입니다. 작업을 반복하지 말고 잠시 후 새로고침하세요: ${deploymentId}`)
+    return false
+  } catch (error) {
+    message('message', failureText(error), true)
+    throw error
+  } finally {
+    for (const button of controls) button.disabled = false
+  }
+}
+
+async function transition(record, operation, revision, policy = {}) {
+  const path = apiPath('apps', record.app)
+  const { deploymentId } = await call('POST', `${path}/${operation}`, { revision, ...policy }, record.etag)
+  if (!await waitOperation(path, deploymentId)) return
+  const saved = await call('GET', path)
+  removeRecord('dev-apps', record.app)
+  replaceRecord('apps', saved)
+  displayTable('dev-apps')
+  displayTable('apps')
+  message('message', `${record.app} 운영 전환 완료: ${revision}`)
+}
+
 function openPromote(record, trigger) {
   if (busy || !allowDiscard()) return
   closeEditor()
   promoting = { record, trigger }
+  $('promote-title').textContent = record.managed ? `${record.app} 최초 승인: ${record.revisions.stageRevision}` : '앱 등록'
   $('promote-access').value = 'all'
+  $('promote-policy').hidden = !record.managed
+  $('promote-member-field').hidden = true
+  $('promote-enabled').checked = true
+  $('promote-members').required = false
+  $('promote-members').replaceChildren()
   message('promote-error', '')
   promoteDialog.showModal()
 }
 
 if (promoteDialog) {
+  $('promote-access').addEventListener('change', async () => {
+    const selection = promoting
+    const show = selection?.record.managed && $('promote-access').value === 'members'
+    $('promote-member-field').hidden = !show
+    $('promote-members').required = Boolean(show)
+    if (!show || $('promote-members').options.length) return
+    try {
+      const { members } = await call('GET', 'member-directory/options')
+      if (selection === promoting) $('promote-members').replaceChildren(...members.map(({ upn }) => new window.Option(upn, upn)))
+    } catch (error) {
+      if (selection === promoting) message('promote-error', failureText(error), true)
+    }
+  })
   $('promote-cancel').addEventListener('click', () => {
     if (!busy) promoteDialog.close()
   })
@@ -455,6 +679,14 @@ if (promoteDialog) {
     message('promote-error', '')
     let stale = false
     try {
+      if (record.managed) {
+        const access = $('promote-access').value
+        promoting = undefined
+        promoteDialog.close()
+        const members = access === 'members' ? Array.from($('promote-members').selectedOptions, option => option.value) : []
+        await transition(record, 'promote', record.revisions.stageRevision, { access, members, enabled: $('promote-enabled').checked })
+        return
+      }
       const saved = await call('POST', `${apiPath('dev-apps', key)}/promote`, { access: $('promote-access').value }, record.etag)
       removeRecord('dev-apps', key)
       replaceRecord('apps', saved)
@@ -465,7 +697,7 @@ if (promoteDialog) {
       message('message', `${saved.displayName} 앱을 등록했습니다.`)
     } catch (error) {
       if (error.status === 412) stale = true
-      else message('promote-error', failureText(error), true)
+      else message(record.managed ? 'message' : 'promote-error', failureText(error), true)
     } finally {
       busy = false
       $('promote-submit').disabled = $('promote-cancel').disabled = false

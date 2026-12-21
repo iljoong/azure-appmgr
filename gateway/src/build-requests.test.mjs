@@ -3,18 +3,38 @@ import test from 'node:test'
 import { submitGatewayBuild } from './build-requests.mjs'
 
 const app = 'test-starter', oid = '11111111-1111-4111-8111-111111111111', id = `${app}.${oid}`
-const row = { partitionKey: app, rowKey: id, app, deploymentId: id, status: 'building', gatewayBuildRequested: true,
+const row = { partitionKey: app, rowKey: id, app, deploymentId: id, status: 'building', gatewayBuildRequested: true, operation: 'deploy', appEtag: '"app"',
   requesterOid: oid, sourceEtag: '"0x123"', blobName: `${id}.tar.gz`, leaseUntil: new Date(Date.now() + 60000).toISOString() }
 const task = `/subscriptions/${oid}/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/registry/tasks/build`
 function setup() {
   const lock = { deploymentId: id, etag: '"a"' }, requests = []
-  return { row, task, location: 'koreacentral', requests, getApp: async () => ({ app, stage: 'dev', members: [oid] }),
+  return { row, task, acaVerified: true, managedApps: new Set([app]), location: 'koreacentral', requests, getApp: async (name = app) => name === app ? { app, stage: 'dev', members: [oid], etag: '"app"' } : undefined,
     table: { getEntity: async () => ({ ...lock }), updateEntity: async (delta, _mode, opts) => {
       assert.equal(opts.etag, lock.etag); Object.assign(lock, delta, { etag: '"b"' })
     } }, credential: { getToken: async () => ({ token: 'test' }) }, fetcher: async (url, opts) => {
       requests.push({ url, opts }); return new Response(null, { status: 201 })
     } }
 }
+test('automatic builds distinguish first admission from a released app and recheck target eligibility', async () => {
+  for (const [first, current, alias, count] of [
+    [true, {}, false, 1], [false, { stage: 'live', release: { development: { members: [oid] } } }, false, 1],
+    [false, {}, false, 0], [true, { staticUpstream: 'https://legacy.invalid' }, false, 0],
+    [true, {}, true, 0], [true, { members: [] }, false, 0],
+  ]) {
+    const f = setup()
+    await submitGatewayBuild({ ...f, managedApps: new Set(), autoPrepare: true, row: { ...row, ...(first && { autoPrepare: true }) },
+      getApp: async name => name === app ? { ...await f.getApp(), ...current } : alias ? { app: name } : undefined })
+    assert.equal(f.requests.length, count)
+  }
+})
+
+test('unverified allowlisted apps cannot claim a build or submit a Task', async () => {
+  for (const acaVerified of [undefined, false]) {
+    const f = setup()
+    await submitGatewayBuild({ ...f, acaVerified, table: { ...f.table, updateEntity: () => assert.fail('claimed build') } })
+    assert.equal(f.requests.length, 0)
+  }
+})
 test('Gateway submits the fixed Task once, even if its ARM reply is lost', async () => {
   const f = setup()
   await assert.rejects(submitGatewayBuild({ ...f, fetcher: async (...args) => { await f.fetcher(...args); throw Error('lost') } }))
@@ -25,22 +45,26 @@ test('Gateway submits the fixed Task once, even if its ARM reply is lost', async
   assert.equal(request.taskId, task)
   assert.deepEqual(request.overrideTaskStepProperties.values.map(v => v.value), [row.blobName, '0x123', app])
 })
-test('a removed member or a promoted app cannot trigger a Gateway build', async () => {
+test('removed membership, stale version and unmanaged live apps cannot trigger builds', async () => {
   for (const appRow of [{ app, stage: 'dev', members: [] }, { app, stage: 'live', members: [oid] }]) {
     const f = setup()
-    await submitGatewayBuild({ ...f, getApp: async () => appRow })
+    await submitGatewayBuild({ ...f, getApp: async () => ({ ...appRow, etag: '"app"' }) })
     assert.equal(f.requests.length, 0)
   }
+  const f = setup()
+  await submitGatewayBuild({ ...f, row: { ...row, appEtag: '"old"' } })
+  await submitGatewayBuild({ ...f, managedApps: new Set() })
+  assert.equal(f.requests.length, 0)
 })
 
-test('shared builds derive the new app image and source from its locked deployment', async () => {
+test('published apps build only from the managed development membership', async () => {
   const f = setup(), app = 'orders', deploymentId = `${app}.${oid}`
   const other = { ...row, app, partitionKey: app, deploymentId, rowKey: deploymentId, blobName: `${deploymentId}.tar.gz` }
   const opts = { ...f, row: other, table: { ...f.table, getEntity: async () => ({ deploymentId, etag: '"a"' }) },
-    getApp: async () => ({ app, stage: 'dev', members: [oid] }) }
+    getApp: async name => name === app ? { app, stage: 'live', etag: '"app"', members: [], release: { development: { members: [oid] } } } : undefined }
   await submitGatewayBuild(opts)
   assert.equal(f.requests.length, 0)
-  await submitGatewayBuild({ ...opts, trustedApps: true })
+  await submitGatewayBuild({ ...opts, managedApps: new Set([app]) })
   assert.equal(f.requests.length, 1)
   assert.deepEqual(JSON.parse(f.requests[0].opts.body).properties.runRequest.overrideTaskStepProperties.values.map(v => v.value),
     [other.blobName, '0x123', app])

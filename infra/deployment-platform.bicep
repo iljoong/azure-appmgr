@@ -1,6 +1,6 @@
 targetScope = 'resourceGroup'
 
-@description('Opt-in resources only. Deploy after publishing the worker and trusted build-input images and reviewing RBAC.')
+@description('Deploy after publishing the worker and build-input images and reviewing RBAC.')
 @minLength(2)
 @maxLength(31)
 param jobName string
@@ -15,12 +15,18 @@ param workerIdentityName string
 param pullIdentityId string
 param registryLoginServer string
 param taskResourceId string
-@description('Dedicated group for single-app pilots. For migration to trusted test-app-rg, pass the previous group ID to recognize existing slots only.')
-param candidateResourceGroupId string = ''
-@description('Enable candidate processing (legacy pilot flag). Trusted mode accepts registered development apps, not only test-starter.')
-param pilotEnabled bool = false
-param gatewaySubmitsBuild bool = false
-param trustedAppBuilds bool = false
+@minLength(1)
+param gatewayAppName string
+@description('Same-subscription group name, not an ARM ID. Blank uses the platform group.')
+param appsResourceGroupName string = ''
+param deploymentManagedApps string = ''
+param deploymentAutoPrepare bool = false
+param deploymentReservedApps string = ''
+param deploymentBootstrapImage string = ''
+param existingDeleteAssignmentIds object = {}
+param deploymentCleanupApps string = ''
+param deploymentAcaTagsVerified bool = false
+param deploymentSingleWriterVerified bool = false
 @description('ACR hosting the worker image, if different from the app build registry.')
 param workerRegistryLoginServer string = registryLoginServer
 @description('Full worker image reference pinned by sha256 digest.')
@@ -65,12 +71,42 @@ resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: environmentName
 }
 
-var useTrustedGroup = pilotEnabled && gatewaySubmitsBuild && trustedAppBuilds
-module trustedGroup 'trusted-app-group.bicep' = if (useTrustedGroup) {
+var selectedGroup = empty(trim(appsResourceGroupName)) ? resourceGroup().name : trim(appsResourceGroupName)
+var externalGroups = map([pullIdentityId, taskResourceId], id => toLower(join(take(split(id, '/'), 5), '/')))
+var appsGroupName = deploymentAutoPrepare && (!deploymentAcaTagsVerified || !deploymentSingleWriterVerified || toLower(selectedGroup) == toLower(resourceGroup().name) || contains(externalGroups, toLower('${subscription().id}/resourceGroups/${selectedGroup}')))
+  ? fail('Automatic preparation requires verified writes and a dedicated apps group outside the platform, pull identity and Task groups.')
+  : selectedGroup
+var imagePrefix = '${registryLoginServer}/bootstrap@sha256:'
+var digest = skip(deploymentBootstrapImage, length(imagePrefix))
+var invalidHex = filter(range(0, length(digest)), i => !contains('0123456789abcdef', substring(digest, i, 1)))
+var bootstrapImage = deploymentAutoPrepare && (registryLoginServer != '${toLower(split(taskResourceId, '/')[8])}.azurecr.io' || take(deploymentBootstrapImage, length(imagePrefix)) != imagePrefix || length(digest) != 64 || !empty(invalidHex))
+  ? fail('Expected the Task registry bootstrap image pinned by lowercase SHA-256 digest.')
+  : deploymentBootstrapImage
+var platformNames = [toLower(trim(gatewayAppName)), toLower(jobName), toLower(environmentName)]
+var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contains(platformNames, toLower(trim(app)))))
+  ? fail('A managed app ID conflicts with a platform resource name.')
+  : deploymentManagedApps
+var managedAppIds = empty(trim(managedApps)) ? [] : map(split(managedApps, ','), app => trim(app))
+var reserved = empty(trim(deploymentReservedApps)) ? [] : map(split(deploymentReservedApps, ','), app => trim(app))
+var reservedText = join(reserved, '')
+var invalidReserved = filter(range(0, length(reservedText)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789._/-', substring(reservedText, i, 1)))
+var conflicts = filter(union(reserved, ['bootstrap', 'ikgw-build-input']), app => empty(app) || contains('._/-', take(app, 1)) || contains(managedAppIds, app))
+var reservedApps = (deploymentAutoPrepare && (empty(trim(deploymentReservedApps)) || !empty(filter(platformNames, app => !contains(reserved, app))))) || !empty(invalidReserved) || !empty(conflicts)
+  ? fail('Reserve lowercase platform and repository names separately from managed apps.') : join(reserved, ',')
+var requestedCleanup = empty(trim(deploymentCleanupApps)) ? [] : map(split(deploymentCleanupApps, ','), app => trim(app))
+var cleanupApps = !empty(filter(requestedCleanup, app => empty(app) || !contains(managedAppIds, app)))
+  ? fail('Cleanup requires an explicit subset of managed apps.')
+  : union(requestedCleanup, [])
+
+module appsGroup 'apps-group.bicep' = {
   scope: subscription()
   name: 'appmgr-group-${uniqueString(resourceGroup().id, jobName)}'
   params: {
     location: location
+    appsResourceGroupName: appsGroupName
+    managedApps: deploymentAcaTagsVerified && deploymentSingleWriterVerified ? managedAppIds : []
+    existingDeleteAssignmentIds: existingDeleteAssignmentIds
+    cleanupApps: deploymentAcaTagsVerified && deploymentSingleWriterVerified ? cleanupApps : []
     workerPrincipalId: workerIdentity.properties.principalId
   }
 }
@@ -101,10 +137,8 @@ resource inputReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
     principalId: taskPrincipalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: blobReader
-    conditionVersion: gatewaySubmitsBuild ? '2.0' : null
-    condition: gatewaySubmitsBuild
-      ? (trustedAppBuilds ? '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'*.tar.gz\'' : '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'test-starter.*.tar.gz\'')
-      : null
+    conditionVersion: '2.0'
+    condition: '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike \'*.tar.gz\''
   }
 }
 
@@ -179,11 +213,14 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_ACA_LOCATION', value: environment.location }
             { name: 'DEPLOYMENT_PULL_IDENTITY_ID', value: pullIdentityId }
             { name: 'DEPLOYMENT_ACA_DOMAIN', value: environment.properties.defaultDomain }
-            { name: 'DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID', value: useTrustedGroup ? trustedGroup!.outputs.groupId : candidateResourceGroupId }
-            ...(useTrustedGroup && !empty(candidateResourceGroupId) ? [{ name: 'DEPLOYMENT_PREVIOUS_RESOURCE_GROUP_ID', value: candidateResourceGroupId }] : [])
-            { name: 'DEPLOYMENT_PILOT_ENABLED', value: pilotEnabled ? 'true' : 'false' }
-            ...(gatewaySubmitsBuild ? [{ name: 'DEPLOYMENT_BUILD_SUBMITTER', value: 'gateway' }] : [])
-            { name: 'DEPLOYMENT_TRUSTED_APPS', value: trustedAppBuilds ? 'true' : 'false' }
+            { name: 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID', value: appsGroup.outputs.groupId }
+            { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+            { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
+            { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
+            { name: 'DEPLOYMENT_BOOTSTRAP_IMAGE', value: bootstrapImage }
+            { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
+            { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
+            { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
           ]
         }
       ]
@@ -193,3 +230,4 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
 
 output deploymentQueueUrl string = queueUrl
 output deploymentUploadContainerUrl string = uploadUrl
+output appsResourceGroupId string = appsGroup.outputs.groupId

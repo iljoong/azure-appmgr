@@ -83,6 +83,7 @@
 
 - 정규식 `^[a-z0-9][a-z0-9-]{1,30}$`: 소문자·숫자·하이픈, 2~31자, 첫 글자는 소문자나 숫자.
 - 앱 이름으로 `auth`, `dev`, `gw`, `api`, `app`, `healthz`는 쓸 수 없습니다(예약어).
+- 새 앱 이름에는 `-stage` 접미사를 쓰지 않습니다. 기존 실명 앱은 유지하고 별칭과 충돌하면 이관을 중단합니다.
 
 ### 6.2 앱 레코드
 
@@ -128,7 +129,7 @@
 
 ## 7. 새 앱을 처음부터 추가하기
 
-게이트웨이 Bicep 재배포나 재시작 없이 새 앱 `<app>`을 서비스하는 전체 흐름입니다.
+아래는 게이트웨이 Bicep 재배포나 재시작 없이 직접 배포 앱 `<app>`을 서비스하는 흐름입니다. 관리 앱은 1~2단계 후 [STAGE 배포와 관리자 승인](#14-개발-앱과-승격)을 따르며 앱 주소를 수동으로 갱신하지 않습니다.
 
 1. [스타터 설정과 앱 등록](client-app-development-guide.md#앱-준비와-등록)을 따릅니다. 관리자 등록은 [앱 등록](#5-앱-등록), 개발자 셀프서비스는 [개발 앱과 승격](#14-개발-앱과-승격)을 참고하세요. 배포 전 `staticUpstream`은 비워 둘 수 있습니다.
 2. API가 필요한 경우에만 [위임 권한과 동의](#8-새-api의-entra-위임-권한과-동의)를 준비하고 [카탈로그에 등록](#4-api-등록)합니다.
@@ -197,7 +198,8 @@ Foundry 예시 레코드:
 |---|---|---|
 | 비활성화 | 앱 행 **편집** → **앱 활성화** 해제 → **변경 저장** | 정적·API 요청 404 `NOT_FOUND`, 홈 목록에서 숨김, 개발 세션 무효. Container App은 그대로 |
 | 다시 활성화 | **앱 활성화** 선택 후 저장 | 즉시 다시 열림(개발 세션은 다시 페어링) |
-| 앱 삭제 | 앱 행 **편집** → **삭제** → 확인 | 레코드 삭제, 해당 앱 개발 세션 모두 취소. Container App과 이미지는 삭제되지 않으므로 필요하면 `az containerapp delete`로 따로 정리 |
+| 일반 앱 삭제 | 앱 행 **편집** → **삭제** → 확인 | 레코드 삭제, 해당 앱 개발 세션 취소. Container App과 이미지는 유지 |
+| 관리 앱 삭제 | 관리자 **편집** → **삭제** → 전체 삭제 확인 | [고정 ACA·모든 리비전·두 경로·앱 행 삭제](gateway-worker-guide.md#관리-앱-삭제와-복구). ACR 이미지는 유지 |
 | API 삭제 | API 행 **편집** → **삭제** → 확인 | 이 API를 `apis`에 둔 앱의 호출은 404 `NOT_FOUND`. 참조하는 앱이 없는지 먼저 확인 |
 | 멤버로 접근 제한 | **볼 수 있는 사용자**에서 **지정 멤버만** 선택, **앱 멤버 +**로 디렉터리 사용자 선택 후 저장 | 멤버와 `Gateway.Admin`만 접근, 나머지 403 `APP_FORBIDDEN` |
 | 멤버 제거 | UPN 라인의 **×**를 누르고 앱 저장 | 별도 관리자 권한이 없다면 개발 세션이 취소되며, 개발 앱 또는 `access: members` 앱에는 접근할 수 없음 |
@@ -235,8 +237,10 @@ Foundry 예시 레코드:
 | `GET /gw/api/apps`, `GET /gw/api/apis` | 목록 |
 | `GET /gw/api/apps/{app}`, `GET /gw/api/apis/{name}` | 한 건. 없으면 404 `NOT_FOUND` |
 | `PUT /gw/api/apps/{app}`, `PUT /gw/api/apis/{name}` | 생성 또는 전체 교체. 성공 시 저장된 레코드. 기존 레코드는 `If-Match` 필요. 관리자 `PUT`으로 새로 만든 앱은 `live`, 기존 앱은 기존 `stage` 유지 |
-| `DELETE /gw/api/apps/{app}`, `DELETE /gw/api/apis/{name}` | 삭제(204). `If-Match` 필요 |
-| `POST /gw/api/apps/{app}/promote` | 개발 앱을 `live`로 승격. 본문 `{ access, members?, enabled? }`(`access` 필수), `If-Match` 필요. 알 수 없는 앱은 404 `NOT_FOUND`, 이미 `live`면 409 `ALREADY_LIVE`(`If-Match` 검사보다 먼저) |
+| `DELETE /gw/api/apps/{app}`, `DELETE /gw/api/apis/{name}` | `If-Match` 필요. 일반 레코드는 204. 고정 ACA에 연결된 관리 앱은 관리자 세션과 JSON `{ "confirm": "<앱 ID>" }`가 필요하며 202 접수 후 `operations/{id}` 조회 |
+| `POST /gw/api/apps/{app}/promote` | 일반 개발 앱을 `live`로 승격. 본문 `{ access, members?, enabled? }`(`access` 필수), `If-Match` 필요. 알 수 없는 앱은 404 `NOT_FOUND`, 이미 `live`면 409 `ALREADY_LIVE`(`If-Match` 검사보다 먼저). 관리 앱은 아래 비동기 승인 규칙 적용 |
+| `POST /gw/api/apps/{app}/promote` 또는 `…/rollback` (관리 앱) | 관리자 세션의 OID, 현재 `If-Match`와 `{ revision }` 필수. 승인에는 `revisions.stageRevision`, 롤백에는 `revisions.previousRevision`을 지정. 첫 승인에는 `access`(`all` 또는 `members`)와 필요한 운영 `members`도 지정. 대상 없음·현재 PROD와 동일하면 409 `REVISION_UNAVAILABLE`, 버전 불일치는 412 `RECORD_MODIFIED` |
+| `GET /gw/api/apps/{app}/operations/{id}` | 관리 앱 승인·롤백의 `202` 접수 응답에 있는 `deploymentId`로 상태 조회. `succeeded` 후 앱을 다시 읽어 리비전과 경로를 확인 |
 | `GET /gw/api/apps/{app}/dev-sessions` | 개발 세션 목록 `[{ username, createdAt, expiresAt }]` |
 | `DELETE /gw/api/apps/{app}/dev-sessions` | 개발 세션 전체 취소(204) |
 
@@ -268,6 +272,14 @@ Foundry 예시 레코드:
 | 저장했는데 다른 화면에 안 보임 | 직접 Table을 고친 경우 TTL(30초) 후, 한 번 더 요청하면 보입니다 |
 
 ## 14. 개발 앱과 승격
+
+**고정 ACA 관리 앱:** 운영자가 [선행 검증과 앱별 이관](gateway-worker-guide.md#기존-설치-이관)을 완료한 앱만 해당합니다. 개발자가 `release`나 `staticUpstream`을 지정하거나 관리 앱을 삭제할 수 없습니다. `<app>-stage`는 미리보기 별칭으로 예약하며 기존 실명 앱을 덮어쓰지 않습니다.
+
+1. 앱 OID 멤버가 [`gwctl apps deploy <app>`](gateway-management-cli.md#선택-기능-클라우드-배포)로 STAGE에 배포합니다. 관리 역할만으로 배포 멤버십을 대신할 수 없습니다. `/app/<app>-stage/` 미리보기는 관리자 또는 앱 멤버인 개발자(기존 UPN 허용)가 확인합니다.
+2. 관리자가 첫 승인에서 운영 접근 범위·멤버·활성 여부를 별도로 지정합니다. 활성화하면 PROD `/app/<app>/`가 열립니다. 첫 승인 직후 미리보기는 같은 버전을 가리킵니다. 이후 승인은 이전 PROD와 STAGE를 교환합니다. 개발 목록은 유지되며 다음 배포에도 기존 앱 ID를 사용합니다.
+3. 롤백은 직전 운영 리비전과 표시 정보·API 목록을 복원합니다. 현재 운영 접근 정책과 별도로 배포한 STAGE는 유지합니다. 개발 화면에서 **리비전**을 펼치면 실제 역할·가중치·상태·생성 시각·digest를 확인할 수 있습니다.
+
+**일반 개발 앱과 직접 배포:** 아래의 등록·승격 절차는 고정 ACA의 리비전 승인과 구분합니다.
 
 `Gateway.Developer` 역할(할당 절차는 [Entra 앱 등록과 역할](../infra/README.md#entra-앱-등록과-역할), 할당 후 재로그인 필요)을 가진 개발자는 `/gw/dev`에서 직접 앱을 등록합니다. `Gateway.Admin`도 개발자로 취급됩니다. 이 화면에서는 앱 ID, 표시 이름, 설명, 연결할 API(이름만 선택), 앱 주소, 멤버를 입력합니다.
 

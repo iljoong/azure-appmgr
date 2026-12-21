@@ -13,7 +13,7 @@ const bob = { name: 'Bob', username: 'bob@example.io', oid: '22222222-2222-2222-
 const alpha = { app: 'alpha', displayName: 'A', access: 'all', enabled: true }
 const pgapi = { name: 'pgapi', upstream: 'https://pg.example.com', scopes: ['api://pg/.default'] }
 
-async function setup(t, { seed = {}, env = {}, deploymentEnv } = {}) {
+async function setup(t, { seed = {}, env = {}, deploymentEnv, deployments } = {}) {
   const store = createMemoryStore({ apps: seed.apps ?? [], apis: seed.apis ?? [] })
   const config = loadConfig({
     GATEWAY_PUBLIC_ORIGIN: origin,
@@ -30,7 +30,7 @@ async function setup(t, { seed = {}, env = {}, deploymentEnv } = {}) {
   const revoked = []
   const revokedWhere = []
   const devSessions = { list: () => [], revokeApp: app => revoked.push(app), revokeWhere: (app, predicate) => revokedWhere.push({ app, predicate }) }
-  const server = createGatewayServer({ config, auth: { logoutUrl: () => 'https://login.microsoftonline.com/t1/oauth2/v2.0/logout' }, sessions, devSessions, registry, releaseId: 'r1', log: message => logs.push(message) })
+  const server = createGatewayServer({ config, deployments, auth: { logoutUrl: () => 'https://login.microsoftonline.com/t1/oauth2/v2.0/logout' }, sessions, devSessions, registry, releaseId: 'r1', log: message => logs.push(message) })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const base = `http://127.0.0.1:${server.address().port}`
@@ -54,6 +54,127 @@ async function setup(t, { seed = {}, env = {}, deploymentEnv } = {}) {
 }
 
 const create = (call, cookie, app = 'beta') => call('/gw/api/dev/apps', { cookie, method: 'POST', body: { app, displayName: 'B', access: 'all', enabled: false, stage: 'live' } })
+
+const orders = {
+  app: 'orders', stage: 'live', staticUpstream: 'https://orders.internal.example.com',
+  members: [bob.username], apis: ['prod'],
+  release: {
+    stageRevision: 'orders--b', prodRevision: 'orders--a', stageUpstream: 'https://orders---stage.internal.example.com',
+    stageDigest: `sha256:${'b'.repeat(64)}`, previousRevision: null,
+    development: { app: 'orders', displayName: 'Draft', members: [ann.username], apis: ['pgapi'] },
+  },
+}
+const managed = {
+  env: { GATEWAY_STATIC_UPSTREAM_SUFFIX: '.internal.example.com' },
+  deployments: { acaVerified: true, managedApps: new Set(['orders']) },
+  seed: { apps: [orders] },
+}
+
+test('unverified managed apps cannot enqueue a revision refresh', async t => {
+  const { call } = await setup(t, { ...managed, deployments: { ...managed.deployments,
+    acaVerified: false, refresh: async () => assert.fail('queued refresh'),
+  } })
+  assert.equal((await call('/gw/api/dev/apps/orders/revisions/refresh', { method: 'POST' })).status, 404)
+})
+
+test('only development members can read and refresh the published app revision inventory', async t => {
+  let request
+  const { call, cookieFor } = await setup(t, { ...managed, deployments: { ...managed.deployments,
+    revisions: async () => ({ status: 'empty', items: [], observedAt: null }),
+    refresh: async input => { request = input },
+  } })
+  const path = '/gw/api/dev/apps/orders/revisions'
+  const cookie = cookieFor(['Gateway.Developer'], bob)
+  assert.equal((await call(path, { cookie })).status, 404)
+  assert.equal((await call(`${path}/refresh`, { cookie, method: 'POST' })).status, 404)
+  assert.equal(request, undefined)
+  assert.deepEqual(await (await call(path)).json(), { status: 'empty', items: [], observedAt: null, cleanupEnabled: false })
+  assert.equal((await call(`${path}/refresh`, { method: 'POST' })).status, 202)
+  assert.equal(request.requesterOid, ann.oid)
+  assert.equal(request.app, 'orders')
+  const admin = cookieFor(['Gateway.Admin'], bob)
+  assert.equal((await call(path, { cookie: admin })).status, 200)
+  assert.equal((await call(`${path}/refresh`, { cookie: admin, method: 'POST' })).status, 202)
+  assert.equal(request.requesterOid, bob.oid)
+})
+
+test('published app retains a separately editable development projection and one ETag', async t => {
+  const { call, registry, cookieFor } = await setup(t, managed)
+  const path = '/gw/api/dev/apps/orders'
+  const [app] = await (await call('/gw/api/dev/apps')).json()
+  assert.equal(app.previewPath, '/app/orders-stage/')
+  assert.equal(app.stage, 'dev')
+  assert.equal(app.etag, (await registry.authoritative.getApp('orders')).etag)
+  assert.doesNotMatch(JSON.stringify(app), /internal\.example|bob@example/)
+  assert.deepEqual((await (await call(`${path}/app.config.json`)).json()).apis, ['pgapi'])
+  assert.equal((await call(path, { cookie: cookieFor(['Gateway.Developer'], bob) })).status, 404)
+  const headers = { 'if-match': app.etag }
+  for (const body of [{ release: {} }, { staticUpstream: 'https://other.internal.example.com' }]) {
+    assert.equal((await call(path, { method: 'PUT', headers, body })).status, 400)
+  }
+  assert.equal((await call(path, { method: 'DELETE', headers })).status, 403)
+  assert.equal((await call(path, { method: 'PATCH', headers, body: { displayName: 'Draft 2' } })).status, 200)
+  const saved = await registry.authoritative.getApp('orders')
+  assert.equal(saved.release.development.displayName, 'Draft 2')
+  assert.equal(saved.release.stageUpstream, orders.release.stageUpstream)
+  assert.equal(saved.stage, 'live')
+  assert.deepEqual(saved.apis, ['prod'])
+  assert.deepEqual(saved.members, [bob.username])
+  assert.equal(saved.staticUpstream.hostname, 'orders.internal.example.com')
+})
+
+test('reserved aliases and injected release data cannot be registered; real legacy aliases win', async t => {
+  const { call } = await setup(t, { ...managed, seed: { apps: [orders, { app: 'orders-stage', apis: [] }] } })
+  assert.equal((await create(call, undefined, 'new-stage')).status, 400)
+  assert.equal((await call('/gw/api/dev/apps', { method: 'POST', body: { app: 'new', release: orders.release } })).status, 400)
+  assert.equal((await call('/app/orders-stage/api/pgapi/')).status, 403)
+  assert.equal((await (await call('/gw/api/dev/apps')).json())[0].previewPath, null)
+})
+
+test('STAGE checks development role, membership and API list independently of PROD', async t => {
+  const { call, cookieFor } = await setup(t, managed)
+  assert.equal((await call('/app/orders-stage/api/pgapi/')).status, 404) // allowed, absent catalog entry
+  assert.equal((await call('/app/orders-stage/api/prod/')).status, 403)
+  assert.equal((await call('/app/orders/api/pgapi/')).status, 403)
+  for (const cookie of [cookieFor([]), cookieFor(['Gateway.Developer'], bob)]) {
+    assert.equal((await call('/app/orders-stage/', { cookie })).status, 403)
+  }
+  assert.equal((await call('/app/orders-stage?x=1')).headers.get('location'), '/app/orders-stage/?x=1')
+})
+
+test('managed dev blocks PROD even before a release exists', async t => {
+  const { call } = await setup(t, { ...managed, seed: { apps: [{ app: 'orders', stage: 'dev', members: [ann.username] }] } })
+  assert.equal((await call('/app/orders/')).status, 404)
+  assert.equal((await call('/app/orders/api/prod/')).status, 404)
+  assert.equal((await (await call('/gw/api/dev/apps')).json())[0].previewPath, null)
+})
+
+test('managed developer responses hide legacy addresses while preserving release fields on PUT', async t => {
+  const dev = { ...orders, stage: 'dev', members: [ann.username] }
+  const { call, registry } = await setup(t, { ...managed, seed: { apps: [dev] } })
+  const path = '/gw/api/dev/apps/orders'
+  const current = await call(path)
+  assert.equal((await current.json()).staticUpstream, null)
+  const updated = await call(path, {
+    method: 'PUT', headers: { 'if-match': current.headers.get('etag') }, body: { displayName: 'Changed', staticUpstream: null },
+  })
+  assert.equal(updated.status, 200)
+  assert.doesNotMatch(await updated.text(), /internal\.example/)
+  const saved = await registry.authoritative.getApp('orders')
+  assert.equal(saved.staticUpstream.hostname, 'orders.internal.example.com')
+  assert.deepEqual(saved.release, dev.release)
+})
+
+test('STAGE and pairing recheck the development projection even with a warm registry', async t => {
+  const { call, registry, cookieFor } = await setup(t, managed)
+  const pair = `/dev/pair?app=orders&port=5173&challenge=${'a'.repeat(43)}&state=${'x'.repeat(16)}`
+  assert.equal((await call(pair)).status, 200)
+  assert.equal((await call(pair, { cookie: cookieFor(['Gateway.Developer'], bob) })).status, 403)
+  assert.equal((await call(pair, { cookie: cookieFor([]) })).status, 403)
+  await registry.listApps()
+  registry.authoritative.getApp = async () => { throw Object.assign(new Error(), { code: 'REGISTRY_UNAVAILABLE' }) }
+  for (const path of [pair, '/app/orders-stage/', '/app/orders/']) assert.equal((await call(path)).status, 503)
+})
 
 test('non developer gets 403', async t => {
   const { call, cookieFor } = await setup(t)

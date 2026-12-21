@@ -18,6 +18,7 @@ const identityId = (group: string) =>
 const baseDeploy = {
   resourceGroup: 'existing-rg',
   environmentName: 'existing-env',
+  environmentResourceGroup: '',
   registryName: 'existing',
   pullIdentityId: identityId('existing-rg'),
   pullIdentityResourceGroup: '',
@@ -137,6 +138,15 @@ describe.skipIf(!shell)(join(skill, 'scripts', 'deploy.ps1'), { timeout: 60_000 
       expect(calls.some(isCall('acr', 'build'))).toBe(false)
       expect(calls.some(isCall('deployment'))).toBe(false)
     }
+  })
+
+  test('looks up the shared environment without changing the app deployment group', () => {
+    const { calls, result, output } = deploy({ deploy: { environmentResourceGroup: 'platform' } })
+    expect(result.status, output).toBe(0)
+    expect(valueOf(calls.find(isCall('containerapp', 'env'))!, '--resource-group')).toBe('platform')
+    const deployment = calls.find(isCall('deployment'))!
+    expect(valueOf(deployment, '--resource-group')).toBe('existing-rg')
+    expect(deployment).toContain('environmentResourceGroup=platform')
   })
 
   test('deploys with the deployment skill script and asset inside the project', () => {

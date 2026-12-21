@@ -8,6 +8,7 @@ export interface AppConfig {
   deploy: {
     resourceGroup: string
     environmentName: string
+    environmentResourceGroup?: string
     registryName: string
     pullIdentityId: string
     pullIdentityResourceGroup: string

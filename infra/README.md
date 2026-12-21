@@ -33,7 +33,7 @@
 | ACA 앱 매니저 | 외부 HTTPS ingress, 포트 `3000`, 단일 replica. Entra 로그인·세션, 앱과 API 라우팅, 레지스트리 관리 담당 |
 | 클라이언트 앱 | 앱별 내부 HTTPS ingress, nginx 포트 `8080`. 게이트웨이의 `/app/{app}/` 경로로 이용하며 기본 스타터는 별도 백엔드 API가 필요하지 않음 |
 | 레지스트리·배포 Storage | Azure Table의 `apps`, `apis`, `deployments`, Storage Queue `deployments`, 비공개 Blob 컨테이너 `upload`. 관리 ID 인증, 공유 키 비활성 |
-| 기본 개발 앱 배포 | ACA Worker Job·고정 ACR Task·빌드 입력 이미지·전용 관리 ID와 최소 RBAC. 신뢰 팀의 개발 앱을 같은 구독의 `test-app-rg`에 배포. GitHub 연동은 불필요 |
+| 기본 개발 앱 배포 | Gateway가 고정 ACR Task에 제출하고 Worker Job이 명시적으로 허용한 기존 ACA의 리비전을 갱신. GitHub 연동은 불필요 |
 | 앱 매니저 인증 | Entra Web 앱의 client secret은 Key Vault에서 관리. 앱 매니저는 버전 없는 secret URI를 자기 관리 ID로 참조 |
 
 ## 신규 앱 매니저 배포
@@ -54,7 +54,7 @@
 | [`registry-upload.bicep`](registry-upload.bicep) | 레지스트리 계정에 익명 접근이 금지된 `upload` Blob 컨테이너를 만들고 Gateway 관리 ID에 계정 범위의 `Storage Blob Data Contributor` 부여. `uploadContainerUrl` 출력 |
 | [`private-dns-zone.bicep`](private-dns-zone.bicep) | 필요한 경우 `privatelink.vaultcore.azure.net` 또는 `privatelink.table.core.windows.net` 영역과 VNet 연결. 기존 영역이 있으면 재사용 |
 | [`gateway.bicep`](gateway.bicep) | 앱 매니저 배포. 관리 ID의 **client ID**를 Table 접근에 사용. 기본 `staticUpstreamSuffix`는 `.internal.<defaultDomain>`. 배포 대상 메타데이터는 개발자 페이지의 `app.config.json` 다운로드에도 사용 |
-| [`deployment.bicep`](deployment.bicep) | 기본 신뢰 팀 배포 진입점. 기존 ACA 환경·Storage·ACR·Gateway·앱 pull ID를 재사용하고 Worker ID·고정 Task·Job·Queue·Blob·배포 Table·RBAC를 구성. Gateway에 전달할 `deploymentEndpoints`, `gatewayBuild`, `trustedAppBuilds` 출력 |
+| [`deployment.bicep`](deployment.bicep) | 기존 ACA 환경·Storage·ACR·Gateway·앱 pull ID를 재사용하고 Worker ID·고정 Task·Job·Queue·Blob·배포 Table·RBAC를 구성. Gateway용 `deploymentEndpoints`, `gatewayBuild`와 검증용 `appsResourceGroupId` 출력 |
 | [`deployment-acr-access.bicep`](deployment-acr-access.bicep), [`deployment-pull-access.bicep`](deployment-pull-access.bicep) | ACR 빌드 제출·결과 조회·이미지 읽기/쓰기와 Worker의 지정 pull ID 연결 권한. 다른 그룹의 ACR·pull ID 지원. 개별 What-If에도 사용 |
 | [`identity.bicep`](identity.bicep), [`acr-pull-role.bicep`](acr-pull-role.bicep) | 클라이언트 앱용 이미지 pull 관리 ID와 역할. RBAC는 ACR 범위 `AcrPull`, RBAC+ABAC는 `appNames`별 저장소 범위로 제한한 `Container Registry Repository Reader` |
 | [`app.bicep`](app.bicep) | 운영자용 내부 정적 앱 배포·리비전 고정. 독립 스타터의 `scripts/deploy.ps1`은 루트 `infra/`가 아닌 [자체 Bicep](../apps/starter-template/.github/skills/azure-deploy/assets/app.bicep)을 사용 |
@@ -97,44 +97,44 @@ $upload.uploadContainerUrl.value
 
 ## 개발 앱 클라우드 배포 플랫폼(선택)
 
-**신규 기본 설치에는 포함합니다.** [기본 구성 절차](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에서 `deployment.bicep`을 적용하고 그 출력을 Gateway에 전달합니다. 이 절의 “선택”은 기존 비활성 설치와 저수준 모듈의 호환성을 뜻합니다. `.env.example`은 `DEPLOYMENTS_ENABLED=true`, 신뢰 팀 모드, CLI 관리 API 활성화를 기본값으로 제공합니다. 신뢰 팀 공유 전제가 맞지 않거나 웹 전용 설치를 명시적으로 선택했다면 플랫폼과 `deploymentEndpoints`를 생략할 수 있습니다. **기존 설치를 설정 없이 자동 활성화하지는 않습니다.** 검증용 ACR Task를 그대로 제품 Task로 등록하지 마세요. 업로드된 Dockerfile을 실행하는 Task는 이 계약에 맞지 않습니다.
+**기본 설치는 인프라만 준비하며 앱 배포는 차단된 상태입니다.** [기본 구성 절차](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에 따라 `deployment.bicep`을 적용하고 `deploymentEndpoints`와 `gatewayBuild`를 함께 Gateway에 전달합니다. 둘 중 하나라도 없으면 배포 API를 켜지 않습니다. 웹 전용 설치는 둘 다 생략합니다.
 
 1. **신뢰된 이미지·Task.** `infra/build-input/`와 `gateway-worker/`를 각각 독립된 컨텍스트로 빌드·게시하고 digest를 기록합니다. 레지스트리 리소스 그룹에 [`deployment-task.bicep`](deployment-task.bicep)을 배포합니다. `helperImage`는 `registry/repository@sha256:…`, `uploadContainerUrl`은 SAS 없는 HTTPS URL입니다. Task는 고정된 [단계 정의](deployment-task.yaml)를 사용합니다. 다운로드 단계에서 자체 관리 ID와 `If-Match`로 Blob을 읽고, 검사된 일반 파일과 플랫폼 소유 Dockerfile·nginx 설정만 별도 컨텍스트에 씁니다. 업로드된 소스의 배포 스크립트·nginx 설정을 실행 경로로 사용하지 않습니다. 빌드된 앱 자체 및 npm 스크립트는 여전히 신뢰하지 않는 코드입니다.
-2. **권한 사전 준비.** 신뢰 팀 모드에서는 Gateway가 지정 Task에 빌드를 제출하고, 작업자는 실행·결과 이미지를 읽습니다. 작업자에는 후보 그룹의 ACA 읽기·쓰기, 환경 join, 지정 pull ID 할당, 작업자 이미지 pull 권한이 필요합니다. Task에는 소스 읽기와 빌드에 필요한 ACR 권한을, 앱에는 별도 이미지 pull ID만 줍니다. ACR의 RBAC/ABAC 모드와 역할 범위를 확인하고 Task·작업자 ID를 앱에 연결하지 않습니다.
-3. **큐와 Job.** 환경·Storage·작업자 ID가 있는 그룹에 [`deployment-platform.bicep`](deployment-platform.bicep)을 `what-if` 후 적용합니다. 배포 상태 Table과 Queue 이름은 `deployments`입니다. `location`은 ACA 환경 리전, `taskResourceId`는 앞 단계 출력, `workerImage`는 검증한 이미지의 digest 참조입니다. Gateway의 Blob 업로드·Table·큐 송신과 작업자의 큐 처리·Table 갱신에 필요한 DNS·네트워크 경로를 확인합니다. 신뢰 팀 모드에서는 Gateway가 해당 임시 소스를 정리하므로 `upload/` 전체 삭제 정책을 추가하지 않습니다.
-4. **개방 전 검증.** 비운영 Gateway·레지스트리에서 `managementApiEnabled=true`로 설정하고, 위 모듈의 두 URL을 `gateway.bicep`의 `deploymentEndpoints: { queueUrl, uploadContainerUrl }`에 전달합니다. 사용할 업로드 방식(SAS 직접 전송 또는 Gateway 중계)을 개발망에서 확인합니다. 빌드에 제출된 앱 코드에는 Task 자격 증명을 전달하지 않습니다. 후보 검증 실패 시 기존 연결 유지, 작업자 재시작 및 비멤버 요청 거부를 확인하세요. 신뢰 팀 공유 설정은 앱 간 Azure 권한 격리를 제공하지 않습니다.
+2. **권한.** Gateway만 고정 Task에 제출합니다. ACR에서 `taskRuns/write`, 지정 Task 하나에서만 `tasks/write`를 부여합니다. Worker는 실행·결과 이미지를 읽고, 앱에는 전용 이미지 pull ID만 연결합니다. Task의 별도 ID는 `upload`의 `*.tar.gz`를 읽고 ACR에 이미지를 씁니다. 이 권한은 앱별 격리를 제공하지 않습니다.
+3. **큐와 Job.** 플랫폼 그룹에 [`deployment-platform.bicep`](deployment-platform.bicep)을 포함한 배포를 미리 검토합니다. Table과 Queue 이름은 각각 `deployments`입니다. `location`은 ACA 환경 리전, `taskResourceId`는 고정 Task ID, `workerImage`는 검증한 digest 참조입니다. Gateway와 Worker의 네트워크·DNS 경로를 확인합니다. `upload` 전체 삭제 정책을 추가하지 않습니다.
+4. **개방 전 검증.** `deployment.bicep`과 `gateway.bicep`에 같은 `gatewayAppName`, `appsResourceGroupName`, `deploymentManagedApps`, `deploymentCleanupApps`, `deploymentAcaTagsVerified`, `deploymentSingleWriterVerified`, `deploymentAutoPrepare`, `deploymentReservedApps`를 전달합니다. [자동 준비](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)는 기본 꺼짐이며 `deploymentBootstrapImage`는 `deployment.bicep`에만 지정합니다. 비운영 환경에서 [이관 조건](#개발-앱-공용-그룹-전환)을 충족한 뒤에만 허용합니다. CLI 관리 API, 업로드 경로, 비멤버 거부, 작업자 재시작과 실패 시 기존 운영 연결 유지를 확인합니다.
+
+기존 관리 앱의 플랫폼 재배포 전에는 [배포 절차](../manual/app-deployment-guide.md)에 따라 [조회 스크립트](scripts/resolve-delete-assignments.ps1)의 `existingDeleteAssignmentIds`를 `deployment.bicep`에 전달합니다. 기존 삭제·재활성화 할당이 `NoChange`인지 확인하고, 중복 생성 예측 시 권한을 삭제하지 말고 중단합니다.
 5. **복구.** `needsOperator`일 때는 재접수하거나 잠금 행부터 삭제하지 않습니다. `deploymentId`에 연결된 ACR run·digest, 실제 ACA 리비전/트래픽, Gateway 앱 ETag와 저장된 직전 상태를 비교합니다. 경쟁 변경이 없다는 것을 확인한 뒤에만 조건부 복구하고, 운영 기록에 근거를 남깁니다. 기능을 내릴 때는 새 접수를 먼저 막고 진행 중인 실행을 대조한 뒤 Job을 중지합니다.
 
-**재배포와 정리:** 앱 행의 `candidateDeploymentId`와 배포 Table의 `target`/`target-alt`는 함께 보존합니다. 시험 Table에서 상시 운영 Table로 옮길 때는 새 접수와 소비를 중지하고 활성 작업이 없는지 확인한 후 현재 후보의 배포 표식·리소스 ID·슬롯을 대조합니다. 빈 운영 Table을 가리키는 것만으로는 인계되지 않습니다. 전환 후 인증된 Gateway에서 새 버전의 HTML·JS·CSS를 확인하고, 캐시 갱신과 이전 후보 요청 종료를 확인한 뒤에만 이전 ACA를 삭제합니다. 해당 리소스가 없어진 것을 확인하고 이전 슬롯만 정확한 ETag로 해제합니다.
-
-**Gateway 관리 ID로 빌드 제출:** `gatewayBuild`의 Task ID·ACR 지역을 지정하고 같은 Task를 쓰는 Job에 `gatewaySubmitsBuild=true`를 설정합니다. 작업자 이미지가 별도 레지스트리에 있으면 `workerRegistryLoginServer`를 지정합니다. Gateway ID에는 대상 ACR의 registry/read, taskRuns/read·write, runs/read 및 **지정 Task 하나에서만** tasks/write를 부여합니다. 작업자는 TaskRun·run·결과 이미지를 읽기만 하면 됩니다. 소스는 Task의 별도 ID가 단일 앱 모드에서는 해당 앱 접두사, 신뢰 팀 모드에서는 아래 공유 범위에서 읽습니다. 신규 앱 등록을 위해 Gateway에 구독 Owner나 ACR 전체 쓰기를 부여하지 않습니다.
+**ACR 실행 복구:** Gateway가 배포 ID에 대응하는 이름 있는 TaskRun을 조회해 같은 실행을 재개합니다. 검증 스크립트의 `scheduleRun`과는 다른 경로입니다. 작업자 이미지가 별도 레지스트리에 있으면 `workerRegistryLoginServer`를 지정합니다.
 
 `LEASE_LOST`는 배포의 종료 상태가 아닙니다. 기존 큐 메시지의 가시성과 작업 임대가 만료된 뒤 같은 배포 ID의 체크포인트에서 재개합니다. 새 빌드를 제출하거나 임대를 강제로 삭제하지 않습니다. 실패 연습은 운영 앱 행 대신 분리된 시험 행에서 수행하고, 원래 주소·배포 표식 복구와 운영 앱 ETag 불변을 따로 확인합니다.
 
 `deployment-platform.bicep`은 `taskPrincipalId`에 `deployment-task.bicep`의 `sourceReaderPrincipalId`를 받습니다. `upload` 컨테이너 범위에서 Task에 읽기, Gateway에 데이터 권한을 부여하고, Gateway의 위임 키 역할만 계정에 둡니다. 레거시 검증 도구용 계정 범위 Blob Contributor를 이미 부여했다면 이 모듈이 기존 권한을 자동 회수하지 않습니다. 마이그레이션 전에 중복·상속 권한을 별도로 검토하세요.
 
-**후보 ACA 파일럿:** `candidateResourceGroupId`는 `test-starter`의 새 버전을 Gateway에 연결하기 전에 실행하고 점검할 후보 ACA를 모아 두는 그룹입니다. Gateway와 같은 그룹에 쓰기 권한을 주지 않고 시험 리소스의 범위와 정리 대상을 구분합니다. 그룹 지정만으로 접근이 격리되는 것은 아닙니다. 기본 그룹 값은 비어 있고 `pilotEnabled`도 기본 `false`입니다. 이전 `pilotExclusiveWriter` 매개 변수를 사용했다면 새 매개 변수로 교체하세요.
-
-**신뢰 팀 공유 모드:** Gateway와 작업자에 `DEPLOYMENT_TRUSTED_APPS=true`를 함께 설정하고, 작업자는 `DEPLOYMENT_BUILD_SUBMITTER=gateway`를 사용합니다. 기존 Task 관리 ID의 읽기 범위는 `upload` 컨테이너의 `*.tar.gz`로 설정합니다. 앱마다 권한을 추가하지 않습니다. Gateway는 배포 종료 후 해당 소스만 ETag로 삭제합니다(SAS 업로드는 티켓 만료 후, 운영자 확인 대기는 하루 후). `upload` 전체 삭제 규칙은 필요하지 않습니다.
-
 ### 개발 앱 공용 그룹 전환
 
-`deployment-platform.bicep`에 `pilotEnabled=true`, `gatewaySubmitsBuild=true`, `trustedAppBuilds=true`를 함께 주면 [구독 모듈](trusted-app-group.bicep)이 `test-app-rg`를 없을 때만 생성합니다(Bicep 0.38.3 이상). 이미 있는 그룹의 위치와 태그는 바꾸지 않습니다. **이 그룹 범위에 작업자의 ACA 읽기·쓰기 권한이 생깁니다. 같은 그룹의 Gateway도 Azure 권한상 수정 대상이므로 신뢰 팀에서만 활성화하세요.** 그룹 생성·역할 정의·할당은 플랫폼 배포 계정이 수행하며 개발자와 작업자에게 그 권한을 주지 않습니다.
+`APPS_RESOURCE_GROUP`은 같은 구독의 그룹 **이름**입니다. 누락·빈 값·공백이면 `RESOURCE_GROUP`을 사용합니다. [구독 모듈](apps-group.bicep)은 없을 때만 그룹을 만들고 기존 위치·태그를 보존합니다(Bicep 0.38.3 이상). Worker에 전달되는 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`는 `/subscriptions/<구독>/resourceGroups/<그룹>`이며 해당 그룹에만 ACA 읽기·쓰기와 리비전 조회 권한을 부여합니다. **공통 그룹이면 Gateway도 RBAC 범위에 포함됩니다.** 이름 충돌 차단과 앱 허용목록은 Azure 격리가 아닙니다. 분리가 필요하면 전용 그룹을 사용합니다.
 
-1. 기존 설치는 새 접수를 잠시 중단하고 실행 중·대기 중 배포와 미해결 잠금이 없는지 확인합니다. 현재 Job의 `DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID`를 이전 그룹 ID로 기록하고, 기존 슬롯·Gateway 연결과 pull ID를 유지합니다.
-2. 새 작업자 이미지를 빌드·게시한 뒤 위 세 플래그와 `workerImage=<새 digest 참조>`로 플랫폼 템플릿을 `what-if` 후 적용합니다. 이전 슬롯에서 이어서 배포할 때만 `candidateResourceGroupId=<이전 그룹 ARM ID>`를 전달합니다. 이전 그룹을 폐기할 계획이라면 그 밖의 pull 전용 ID에 운영 ACR 읽기 권한을 확인하고 작업자에 **그 ID 범위에서만** 할당 권한을 줍니다. Job의 이미지 digest, `DEPLOYMENT_CANDIDATE_RESOURCE_GROUP_ID`, `DEPLOYMENT_PULL_IDENTITY_ID`를 재조회하세요. `DEPLOYMENT_PREVIOUS_RESOURCE_GROUP_ID`는 기존 슬롯 대조용이지 새 배포 대상이 아닙니다. **Job 변경만으로 현재 서비스는 전환되지 않습니다.**
-3. **보존할 앱**은 접수를 재개하고 다음 `gwctl apps deploy <앱 ID>`를 실행합니다. 빈 슬롯에 `test-app-rg`의 후보를 생성·검증한 뒤에만 기존 앱 경로를 전환합니다. 두 슬롯이 모두 차 있으면 위 **재배포와 정리** 절차로 비활성 슬롯을 먼저 정리합니다. 이전 ACA·슬롯·공용 pull ID는 자동으로 이동하거나 삭제하지 않습니다. **폐기할 앱**은 재배포하지 않고 아래 절차를 따릅니다.
+검증 게이트가 열린 경우 Worker의 `Microsoft.App/containerApps/delete` 역할은 허용 목록의 기존 ACA별로만 할당합니다. [통합 삭제 조건](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)을 먼저 확인합니다.
+
+1. 기존 설치는 접수를 멈추고 큐·Job·잠금을 대조합니다. 파일럿·신뢰 팀 플래그와 Worker 빌드 제출 설정을 제거하고 기존 역할·상속 권한을 검토합니다. 증분 배포는 이전 그룹 쓰기나 Worker 제출 권한을 회수하지 않습니다. 불필요한 권한을 별도로 회수하고 실제 범위를 재확인합니다.
+2. **자동 이관하지 않습니다.** 기존 연결, `candidateDeploymentId`, `target`/`target-alt` 슬롯, 배포 이력·이미지·pull ID를 보존합니다. 그룹 변경은 기존 ACA를 이동하지 않습니다. 앱별로 소유권·등록 세대·그룹·전체 ARM ID·경로를 대조하고 동명 리소스나 `-stage` 별칭 충돌, 매핑 불일치가 있으면 중단합니다. 직접 준비할 때 `app.bicep`은 앱 그룹에 적용하고 `environmentResourceGroup`, `registryResourceGroup`, `pullIdentityId`는 원본을 유지합니다. 내부 8080, 앱 ID 이름의 단일 컨테이너, Multiple 모드, 검증한 리비전 명시 고정 100%를 확인합니다. 미생성 앱이나 `latestRevision` 상태는 개방하지 않습니다.
+3. **태그는 잠금이 아닙니다.** [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙)에 따라 상속 권한은 유지하되 관리 ACA의 평상시 변경은 Worker만 수행합니다. 수동 최초 준비와 유지보수 시 Worker를 포함한 다른 작성자를 중단합니다. [준비 스크립트](scripts/prepare-managed-app.ps1)는 기본 조회이며 `-Apply -SingleWriterVerified`로만 미존재를 재확인한 뒤 생성합니다. `appmgr-managed=true`, `appmgr-app=<app>`, `appmgr-generation=<app>.<UUID>`, `appmgr-change=<generation>/bootstrap`을 대조하고 기존 앱은 수정하지 않습니다. 재조회와 PUT 사이의 경쟁은 방지할 수 없습니다. 결과가 불명확하면 재시도하지 말고 실제 상태와 기록을 대조합니다.
+   비운영 환경에서 실제 Worker ID로 관리 태그 보존과 세대·변경 ID 불일치 시 중단, 내부 레이블·실제 ingress 트래픽 및 복구를 검증하고 단일 작성자 통제 근거와 함께 [환경 이력](environments/README.md)에 기록합니다. `DEPLOYMENT_ACA_TAGS_VERIFIED`와 `DEPLOYMENT_SINGLE_WRITER_VERIFIED`는 기본 `false`이며 **두 값 모두 `true`**여야 앱별 삭제·활성화 권한 할당과 배포가 열립니다. 기존 역할은 별도 회수합니다.
+4. 승인된 앱 ID만 `DEPLOYMENT_MANAGED_APPS`에 쉼표로 구분합니다(예: `orders,inventory`). 수동 모드에서만 빈 목록이 전체 차단을 의미하며 기존 등록을 허용목록으로 복사하지 않습니다. 양쪽의 목록과 검증 결과가 같은지 확인하고 승인한 앱만 개방합니다. 첫 승인 전 STAGE와 승인 후 운영 경로를 각각 검증합니다. 실패 시 접수를 막고 이전 정상 연결·트래픽을 복원합니다.
+
+### 리비전 비활성화 선택
+
+1. 초기 준비와 기존 설치 갱신 시 `DEPLOYMENT_CLEANUP_APPS`는 비워 둡니다. 준비 스크립트는 Worker 정리 목록에 남아 있는 이름의 신규 생성을 거부합니다. 같은 이름을 재사용하기 전 이전 세대의 작업과 역할 할당도 확인하세요.
+2. 비운영 환경에서 관리 앱 중 한 앱만 선택해 두 템플릿의 `deploymentCleanupApps`에 동일하게 전달합니다(예: 관리 `orders,inventory`, 정리 `orders`). 관리 목록 밖의 값은 배포 오류입니다. 태그·단일 작성자 검증이 모두 참일 때만 선택한 ACA 범위에 Worker 전용 `Microsoft.App/containerApps/revisions/deactivate/action` 역할을 할당합니다. 그룹 쓰기 및 기존 삭제·활성화 역할은 변경하지 않습니다.
+3. What-If와 실제 역할에서 대상·주체·상속 권한을 확인합니다. 미선택 앱 차단, 보호 대상 보존, 관리자 확인 후 개별·일괄 처리와 보호 해제 관측 후 24시간 자동 정리를 검증합니다. 결과를 기록하고 **별도 운영 승인** 후 접수 중지·작업 배출, Worker 갱신, Gateway 개방 순으로 적용합니다.
+4. 철회 시 Gateway에서 먼저 접수를 닫고 작업 배출 후 Worker에서도 앱을 제외합니다. **증분 배포는 기존 역할 할당을 제거하지 않습니다.** 해당 ACA의 Worker 정리 역할을 별도로 회수하고 유효 권한과 실제 리비전을 재확인합니다. 설정 복구만으로 리비전이 재활성화되지는 않습니다.
 
 ### 이전 후보 그룹 폐기
 
-1. **앱별로 보존·폐기를 결정합니다.** 보존할 앱은 새 후보로 배포하고 로그인한 브라우저에서 `/app/<앱 ID>/`와 정적 자산을 확인합니다. 폐기할 앱은 재배포하지 않고 Gateway 등록을 삭제합니다. 어느 경우에도 등록 변경이 ACA나 배포 Table 슬롯을 삭제하지는 않습니다.
-2. **새 접수를 멈추고 두 곳을 대조합니다.** Azure에서는 실행 중인 Job, 이미지·pull ID·Task(빌드 helper 포함), 대상 그룹 및 외부 참조를 확인합니다. 승인된 운영 네트워크에서는 `apps`·`apis`의 이전 주소 참조, `deployments`의 비종료 작업·`active` 잠금·두 슬롯, 큐 건수를 확인합니다. 큐가 0이거나 Resource Graph 검색 결과가 비어 있다는 사실만으로 삭제하지 않습니다.
-3. **이전 그룹이 더 이상 필요 없을 때만 삭제합니다.** Job에서 이전 그룹 ID를 제거하고 이후 배포 매개변수에서도 생략합니다. 구독·그룹 ARM ID, 그룹 내 리소스 명단·배포 표식, 잠금 부재를 다시 대조합니다. 삭제 뒤 `az group exists --subscription <구독 ID> --name <이전 그룹>`이 `false`인지 확인합니다. 삭제한 ACA·ID를 가리키는 롤백은 이제 불가능합니다.
-4. **남은 참조만 정리합니다.** 폐기한 ID가 그룹 밖의 ACR·Blob에 받은 역할은 principal·scope·역할이 일치하는 할당만 회수합니다. 대상 ACA의 부재를 확인하고, 이전 슬롯의 `resourceId`·`originDeploymentId`가 폐기 대상과 일치할 때만 읽은 ETag로 삭제한 뒤 재조회합니다. 배포 이력과 새 슬롯은 유지합니다. Gateway `/healthz`와 레지스트리, Job 설정을 확인합니다. **빈 큐에서 Job이 성공한 것은 기동 확인이지, 새 그룹에서의 앱 배포 성공이 아닙니다.**
-
-**제한 사항:** 이번 파일럿은 후보 이름이 충돌하지 않고 다른 사용자·자동화가 후보를 덮어쓰지 않는다고 가정합니다. 상속 RBAC를 변경하거나 단독 작성 정책을 추가하지 않습니다. 가정이 깨지면 기존 앱이 변경되거나 검증한 이미지가 바뀔 수 있습니다. 이 전제는 운영에서의 보장이 아닙니다. ACR 빌드 격리와 Gateway 연결·복구 검증은 별개입니다.
-
-**ACR 실행 복구:** 배포 ID에 대응하는 이름 있는 TaskRun을 조회해 같은 실행을 재개합니다. `taskRuns/write`는 실제 제출 주체(신뢰 팀 모드: Gateway)에만 필요합니다. 검증 스크립트의 `scheduleRun`과는 다른 경로입니다.
+폐기는 이관과 별도 승인합니다. 접수를 멈추고 그룹 내 전체 리소스, 외부 참조·역할, Job·큐·잠금, 앱·API 주소·슬롯과 복구 의존성을 확인합니다. 빈 큐만으로 삭제하지 않습니다. 이전 ACA·ID 삭제 시 해당 롤백은 불가능합니다. 현 플랫폼·앱 그룹은 폐기하지 않습니다. 이전 전용 그룹만 별도 승인 후 정리하고 배포 이력은 유지합니다.
 
 ## Entra 앱 등록과 역할
 

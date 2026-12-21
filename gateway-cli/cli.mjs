@@ -72,7 +72,7 @@ export async function main(args, dir = join(homedir(), '.gwctl'), open = openAut
   const commands = { list: 2, show: 3, config: 3 }
   const change = group === 'apps' && ['add', 'set', 'create'].includes(action) ? await parseChange(args.slice(2), action) : null
   const deployment = parseDeployment(group, action, args.slice(2))
-  const writeOptions = change || (deployment?.action === 'deploy' && deployment)
+  const writeOptions = change || (group === 'apps' && deployment)
   const writing = writeOptions && !writeOptions.dryRun
   const authCommand = group === 'auth' && ['login', 'logout'].includes(action) && args.length === 2
   if (!change && !deployment && !authCommand && (group !== 'apps' || !Object.hasOwn(commands, action) || args.length !== commands[action])) throw new CliError(usage)

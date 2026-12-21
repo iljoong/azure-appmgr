@@ -34,13 +34,14 @@ export function createDevSessionStore({ now = Date.now, idleMs = 2 * hour, absol
   }
 
   const revokeEach = predicate => {
+    for (const [code, entry] of codes) if (predicate(entry)) codes.delete(code)
     for (const [credential, entry] of credentials) if (predicate(entry)) credentials.delete(credential)
   }
 
   return {
-    issueCode({ sessionId, app, user, challenge }) {
+    issueCode({ sessionId, app, user, challenge, generation }) {
       const code = newSecret()
-      codes.set(code, { sessionId, app, user, challenge, issuedAt: now() })
+      codes.set(code, { sessionId, app, user, challenge, generation, issuedAt: now() })
       evictOldest(codes)
       return code
     },
@@ -51,7 +52,7 @@ export function createDevSessionStore({ now = Date.now, idleMs = 2 * hour, absol
       if (!entry || now() - entry.issuedAt > codeMs || !challengeMatches(entry.challenge, verifier)) return undefined
       const time = now()
       const credential = newSecret()
-      const session = { sessionId: entry.sessionId, app: entry.app, user: entry.user, createdAt: time, lastSeenAt: time }
+      const session = { sessionId: entry.sessionId, app: entry.app, user: entry.user, generation: entry.generation, createdAt: time, lastSeenAt: time }
       credentials.set(credential, session)
       evictOldest(credentials)
       return { credential, app: session.app, expiresAt: expiresAt(session) }
@@ -61,7 +62,8 @@ export function createDevSessionStore({ now = Date.now, idleMs = 2 * hour, absol
       const entry = live(credential)
       if (!entry) return undefined
       entry.lastSeenAt = now()
-      return { sessionId: entry.sessionId, app: entry.app, user: entry.user, createdAt: entry.createdAt, expiresAt: expiresAt(entry) }
+      return { sessionId: entry.sessionId, app: entry.app, user: entry.user, ...(entry.generation && { generation: entry.generation }),
+        createdAt: entry.createdAt, expiresAt: expiresAt(entry) }
     },
     list(app) {
       const time = now()
