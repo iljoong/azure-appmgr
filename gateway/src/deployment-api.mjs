@@ -63,6 +63,8 @@ export async function handleDeployment(req, res, route, { user, registry, deploy
     if (id === 'start-deployment') {
       if (deployments.acaVerified !== true) return fail(res, 503, 'ACA_PRECONDITIONS_UNVERIFIED')
       if (!allowed) return fail(res, 409, 'APP_NOT_AUTHORIZED')
+      const etag = req.headers['if-match']
+      if (etag !== undefined && etag !== current.etag) return fail(res, 412, 'RECORD_MODIFIED')
       if (await deployments.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
       if ((!current.release && current.staticUpstream) || !current.etag || current.etag === '*' ||
           await registry.authoritative.getApp(`${name}-stage`)) return fail(res, 409, 'APP_MIGRATION_REQUIRED')

@@ -45,6 +45,29 @@ async function setup(t, enabled = true, suppliedStore, deployments) {
   return { call, cookie, store, logs, registry, devSessions }
 }
 
+test('deployment start rejects stale settings after authorization and accepts current or omitted If-Match', async t => {
+  const started = []
+  const { call, store } = await setup(t, true, undefined, {
+    managedApps: new Set(['own']), acaVerified: true,
+    start: async (_name, _oid, _admin, _commit, _mode, etag) => {
+      started.push(etag)
+      return { deploymentId: `own.${randomUUID()}` }
+    },
+  })
+  const path = `${apps}/own/deployments`
+  const old = (await call(`${apps}/own`)).headers.get('etag')
+  const current = await store.putApp({ ...app, staticUpstream: null, apis: [] })
+  const stale = { ...headers, 'if-match': old }
+  assert.equal((await call(path, 'POST', { ...stale, authorization: 'Bearer other-admin' }, {})).status, 404)
+  const conflict = await call(path, 'POST', stale, {})
+  assert.equal(conflict.status, 412)
+  assert.deepEqual(await conflict.json(), { code: 'RECORD_MODIFIED' })
+  assert.deepEqual(started, [])
+  assert.equal((await call(path, 'POST', { ...headers, 'if-match': current }, {})).status, 201)
+  assert.equal((await call(path, 'POST', headers, {})).status, 201)
+  assert.deepEqual(started, [current, current])
+})
+
 test('deployment endpoints require current dev app access; completing also binds the requester', async t => {
   const deploymentId = `own.${randomUUID()}`
   const row = { deploymentId, app: 'own', requesterOid: oid, operation: 'deploy', status: 'awaitingUpload', eventsJson: '[]' }
@@ -291,7 +314,10 @@ test('one delegated ReadWrite scope still requires a Web role and an allowed ope
     assert.equal((await call(`${apps}/${name}`, 'PATCH', { ...headers, 'if-match': '"current"' }, { description: 'blocked' })).status, 404)
   }
   const config = `${apps}/own/app.config.json`
-  assert.deepEqual(await (await call(config)).json(), await (await call(config, 'GET', { cookie })).json())
+  const download = await call(config)
+  assert.ok(download.headers.get('etag'))
+  assert.equal(download.headers.get('etag'), (await call(`${apps}/own`)).headers.get('etag'))
+  assert.deepEqual(await download.json(), await (await call(config, 'GET', { cookie })).json())
   for (const [path, method] of [['/gw/api/apis', 'GET'], ['/gw/dev', 'GET'], [`${apps}/own`, 'PUT'], [`${apps}/own`, 'DELETE'],
     [`${apps}/own/dev-sessions`, 'GET'], [`${apps}/own/dev-sessions`, 'DELETE'], ['/gw/api/dev/apis', 'GET']]) {
     assert.equal((await call(path, method)).status, 403, `${method} ${path}`)

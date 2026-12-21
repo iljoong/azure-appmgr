@@ -79,7 +79,7 @@ export function createClient(settings, login, fetcher = fetch) {
     read: async (app, configFile = false) => request('GET', app === undefined ? '/apps' : `/apps/${checkApp(app)}${configFile ? '/app.config.json' : ''}`),
     create: body => request('POST', '/apps', body),
     patch: (app, body, etag) => request('PATCH', `/apps/${checkApp(app)}`, body, etag),
-    startDeployment: (app, commit, mode) => request('POST', `/apps/${checkApp(app)}/deployments`, { commit, ...(mode === 'gateway' && { uploadMode: mode }) }, undefined, 201),
+    startDeployment: (app, commit, mode, etag) => request('POST', `/apps/${checkApp(app)}/deployments`, { commit, ...(mode === 'gateway' && { uploadMode: mode }) }, etag, 201),
     uploadSource: (app, id, bytes) => request('PUT', `/apps/${checkApp(app)}/deployments/${checkDeploymentId(id, app)}/source`, bytes, undefined, 201),
     completeDeployment: (app, id) => request('POST', `/apps/${checkApp(app)}/deployments/${checkDeploymentId(id, app)}/complete`, {}, undefined, 202),
     deployment: id => request('GET', `/deployments/${checkDeploymentId(id)}`),

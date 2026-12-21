@@ -157,6 +157,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
         deploy: { ...config.appDeploy, fqdn: !managed && staticUpstream?.protocol === 'https:' ? staticUpstream.hostname : '' },
       }
       return send(res, 200, `${JSON.stringify(file, null, 2)}\n`, {
+        ETag: existing.etag,
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Disposition': 'attachment; filename="app.config.json"',
       })
