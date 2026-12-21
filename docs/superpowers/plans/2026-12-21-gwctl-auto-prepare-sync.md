@@ -1,0 +1,68 @@
+# gwctl 자동 준비와 웹 우선 동기화 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 개발 앱 멤버가 `gwctl apps deploy` 한 번으로 최신 웹 설정을 반영하고 최초 STAGE까지 배포한다.
+
+**Architecture:** Gateway는 기존 앱 버전과 배포 잠금을 유지하고 Worker만 전용 그룹에 ACA를 생성한다. CLI는 HEAD 소스 중 웹 관리 필드만 동기화하고 동일 버전으로 접수를 요청한다.
+
+**Tech Stack:** Node.js ESM, node:test, tar-stream, Azure Table, ARM, Bicep.
+
+**Spec:** [자동 준비·동기화 명세](../specs/2026-12-21-gwctl-auto-prepare-sync-design.md)
+
+## Global Constraints
+
+기본 `DEPLOYMENT_AUTO_PREPARE=false`. 검증 플래그 2개, OID, 앱 ETag, 단일 작성자, 명시적 PROD 승인 유지. Git 자동 커밋, 권한 일괄 확대, 운영 환경 적용 제외.
+
+## Review Focus
+
+- API 미선택과 응답 누락을 구분한다.
+- 자동 변경만 남은 작업 트리로 다시 배포할 수 있다.
+- 설정 확인과 업로드 사이의 변경은 배포되지 않는다.
+- 생성 응답 유실·재전달 시 PUT을 반복하지 않는다.
+- 수동 대상 유실·동명 충돌은 생성 또는 인수하지 않는다.
+
+### Task 1: 설정 버전 계약
+
+**Files:** `gateway/src/developer.mjs`, `gateway/src/deployment-api.mjs`, `gateway/src/management-api.test.mjs`, `gateway-cli/client.mjs`
+
+- [ ] 설정 다운로드 ETag와 앱 조회 버전 일치, 수정 후 이전 버전 접수 412·시작 호출 0회, 헤더 없는 기존 요청 유지 테스트를 추가한다.
+- [ ] `node --test gateway\src\management-api.test.mjs`에서 버전 검사가 실패하는지 확인한다.
+- [ ] `get-config` 응답에 `existing.etag`를 넣고 `startDeployment(app, commit, uploadMode, etag)`의 `If-Match`를 인증 후 `current.etag`와 비교한다. 기존 `appEtag` 기록을 재사용한다.
+- [ ] 같은 테스트에서 버전 충돌과 기존 404·409·503·201을 확인한다.
+
+### Task 2: 웹 우선 sync와 배포 패키지
+
+**Files:** `gateway-cli/sync.mjs`(신규), `gateway-cli/cli.mjs`, `gateway-cli/help.mjs`, `gateway-cli/deployment.mjs`, `gateway-cli/source.mjs`, `gateway-cli/deployment.test.mjs`, `gateway-cli/gwctl.test.mjs`
+
+- [ ] `node --test gateway-cli\deployment.test.mjs gateway-cli\gwctl.test.mjs`에 `todo` 추가·빈 배열 해제·잘못된 응답·로컬 키 보존·취소·dry-run·파일 경합·구형 서버 테스트를 추가하고 새 동작이 실패함을 확인한다.
+- [ ] `mergeConfig(local, remote, origin)`으로 앱과 주소를 검증하고 웹 관리 필드만 병합한다. `apps sync`와 deploy에서 미리보기·확인·파일 교체를 공유한다.
+- [ ] `packageSource(cwd, app, origin, remote)`에서 HEAD와 작업 트리의 비관리 필드를 비교하고 다른 변경은 차단한다. 정규화된 설정 바이트와 크기를 tar에 사용한다. 확인 후 로컬 갱신과 버전 조건부 배포를 연결한다.
+- [ ] 같은 테스트에서 압축 해제한 설정과 로컬 파일, HEAD 불변, 반복 배포, 다른 수정 차단, 레지스트리 PATCH 부재를 확인한다.
+
+### Task 3: 자동 접수와 관리 범위
+
+**Files:** `gateway/src/config.mjs`, `deployment-api.mjs`, `deployment-azure.mjs`, `deployments.mjs`, `build-requests.mjs`, `registry/registry.mjs`, `server.mjs`, `developer.mjs`, `admin.mjs` (모두 `gateway/src` 기준)
+
+- [ ] `gateway/src/{config,management-api,build-requests,deployments,deployment-azure}.test.mjs`에 빈 목록 자동 모드, 비멤버, 예약명, 직접 연결, 별칭 경합, 준비 중 변경 차단과 승인 전 PROD 불변 사례를 추가해 실패를 확인한다.
+- [ ] `canDeploy(deployments, name)`의 환경별 대상 판정과 실제 등록·멤버 검사를 구분한다. 활성 모드의 명시 목록 밖 신규 앱만 자동 준비 대상으로 기록한다. 업로드부터 빌드까지 재검사하고 빈 목록에서도 빌드 루프를 시작한다.
+- [ ] 잠금 및 최신 release 기반 조회를 자동 앱에 적용한다. 준비 전 일반 앱을 관리 앱으로 오인하지 않는다. 삭제·정리 권한은 별도로 제한한다.
+- [ ] `npm --prefix gateway test`에서 수동 및 자동 모드, 개발·STAGE·PROD 설정 분리를 확인한다.
+
+### Task 4: Worker 최초 생성과 복구
+
+**Files:** `gateway-worker/{azure,job,worker}.mjs`, `gateway-worker/test/{azure,job,worker}.test.mjs`
+
+- [ ] ARM 응답 모형으로 404→생성→준비 완료, 403/5xx, 기존 수동 대상 유실, 동명 충돌, 생성 결과 유실, 큐 재전달, 실패 후 재배포 테스트를 추가한다. `npm --prefix gateway-worker test`에서 실패를 확인한다.
+- [ ] `createAzureCloud`에서 전용 그룹·이미지·예약명을 검증한다. `prepare-managed-app.ps1`의 초기 설정과 같은 ARM 본문으로 한 번만 PUT한다. 준비 중 응답과 완료된 대상 검증을 분리한다.
+- [ ] `job.mjs`에서 앱 파티션의 `bootstrap` 행에 세대·앱 ETag·대상·이미지·배포 ID·상태를 조건부 기록한다. `worker.mjs`에서 `queued` 단계에 잠금·재인가·생성·재조회 후 기존 리비전 흐름에 연결한다. 미확정은 보류하고 검증된 동일 세대만 재사용한다.
+- [ ] 같은 테스트로 PUT 횟수, 태그·digest·트래픽 불일치 차단, 재배포 무생성, 재등록 인수 금지를 확인한다.
+
+### Task 5: 인프라와 운영 절차
+
+**Files:** `infra/{deployment,deployment-platform,gateway,apps-group}.bicep`, `infra/.env.example`, `infra/tests/deployment-infra.test.mjs`, `infra/CHANGELOG.md`, `manual/{gateway-management-cli,gateway-worker-guide,app-deployment-guide}.md`, `gateway/README.md`, `gateway-worker/README.md`, `docs/README.md`
+
+- [ ] `node --test infra\tests\deployment-infra.test.mjs`에 기본 비활성, 전용 그룹 강제, 이미지 필수, 역할 범위 유지 검사를 추가해 실패를 확인한다.
+- [ ] `deploymentAutoPrepare`를 Gateway·Worker에, `deploymentBootstrapImage`를 Worker에만 전달한다. pull ID 할당 및 환경 참여 권한을 대조한다. 삭제·정리 역할의 기존 ACA 범위는 유지한다.
+- [ ] 인프라 테스트와 `npm --prefix gateway-cli test`를 실행한다. 수동 설치 및 자동 모드 전환·중단·비용·복구·업데이트 순서와 적용 조건을 기록한다.
+- [ ] 별도 승인 후 비운영 환경에서 최초 배포, 재배포, 웹 API 설정 유지, 승인·롤백을 확인한다. 그 전에는 Azure 검증 완료로 표시하지 않는다.

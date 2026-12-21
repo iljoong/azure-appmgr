@@ -1,5 +1,7 @@
 # gwctl STAGE/PROD 리비전 교환 Implementation Plan
 
+> 후속 작업: [최초 ACA 자동 준비와 웹 우선 동기화](2026-12-21-gwctl-auto-prepare-sync.md). 이 문서의 기존 수동 준비 절차는 자동 모드를 끈 환경에 유지한다.
+
 ### 2026-12-20 · [관리 리비전 비활성화](../specs/2026-12-19-gwctl-aca-revisions-design.md#관리-리비전-비활성화)
 
 **연동 계약:** `DEPLOYMENT_CLEANUP_APPS`는 관리 허용 목록의 부분집합이며 기본은 빈 목록이다. `gateway/src/admin.mjs`의 Web 관리자 `POST /gw/api/apps/{app}/deactivate`는 `If-Match`, `{ revisions: string[] }`를 받고 `gateway/src/deployments.mjs`의 `transition`으로 202 작업을 발행한다. `operation=deactivate`, `generation`, `appEtag`, `targetsJson`(확인한 이름 배열), `requesterOid`, `requesterAdmin=true`를 저장한다. 자동 요청은 `operation=cleanup`으로 구분하고 사용자 지정 대상은 받지 않는다.
