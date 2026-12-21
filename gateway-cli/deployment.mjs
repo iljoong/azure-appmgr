@@ -2,15 +2,18 @@ import { parseArgs } from 'node:util'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { checkApp, checkDeploymentId, CliError, guid } from './client.mjs'
 import { packageSource } from './source.mjs'
+import { prepareConfig } from './sync.mjs'
 
 const states = new Set(['awaitingUpload', 'queued', 'building', 'deploying', 'verifying', 'linking', 'succeeded', 'failed', 'expired', 'needsOperator'])
 const finished = new Set(['succeeded', 'failed', 'expired', 'needsOperator'])
 
 export function parseDeployment(group, action, args) {
-  const deploy = group === 'apps' && action === 'deploy'
-  if (!deploy && !(group === 'deployments' && ['status', 'wait', 'logs'].includes(action))) return
+  const appCommand = group === 'apps' && ['deploy', 'sync'].includes(action)
+  if (!appCommand && !(group === 'deployments' && ['status', 'wait', 'logs'].includes(action))) return
+  const deploy = action === 'deploy'
   const options = { json: { type: 'boolean' } }
-  if (deploy) for (const key of ['no-confirm', 'no-wait', 'dry-run']) options[key] = { type: 'boolean' }
+  if (appCommand) for (const key of ['no-confirm', 'dry-run']) options[key] = { type: 'boolean' }
+  if (deploy) options['no-wait'] = { type: 'boolean' }
   if (deploy) options['upload-mode'] = { type: 'string', default: 'sas' }
   if (action === 'logs') options.cursor = { type: 'string' }
   let parsed
@@ -19,7 +22,7 @@ export function parseDeployment(group, action, args) {
   if (parsed.positionals.length !== 1) throw new CliError('앱 또는 배포 ID 한 개를 지정하세요.')
   const { values, positionals: [id] } = parsed
   if (deploy && !['sas', 'gateway'].includes(values['upload-mode'])) throw new CliError('--upload-mode는 sas 또는 gateway여야 합니다.')
-  return { action, id: deploy ? checkApp(id) : checkDeploymentId(id), noConfirm: values['no-confirm'],
+  return { action, id: appCommand ? checkApp(id) : checkDeploymentId(id), noConfirm: values['no-confirm'],
     noWait: values['no-wait'], dryRun: values['dry-run'], cursor: values.cursor, uploadMode: values['upload-mode'] }
 }
 
@@ -89,19 +92,35 @@ export async function runDeployment(command, { client, cwd, confirm, log, fetche
   if (action === 'status') return readStatus((await client.deployment(id)).data, id)
   if (action === 'wait') return wait(client, id, log)
   const { gatewayOrigin } = client.target
-  const { commit, bytes, gatewayUrl } = await packageSource(cwd, id, gatewayOrigin)
   const { data: app } = await client.read(id)
   if (app?.app !== id || app.stage !== 'dev' || !guid.test(client.target.account)) throw new CliError('개발 앱과 로그인 계정을 확인하세요.')
-  if (gatewayUrl === '') {
-    const { data: remote } = await client.read(id, true)
-    if (remote?.app !== id || ![gatewayOrigin, `${gatewayOrigin}/`].includes(remote.gatewayUrl)) {
-      throw new CliError('Gateway가 반환한 app.config.json이 대상 앱 ID와 로그인 프로필 주소에 일치하지 않습니다.')
-    }
+  const { data: remote, etag } = await client.read(id, true)
+  const deploy = action === 'deploy'
+  if (deploy && (typeof etag !== 'string' || !etag.trim() || etag.trim() === '*')) {
+    throw new CliError('앱 설정의 구체적인 ETag가 없습니다. Gateway를 업데이트하세요.')
   }
-  const preview = { ...client.target, gatewaySource: gatewayUrl === '' ? 'verifiedProfile' : 'app.config.json', app: id, commit, compressedBytes: bytes.length, uploadMode: command.uploadMode }
+  const plan = await (deploy ? packageSource : prepareConfig)(cwd, id, gatewayOrigin, remote)
+  const preview = { ...client.target, gatewaySource: plan.gatewayUrl === '' ? 'verifiedProfile' : 'app.config.json',
+    app: id, ...plan.preview, ...(deploy && { commit: plan.commit, compressedBytes: plan.bytes.length, uploadMode: command.uploadMode }) }
   if (command.dryRun) return preview
-  if (!await confirm(preview)) throw new CliError('배포를 취소했습니다.')
-  const { data: ticket } = await client.startDeployment(id, commit, command.uploadMode)
+  if (!await confirm(preview)) throw new CliError(deploy ? '배포를 취소했습니다.' : '동기화를 취소했습니다.')
+  await plan.apply()
+  if (!deploy) return { ...preview, applied: true }
+  try {
+    const result = await submit(command, client, plan, etag, log, fetcher)
+    if (preview.changed && finished.has(result.status) && result.status !== 'succeeded') log(retained)
+    return result
+  } catch (error) {
+    if (preview.changed) log(retained)
+    throw error
+  }
+}
+
+const retained = '로컬 app.config.json은 동기화된 상태로 유지됩니다.'
+
+async function submit(command, client, { commit, bytes }, etag, log, fetcher) {
+  const { id } = command
+  const { data: ticket } = await client.startDeployment(id, commit, command.uploadMode, etag)
   const deploymentId = checkDeploymentId(ticket?.deploymentId, id)
   log(`배포 ID: ${deploymentId} (재조회: gwctl deployments status ${deploymentId})`)
   if (command.uploadMode === 'gateway') {

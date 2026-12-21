@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process'
 import { createGzip } from 'node:zlib'
 import { pipeline } from 'node:stream/promises'
-import { readFile } from 'node:fs/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import tar from 'tar-stream'
 import { CliError } from './client.mjs'
+import { mergeConfig, parseConfig, prepareConfig } from './sync.mjs'
 
 const MiB = 1024 * 1024
 const excluded = /^(?:\.git|\.env.*|node_modules|dist|build|coverage|\.vite|\.cache|\.next|\.turbo|registration|_test\.md|\.npmrc|\.yarnrc(?:\.yml)?|\.netrc|\.git-credentials|\.ssh|\.azure|\.aws|\.docker|secrets?|credentials(?:\.json)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|.*\.(?:pem|key|pfx|p12|jks|keystore|har))$/i
@@ -20,20 +21,21 @@ function git(cwd, args, { maxBuffer = 8 * MiB, input } = {}) {
   return result.stdout
 }
 
-function verifyConfig(bytes, app, origin) {
-  let config
-  try { config = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')) } catch { /* fail closed */ }
-  if (config?.app !== app || !['', origin, `${origin}/`].includes(config.gatewayUrl)) {
-    throw new CliError('app.config.json의 app 및 gatewayUrl이 앱 ID와 Gateway 프로필에 일치해야 합니다.')
-  }
-  return config.gatewayUrl
-}
+const dirty = () => new CliError('앱 폴더에 커밋하지 않은 변경이 있습니다. 먼저 커밋하세요.')
 
-export async function packageSource(cwd, app, origin) {
+export async function packageSource(cwd, app, origin, remote) {
+  const config = await prepareConfig(cwd, app, origin, remote)
   const commit = git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).toString().trim()
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new CliError('Git HEAD 커밋을 확인하세요.')
-  if (git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none', '--', '.']).length) {
-    throw new CliError('앱 폴더에 커밋하지 않은 변경이 있습니다. 먼저 커밋하세요.')
+  const status = () => git(cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none', '--', '.'])
+  const initial = status()
+  let staged
+  if (initial.length) {
+    // Only one ordinary modification is allowed, with no file type or mode change.
+    const match = /^1 ([.M])[.M] N\.\.\. (100644|100755) \2 \2 [a-f0-9]+ ([a-f0-9]+) ([^\0]+)\0$/.exec(initial.toString())
+    const prefix = git(cwd, ['rev-parse', '--show-prefix']).toString().replace(/\r?\n$/, '')
+    if (!match || match[4] !== `${prefix}app.config.json`) throw dirty()
+    if (match[1] === 'M') staged = parseConfig(git(cwd, ['cat-file', 'blob', match[3]], { maxBuffer: 128 * MiB }))
   }
   const listing = git(cwd, ['ls-tree', '-rlz', commit, '--', '.'])
   const files = []
@@ -52,7 +54,6 @@ export async function packageSource(cwd, app, origin) {
     files.push({ hash, size, path, mode: mode === '100755' ? 0o755 : 0o644 })
   }
   if (!files.some(f => f.path === 'app.config.json')) throw new CliError('앱 폴더의 app.config.json을 먼저 커밋하세요.')
-  const gatewayUrl = verifyConfig(await readFile(join(cwd, 'app.config.json')), app, origin)
   // Read immutable blob objects in one Git invocation; no checkout, filters or submitted build scripts.
   const blobs = git(cwd, ['cat-file', '--batch'], {
     input: files.map(f => f.hash + '\n').join(''), maxBuffer: total + files.length * 100 + 1,
@@ -64,8 +65,14 @@ export async function packageSource(cwd, app, origin) {
     offset += header.length
     file.bytes = blobs.subarray(offset, offset + file.size)
     offset += file.size + 1
-    if (file.path === 'app.config.json' && verifyConfig(file.bytes, app, origin) !== gatewayUrl) {
-      throw new CliError('로컬 app.config.json과 커밋의 Gateway 주소가 다릅니다. 먼저 커밋하세요.')
+    if (file.path === 'app.config.json') {
+      const head = parseConfig(file.bytes)
+      const expected = mergeConfig(head, remote, origin)
+      if (!isDeepStrictEqual(expected, config.merged) || (head.gatewayUrl && !config.gatewayUrl)) throw dirty()
+      if (staged !== undefined && (!isDeepStrictEqual(expected, mergeConfig(staged, remote, origin))
+        || (head.gatewayUrl && !staged.gatewayUrl))) throw dirty()
+      file.bytes = config.bytes
+      file.size = config.bytes.length
     }
   }
   const pack = tar.pack()
@@ -94,5 +101,9 @@ export async function packageSource(cwd, app, origin) {
     pack.finalize()
   }
   await Promise.all([compressed, fill()])
-  return { commit, bytes: Buffer.concat(chunks), gatewayUrl }
+  async function apply() {
+    if (!initial.equals(status()) || git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).toString().trim() !== commit) throw dirty()
+    await config.apply()
+  }
+  return { commit, bytes: Buffer.concat(chunks), gatewayUrl: config.gatewayUrl, preview: config.preview, apply }
 }

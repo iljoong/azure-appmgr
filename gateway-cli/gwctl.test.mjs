@@ -25,6 +25,15 @@ const cliClientId = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
 const oid = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
 const config = { gatewayOrigin: 'https://gw.example', tenantId, apiClientId, cliClientId }
 
+test('sync help describes local changes and rejects deploy-only flags before login', async t => {
+  const output = []
+  t.mock.method(console, 'log', line => output.push(line))
+  await cli.main(['apps', 'sync', '--help'])
+  assert.match(output[0], /apps sync .*앱 ID/)
+  assert.match(output[0], /app.config.json/)
+  await assert.rejects(cli.main(['apps', 'sync', 'todo-x', '--no-wait']), /옵션/)
+})
+
 test('CLI entry point runs directly and displays help', { skip: process.platform === 'win32' }, () => {
   const result = spawnSync(fileURLToPath(new URL('./cli.mjs', import.meta.url)), ['--help'], { encoding: 'utf8' })
   assert.ifError(result.error)
