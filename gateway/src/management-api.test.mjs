@@ -320,6 +320,43 @@ test('managed delete needs explicit admin confirmation and pins the reviewed gen
   assert.equal((await store.getApp('own')).release.stageRevision, 'own--a')
 })
 
+test('managed delete preserves development sessions on rejection and blocks both instances on acceptance', async t => {
+  let status, blocked = false
+  const deployments = { managedApps: new Set(['own']), acaVerified: true, blocked: async () => blocked,
+    transition: async () => {
+      if (status) throw Object.assign(new Error(), { status, expose: true, code: status === 409 ? 'DEPLOYMENT_ACTIVE' : 'RECORD_MODIFIED' })
+      blocked = true
+      return { deploymentId: `own.${randomUUID()}`, status: 'queued' }
+    } }
+  const first = await setup(t, true, undefined, deployments)
+  const other = await setup(t, true, first.store, deployments)
+  const etag = await first.store.putApp({ ...app, enabled: true, staticUpstream: null, release: {
+    generation: 'g', resourceId: 'resource', stageRevision: 'own--a', change: 'change',
+  } })
+  function pair({ cookie, devSessions }) {
+    const challenge = createHash('sha256').update('verifier').digest('base64url')
+    const code = devSessions.issueCode({ app: 'own', generation: 'g', sessionId: cookie.slice(3), challenge,
+      user: { oid, roles: ['Gateway.Developer'] } })
+    return devSessions.redeem(code, 'verifier').credential
+  }
+  const local = pair(first), remote = pair(other)
+  const me = (instance, token) => instance.call('/auth/me', 'GET', { 'x-gateway-dev-session': token })
+  const remove = () => first.call('/gw/api/apps/own', 'DELETE', { cookie: first.cookie, origin, 'if-match': etag }, { confirm: 'own' })
+  assert.equal((await me(first, local)).status, 200)
+  for (status of [409, 412]) {
+    assert.equal((await remove()).status, status)
+    assert.equal((await me(first, local)).status, 200)
+  }
+  blocked = true
+  assert.equal((await me(other, remote)).status, 401)
+  blocked = false
+  assert.equal((await me(other, remote)).status, 200)
+  status = undefined
+  assert.equal((await remove()).status, 202)
+  assert.equal(first.devSessions.get(local), undefined)
+  assert.equal((await me(other, remote)).status, 401)
+})
+
 test('default disabled deployment service never issues uploads, even to administrators', async t => {
   const { call, cookie } = await setup(t)
   for (const auth of [{ authorization: 'Bearer admin' }, { cookie, origin }]) {

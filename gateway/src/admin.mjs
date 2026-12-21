@@ -189,8 +189,8 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
           const { generation, change, resourceId } = existing.release
           if (!guid.test(requesterOid) || !generation || !change || !resourceId ||
               !req.headers['content-type'] || (await readJson(req)).confirm !== name) return fail(res, 409, 'MANAGED_APP')
-          await devSessions?.revokeApp(name)
           const accepted = await deployments.transition({ app: name, operation: 'delete', appEtag: etag, generation, requesterOid })
+          await devSessions?.revokeApp(name)
           audit('delete-managed-app', name)
           return json(res, 202, accepted)
         }

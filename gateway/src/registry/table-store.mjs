@@ -101,6 +101,15 @@ export function createTableStore({
     },
     listApps: () => list(apps),
     listApis: () => list(apis),
+    async fenceSettings(name, etag, deploymentId) {
+      if (!etag || etag === '*') throw modified()
+      try {
+        await apps.updateEntity({ partitionKey, rowKey: name, settingsFence: deploymentId }, 'Merge', { etag })
+      } catch (error) {
+        // A changed or removed entity already rejects a delayed If-Match write.
+        if (error.statusCode !== 412 && !(error.statusCode === 404 && error.code !== 'TableNotFound')) throw error
+      }
+    },
     putApp: obj => put(apps, obj.app, obj),
     createApp: obj => create(apps, obj.app, obj, 'APP_EXISTS'),
     updateApp: (obj, etag) => update(apps, obj.app, obj, etag),

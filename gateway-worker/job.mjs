@@ -71,9 +71,10 @@ async function discardInventory(deployments, app, inventory) {
     await deployments.deleteEntity(app, inventory.prefix + i).catch(() => {})
 }
 
-async function priorItems(deployments, app, generation, previous) {
+async function priorItems(deployments, app, generation, previous, allowStale = false) {
   const items = new Map()
-  if (previous?.generation !== generation || previous.status !== 'ready' || !previous.prefix) return items
+  if (previous?.generation !== generation || !previous.prefix ||
+      !(previous.status === 'ready' || (allowStale && previous.status === 'stale' && previous.protectionKey))) return items
   const { prefix, count } = previous
   const filter = `PartitionKey eq '${app}' and RowKey ge '${prefix}' and RowKey lt '${prefix}:'`
   for await (const row of deployments.listEntities({ queryOptions: { filter } })) {
@@ -97,13 +98,20 @@ function protection(item, release, target, unsafe) {
   return null
 }
 
-async function observeRevisions({ record, cloud, release, prior, now }) {
+function protectionKey(release, etag, snapshot) {
+  const { resourceId, change, prodRevision, stageRevision, previousRevision, bootstrapRevision } = release
+  return JSON.stringify([resourceId, etag, change, prodRevision, stageRevision, previousRevision, bootstrapRevision, snapshot])
+}
+
+async function observeRevisions({ record, cloud, release, prior, previous, etag, now, onSnapshot }) {
   const { app } = record
   const { generation, prodRevision, stageRevision, previousRevision } = release
   if (cloud.targetId(app) !== release.resourceId) throw fail('TARGET_CHANGED')
   const before = await cloud.app(record)
   if (!before?.ready || before.id !== release.resourceId || before.generation !== generation ||
       !concrete(before.snapshot)) throw fail('TARGET_CHANGED')
+  const key = protectionKey(release, etag, before.snapshot)
+  if (matchesRelease(before, release)) onSnapshot?.(key)
   const revisions = await cloud.listRevisions(record)
   const after = await cloud.app(record)
   if (!after?.ready || after.snapshot !== before.snapshot || after.id !== before.id ||
@@ -136,17 +144,18 @@ async function observeRevisions({ record, cloud, release, prior, now }) {
         (!wakingRoute(i) && !['Running', 'RunningAtMaxScale', 'ScaledToZero', 'Failed', 'ActivationFailed'].includes(i.runningState)))) ||
       (!i.active && before.traffic.some(t => t.revisionName === i.name)))
   const observedAt = new Date(now()).toISOString()
+  const reuse = previous?.status !== 'stale' || previous.protectionKey === key
   for (const item of items) {
     item.protectedReason = protection(item, release, before, unsafe)
     item.canDeactivate = !item.protectedReason
-    const old = prior.get(item.name)
+    const old = reuse && prior.get(item.name)
     const since = old?.canDeactivate && old.createdAt === item.createdAt && old.digest === item.digest &&
       Date.parse(old.unprotectedAt) <= Date.parse(observedAt) ? old.unprotectedAt : observedAt
     item.unprotectedAt = item.canDeactivate ? since : null
     const delay = item.name === release.bootstrapRevision ? 0 : 86400000
     item.eligibleAt = item.canDeactivate ? new Date(Date.parse(since) + delay).toISOString() : null
   }
-  return { items, observedAt, mismatch, unsafe, snapshot: before.snapshot }
+  return { items, observedAt, mismatch, unsafe, snapshot: before.snapshot, key }
 }
 
 export async function prepareInventory({ record, apps, deployments, cloud, previous, guard, now = Date.now }) {
@@ -161,9 +170,15 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
   if (record.operation === 'refresh' && start.etag !== record.appEtag) return null
   const generation = release.generation ?? release.resourceId
   const staged = { prefix: `rev.${randomUUID()}.`, count: 0 }
+  let unchanged = false
   try {
-    const prior = await priorItems(deployments, app, generation, previous)
-    const { items, observedAt, mismatch } = await observeRevisions({ record, cloud, release, prior, now })
+    const prior = await priorItems(deployments, app, generation, previous, true)
+    const { items, observedAt, mismatch, unsafe, key } = await observeRevisions({
+      record, cloud, release, prior, previous, etag: start.etag, now,
+      onSnapshot: key => { unchanged = key === previous?.protectionKey },
+    })
+    // A complete observation supersedes the old protection history even if publication fails.
+    unchanged = false
     await guard?.()
     for (const item of items) {
       await deployments.createEntity({ partitionKey: app, rowKey: staged.prefix + staged.count, data: JSON.stringify(item) })
@@ -174,13 +189,15 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
       await discardInventory(deployments, app, staged)
       return null
     }
-    return { generation, ...staged, observedAt, status: mismatch ? 'mismatch' : 'ready' }
+    return { generation, ...staged, observedAt, status: mismatch ? 'mismatch' : 'ready',
+      ...(!unsafe && concrete(release.generation) && { protectionKey: key }) }
   } catch (error) {
     await discardInventory(deployments, app, staged)
     if (error.safeCode === 'LEASE_LOST') throw error
     if (previous?.generation === generation && previous.observedAt) {
-      const { prefix, count, observedAt } = previous
-      return { generation, prefix, count, observedAt, status: previous.status === 'mismatch' ? 'mismatch' : 'stale' }
+      const { prefix, count, observedAt, protectionKey } = previous
+      return { generation, prefix, count, observedAt, status: previous.status === 'mismatch' ? 'mismatch' : 'stale',
+        ...(unchanged && (!error.safeCode || error.safeCode === 'REMOTE_INDETERMINATE') && { protectionKey }) }
     }
     return { generation, status: 'error' }
   }
@@ -291,10 +308,10 @@ export async function deactivateRevisions({ record, apps, deployments, cloud, gu
     if (!cloud.cleanupAllowed(app) || !concrete(generation) || !authorized || record.targetRevision != null)
       throw fail('APP_NOT_AUTHORIZED')
     const previous = await optional(deployments, app, 'revisions')
-    const prior = await priorItems(deployments, app, generation, previous)
+    const prior = await priorItems(deployments, app, generation, previous, automatic)
     const observe = async () => {
       const release = await read()
-      const result = await observeRevisions({ record, cloud, release, prior, now })
+      const result = await observeRevisions({ record, cloud, release, prior, previous, etag: record.appEtag, now })
       if (result.unsafe || (state.snapshot && state.snapshot !== result.snapshot)) throw fail('TARGET_CHANGED')
       return { ...result, bootstrap: release.bootstrapRevision }
     }
@@ -356,7 +373,8 @@ export async function deactivateRevisions({ record, apps, deployments, cloud, gu
     errorCode = error.safeCode ?? 'REMOTE_INDETERMINATE'
     if (current) state.results.push({ name: current, result: 'failed', errorCode, at: new Date(now()).toISOString() })
   }
-  await save({ status: errorCode ? 'failed' : 'succeeded', ...(errorCode && { errorCode }), workerState: state })
+  const status = errorCode === 'DEACTIVATION_PENDING' ? 'needsOperator' : errorCode ? 'failed' : 'succeeded'
+  await save({ status, ...(errorCode && { errorCode }), workerState: state })
 }
 
 export async function processMessage({ queue, message, deployments, apps, cloud, credential, endpoint, run = runDeployment }) {

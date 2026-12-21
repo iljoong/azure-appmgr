@@ -88,13 +88,15 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
   async function readDevelopment(name) {
     const app = await readApp(name)
     if (!isManagedApp(app, deployments)) return app
-    if (await deployments?.blocked?.(name)) return undefined
+    // A delete reservation may still be rejected. Deny access without treating it as a missing app.
+    if (await deployments?.blocked?.(name)) return null
     const dev = projectDevelopment(app)
     return dev && { ...dev, managed: true, generation: app.release?.generation ?? app.etag }
   }
 
   // Dev sessions are re-checked on every request so registry changes take effect immediately.
   const stillDeveloping = (who, app) => {
+    if (app === null) return false
     if (app && app.generation !== who.dev.generation) return false
     if (app?.enabled && canDevelop(app, who.dev.user)) return true
     if (app?.enabled) devSessions.revokeWhere(app.app, user => !canDevelop(app, user))

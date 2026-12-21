@@ -5,6 +5,7 @@
 ## 필수 규칙
 
 - API는 `src\gateway\client.ts`의 `apiFetch('api/<api>/...')`로만 호출합니다. 선행 `/`, 앱 base 경로 하드코딩, `src\gateway` 밖의 직접 `fetch`는 금지합니다.
+- STAGE와 PROD는 같은 빌드를 사용합니다. API 경로는 `appBase(location.pathname)`으로 결정하고 STAGE에서 `/app/<app>-stage/` 접두사를 유지합니다.
 - 절대 요청 경로는 `GET /auth/me`, `POST /auth/logout`(form), 로그인 이동 `/auth/login`만 허용합니다.
 - 401 `AUTH_REQUIRED`는 `safeLoginUrl`로 검증한 `loginUrl`로 최상위 창을 이동합니다. 나머지 오류는 `describeError`로 표시합니다.
 - token·secret·MSAL·Azure SDK 인증·`Authorization`·`Bearer`·쿠키 조작·브라우저 저장소의 토큰 저장 코드를 추가하지 않습니다. `.env`에는 `GATEWAY_URL`만 두고 `.env`와 `registration`은 커밋하지 않습니다.

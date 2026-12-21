@@ -34,7 +34,9 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 
 PROD·STAGE가 `Provisioned/Activating`인 경우 다른 리비전의 정리는 허용한다. 정리 대상 자체가 기동 중이거나 상태가 불명확하면 쓰기를 중단한다. 비활성 리비전의 영구 정리는 ACA 보존 정책에 맡기며 ACR 이미지는 삭제하지 않는다.
 
-작업 행의 `requesterOid`(`system`은 자동 실행), `targetsJson`(수동) 또는 `workerStateJson.targets`(자동), `workerStateJson.results`에서 대상별 결과와 시각을 확인한다. 각 요청 전 의도를 저장하고 재전달 시 진행 중인 요청은 반복하지 않는다. 실제 비활성이 확인되지 않으면 `DEACTIVATION_PENDING`으로 실패하며 앞서 완료한 항목이나 배포를 되돌리지 않는다.
+목록 조회가 일시적으로 실패해 `stale`이 되더라도 동일 세대·등록 ETag·변경 태그·보호 대상·ACA 스냅샷을 확인한 경우에는 복구 시 같은 이름·생성 시각·이미지 digest의 비보호 시각을 유지한다. 보호 이력을 확인할 수 없으면 시각을 초기화한다. 수동 요청에는 `ready` 목록이 필요하며 자동 정리도 최신 ARM 상태를 재검증한다.
+
+작업 행의 `requesterOid`(`system`은 자동 실행), `targetsJson`(수동) 또는 `workerStateJson.targets`(자동), `workerStateJson.results`에서 대상별 결과와 시각을 확인한다. 각 요청 전 의도를 저장하고 재전달 시 진행 중인 요청은 반복하지 않는다. 실제 비활성이 확인되지 않으면 `DEACTIVATION_PENDING`으로 `needsOperator`에 보류하고 `active` 잠금을 유지한다. 운영자가 `workerStateJson.pending` 대상과 ARM 상태를 확인해 잠금을 해소하기 전에는 다음 자동 정리를 포함한 앱 작업을 재접수하지 않는다. 앞서 완료한 항목이나 배포는 되돌리지 않는다.
 
 배포·승인·롤백·삭제는 읽기 전용 갱신만 대체한다. Gateway가 `active`와 갱신 작업의 ETag를 한 트랜잭션에서 확인해 잠금을 넘기고 갱신을 `expired`로 종료한다. 선점된 Worker는 목록을 게시하지 않고 자체 임시 행만 정리한다. 삭제는 의도를 먼저 저장하고 DELETE를 한 번만 전송한다. 3초 간격으로 최대 31회 부재를 확인하며 `DELETE_PENDING`이면 자동 재발행 없이 등록과 잠금을 보존한다.
 

@@ -17,7 +17,7 @@ const condition = row => {
   return { etag: row.etag }
 }
 
-export function createDeployments({ table, blobs, enqueue, getApp, managedApps = new Set(), autoPrepare = false,
+export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings, managedApps = new Set(), autoPrepare = false,
   cleanupApps = new Set(), cleanup = false, now = Date.now, log = () => {} }) {
   const automatic = app => autoPrepare === true && !managedApps.has(app)
   async function get(app, id) {
@@ -90,6 +90,7 @@ export function createDeployments({ table, blobs, enqueue, getApp, managedApps =
     const refreshOnly = operation === 'refresh'
     const lock = { partitionKey: app, rowKey: 'active', deploymentId }
     if (reserve) Object.assign(lock, { operation, reservationUntil: iso(now() + 5 * minute) })
+    if (operation === 'settings') lock.appEtag = action[1].appEtag
     for (let attempt = 0; ; attempt++) {
       const current = await get(app, 'active')
       if (operation === 'promote' || operation === 'rollback') {
@@ -99,6 +100,12 @@ export function createDeployments({ table, blobs, enqueue, getApp, managedApps =
       const actions = [['create', lock]]
       if (!reserve) actions.push(action)
       if (current && Date.parse(current.reservationUntil) <= now()) {
+        if (current.operation === 'settings') {
+          // Expiry alone can't cancel a write already sent to the other table.
+          // Older reservations didn't store the reviewed ETag.
+          const etag = current.appEtag ?? (await getApp(app))?.etag
+          if (etag) await fenceSettings(app, etag, current.deploymentId)
+        }
         actions[0] = ['update', lock, 'Replace', condition(current)]
       } else if (current) {
         if (refreshOnly || operation === 'deactivate' || operation === 'cleanup') throw error(409, 'DEPLOYMENT_ACTIVE')
@@ -129,7 +136,7 @@ export function createDeployments({ table, blobs, enqueue, getApp, managedApps =
     }
     const lock = await get(app, 'active')
     if (lock?.deploymentId !== deploymentId) throw error(409, 'DEPLOYMENT_ACTIVE')
-    let handedOff = false
+    let handedOff = false, timer, renewing
     try {
       const current = await getApp(app)
       const uploading = row.operation === 'deploy'
@@ -142,7 +149,23 @@ export function createDeployments({ table, blobs, enqueue, getApp, managedApps =
       if (row.operation === 'deactivate' && !canDeactivate(await inventory(app, generation), JSON.parse(row.targetsJson)))
         throw error(409, 'REVISION_MISMATCH')
       if (!(Date.parse(lock.reservationUntil) > now())) throw error(409, 'DEPLOYMENT_ACTIVE')
-      if (run) return await run()
+      if (run) {
+        const renew = async () => {
+          const owner = await get(app, 'active')
+          if (owner?.deploymentId !== deploymentId || !(Date.parse(owner.reservationUntil) > now())) {
+            clearInterval(timer)
+            return
+          }
+          await table.updateEntity({ partitionKey: app, rowKey: 'active', reservationUntil: iso(now() + 5 * minute) },
+            'Merge', condition(owner))
+        }
+        timer = setInterval(() => {
+          renewing ??= renew().catch(() => log('deployment: settings reservation renewal failed'))
+            .finally(() => { renewing = undefined })
+        }, minute)
+        timer.unref()
+        return await run()
+      }
       await table.submitTransaction([
         ['update', { partitionKey: app, rowKey: 'active', deploymentId,
           ...(uploading && { operation: 'deploy', reservationUntil: row.expiresAt }) }, 'Replace', condition(lock)],
@@ -151,9 +174,16 @@ export function createDeployments({ table, blobs, enqueue, getApp, managedApps =
       ])
       handedOff = true
     } finally {
-      if (!handedOff) await table.deleteEntity(app, 'active', condition(lock)).catch(e => {
-        if (!conflict(e) && e.statusCode !== 404) log('deployment: reservation release deferred')
-      })
+      if (!handedOff) {
+        clearInterval(timer)
+        await renewing
+        try {
+          const owner = timer ? await get(app, 'active') : lock
+          if (owner?.deploymentId === deploymentId) await table.deleteEntity(app, 'active', condition(owner))
+        } catch (e) {
+          if (!conflict(e) && e.statusCode !== 404) log('deployment: reservation release deferred')
+        }
+      }
     }
   }
   function saveSettings(app, appEtag, run) {

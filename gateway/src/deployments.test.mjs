@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createDeployments } from './deployments.mjs'
+import { createTableStore } from './registry/table-store.mjs'
 
 const conflict = statusCode => Object.assign(new Error('storage error'), { statusCode })
 function fixture(cleanup = false, options = {}) {
@@ -99,6 +100,51 @@ test('settings writes exclude delete admission, which rechecks the reviewed ETag
   assert.deepEqual(messages, [])
   await other.transition({ app, operation: 'delete', generation, appEtag: 'v2' })
   await assert.rejects(service.saveSettings(app, 'v2', () => assert.fail('saved during deletion')), { code: 'DEPLOYMENT_ACTIVE' })
+})
+
+test('a slow settings write keeps its reservation across multiple five-minute windows', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const record = { etag: 'v1', release: { generation: 'g' } }
+  const getApp = async () => record
+  const { service, rows, table, tick } = fixture(false, { getApp })
+  let time = Date.UTC(2026, 11, 13)
+  const other = createDeployments({ table, now: () => time, getApp })
+  await service.saveSettings('orders', 'v1', async () => {
+    for (let i = 0; i < 12; i++) {
+      time += 60_000
+      tick(60_000)
+      t.mock.timers.tick(60_000)
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    await assert.rejects(other.transition({ app: 'orders', operation: 'delete', generation: 'g', appEtag: 'v1' }),
+      { code: 'DEPLOYMENT_ACTIVE' })
+    record.etag = 'v2'
+  })
+  assert.equal(rows.size, 0)
+})
+
+test('recovery fences a paused settings writer before admitting a new delete and preserves its successor', async () => {
+  let record = { etag: 'v1', data: JSON.stringify({ app: 'orders', release: { generation: 'g' } }) }
+  const { getApp, updateApp, fenceSettings } = createTableStore({ createClient: () => ({
+    getEntity: async () => record,
+    async updateEntity(patch, mode, { etag }) {
+      if (patch.rowKey !== 'orders' || patch.partitionKey !== 'v1' || record.etag !== etag) throw conflict(412)
+      record = { ...(mode === 'Merge' ? record : {}), ...patch, etag: 'v2' }
+      return record
+    },
+  }) })
+  const { service, table, rows, tick } = fixture(false, { getApp })
+  const other = createDeployments({ table, getApp, now: () => Date.UTC(2026, 11, 13, 0, 6), fenceSettings })
+  const remove = appEtag => other.transition({ app: 'orders', operation: 'delete', generation: 'g', appEtag })
+  let successor
+  await assert.rejects(service.saveSettings('orders', 'v1', async () => {
+    tick(360_000)
+    await assert.rejects(remove('v1'), { code: 'RECORD_MODIFIED' })
+    successor = await remove('v2')
+    await updateApp({ app: 'orders', displayName: 'late' }, 'v1')
+  }), { code: 'RECORD_MODIFIED' })
+  assert.equal(rows.get('active').deploymentId, successor.deploymentId)
+  assert.equal(await other.blocked('orders'), true)
 })
 
 test('an abandoned delete admission cannot keep refresh blocked after the reservation expires', async () => {
