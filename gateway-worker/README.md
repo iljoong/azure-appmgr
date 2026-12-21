@@ -9,7 +9,10 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 | `DEPLOYMENT_QUEUE_URL` | Queue의 HTTPS URL. SAS를 넣지 않는다. 작업자는 Blob 컨테이너 URL을 사용하지 않는다. |
 | `DEPLOYMENT_TABLE_NAME` | 기본값은 `deployments`. 시험 큐 `relay-<12자리 소문자 hex>`는 같은 접미사의 `relay<hex>` 테이블과만 사용할 수 있다. 완료 처리와 잠금 해제도 이 테이블을 사용한다. **`apps`는 격리되지 않는다.** 운영 앱 연결을 변경하지 않는 시험은 별도 Table 계정에 `apps` 행을 복제한 뒤 실행한다. |
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOGIN_SERVER` | 서버 관리 빌드 Task 전체 ARM ID 및 ACR 로그인 호스트 |
-| `DEPLOYMENT_MANAGED_APPS` | Gateway와 동일한 쉼표 구분 앱 ID 허용 목록. 기본 빈 값은 전부 차단한다. |
+| `DEPLOYMENT_MANAGED_APPS` | Gateway와 동일한 쉼표 구분 수동 준비 앱 ID 목록. 수동 모드에서 빈 값은 전부 차단한다. |
+| `DEPLOYMENT_AUTO_PREPARE` | 기본 `false`. 별도 앱 그룹·검증 플래그·고정 Task가 있는 환경에서만 Gateway와 함께 활성화한다. |
+| `DEPLOYMENT_RESERVED_APPS` | 자동 모드 필수. Gateway와 같은 쉼표 구분 소문자 플랫폼·저장소 이름. 명시 목록 중복 금지. `bootstrap`, `ikgw-build-input`은 항상 예약한다. |
+| `DEPLOYMENT_BOOTSTRAP_IMAGE` | 자동 모드 Worker 전용 필수 값. `<Task ACR>.azurecr.io/bootstrap@sha256:<소문자 hex 64자리>` |
 | `DEPLOYMENT_CLEANUP_APPS` | Gateway와 동일한 관리 앱 부분집합. 기본은 빈 목록이다. 비운영 검증과 운영 승인 후 대상 ACA에만 Worker의 `Microsoft.App/containerApps/revisions/deactivate/action` 권한을 부여한다. |
 | `DEPLOYMENT_ACA_TAGS_VERIFIED` | 내부 레이블 접근과 태그 왕복을 검증한 뒤 Gateway와 Worker 모두 `true` 필수. 기본 `false`. |
 | `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후 Gateway와 Worker 모두 `true` 필수. 기본 `false`. RBAC 자동 검사가 아니다. |
@@ -37,7 +40,9 @@ PROD·STAGE가 `Provisioned/Activating`인 경우 다른 리비전의 정리는 
 
 `node preflight.mjs <id>`는 폐기용 내부 ACA의 실제 레이블과 기본 경로를 ETag 없이 확인한다. 다른 작성자를 차단하고 `--apply-disposable <id>`에 같은 ARM ID를 다시 지정해야만 태그 PATCH·재조회·복원·재확인을 수행한다. 다른 변경이나 불명확한 결과가 있으면 자동 복원·재시도 없이 중단한다. `operator.mjs`는 별도 관리 ID의 이관·보존 도구다. 일반 Worker Job에서는 두 도구를 호출하지 않는다. [실행 조건 및 복구 절차](../manual/gateway-worker-guide.md#비운영-선행-검증과-초기-이미지)를 참고한다.
 
-최초 준비와 유지보수는 Worker까지 중지하고 단일 작성자로 수행한다. 신규는 `prepare-managed-app.ps1`의 `-Apply -SingleWriterVerified`로 준비한다. `appmgr-managed=true`, `appmgr-app=<app>`, `appmgr-generation=<app>.<UUID>`와 함께 신규는 `appmgr-change=<generation>/bootstrap`, 기존 이관은 `appmgr-change=<generation>/switch`를 사용한다. 태그는 잠금이 아니다. Worker는 쓰기 직전 Table과 실제 태그·ingress를 대조하고 결과를 재조회한다.
+수동 최초 준비와 유지보수는 Worker까지 중지하고 단일 작성자로 수행한다. 수동 신규는 `prepare-managed-app.ps1`의 `-Apply -SingleWriterVerified`로 준비한다. `appmgr-managed=true`, `appmgr-app=<app>`, `appmgr-generation=<app>.<UUID>`와 함께 신규는 `appmgr-change=<generation>/bootstrap`, 기존 이관은 `appmgr-change=<generation>/switch`를 사용한다. 태그는 잠금이 아니다. Worker는 쓰기 직전 Table과 실제 태그·ingress를 대조하고 결과를 재조회한다.
+
+[자동 준비](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)는 명시 목록 밖의 신규 배포에만 적용한다. `queued`에서 앱별 `bootstrap` 의도를 먼저 저장하고 부재와 권한을 재확인한 뒤 한 번만 생성한다. 재전달은 조회만 하고 불명확하면 `needsOperator`로 보류한다. 삭제·비활성화·비활성 리비전 복원 권한은 자동으로 부여하지 않는다.
 
 `appmgr-change`는 마지막 라우팅 변경 ID다. 리비전 생성 시 유지하고 전환 시 `<deploymentId>/switch`로 갱신하며 복원 시 이전 값으로 되돌린다. `appmgr-operation`은 별도로 각 PATCH를 `<deploymentId>/revision`, `<deploymentId>/switch`, `<deploymentId>/restore`로 추적한다.
 

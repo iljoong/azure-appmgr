@@ -20,6 +20,9 @@ param gatewayAppName string
 @description('Same-subscription group name, not an ARM ID. Blank uses the platform group.')
 param appsResourceGroupName string = ''
 param deploymentManagedApps string = ''
+param deploymentAutoPrepare bool = false
+param deploymentReservedApps string = ''
+param deploymentBootstrapImage string = ''
 param existingDeleteAssignmentIds object = {}
 param deploymentCleanupApps string = ''
 param deploymentAcaTagsVerified bool = false
@@ -68,12 +71,28 @@ resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: environmentName
 }
 
-var appsGroupName = empty(trim(appsResourceGroupName)) ? resourceGroup().name : trim(appsResourceGroupName)
+var selectedGroup = empty(trim(appsResourceGroupName)) ? resourceGroup().name : trim(appsResourceGroupName)
+var externalGroups = map([pullIdentityId, taskResourceId], id => toLower(join(take(split(id, '/'), 5), '/')))
+var appsGroupName = deploymentAutoPrepare && (!deploymentAcaTagsVerified || !deploymentSingleWriterVerified || toLower(selectedGroup) == toLower(resourceGroup().name) || contains(externalGroups, toLower('${subscription().id}/resourceGroups/${selectedGroup}')))
+  ? fail('Automatic preparation requires verified writes and a dedicated apps group outside the platform, pull identity and Task groups.')
+  : selectedGroup
+var imagePrefix = '${registryLoginServer}/bootstrap@sha256:'
+var digest = skip(deploymentBootstrapImage, length(imagePrefix))
+var invalidHex = filter(range(0, length(digest)), i => !contains('0123456789abcdef', substring(digest, i, 1)))
+var bootstrapImage = deploymentAutoPrepare && (registryLoginServer != '${toLower(split(taskResourceId, '/')[8])}.azurecr.io' || take(deploymentBootstrapImage, length(imagePrefix)) != imagePrefix || length(digest) != 64 || !empty(invalidHex))
+  ? fail('Expected the Task registry bootstrap image pinned by lowercase SHA-256 digest.')
+  : deploymentBootstrapImage
 var platformNames = [toLower(trim(gatewayAppName)), toLower(jobName), toLower(environmentName)]
 var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contains(platformNames, toLower(trim(app)))))
   ? fail('A managed app ID conflicts with a platform resource name.')
   : deploymentManagedApps
 var managedAppIds = empty(trim(managedApps)) ? [] : map(split(managedApps, ','), app => trim(app))
+var reserved = empty(trim(deploymentReservedApps)) ? [] : map(split(deploymentReservedApps, ','), app => trim(app))
+var reservedText = join(reserved, '')
+var invalidReserved = filter(range(0, length(reservedText)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789._/-', substring(reservedText, i, 1)))
+var conflicts = filter(union(reserved, ['bootstrap', 'ikgw-build-input']), app => empty(app) || contains('._/-', take(app, 1)) || contains(managedAppIds, app))
+var reservedApps = (deploymentAutoPrepare && (empty(trim(deploymentReservedApps)) || !empty(filter(platformNames, app => !contains(reserved, app))))) || !empty(invalidReserved) || !empty(conflicts)
+  ? fail('Reserve lowercase platform and repository names separately from managed apps.') : join(reserved, ',')
 var requestedCleanup = empty(trim(deploymentCleanupApps)) ? [] : map(split(deploymentCleanupApps, ','), app => trim(app))
 var cleanupApps = !empty(filter(requestedCleanup, app => empty(app) || !contains(managedAppIds, app)))
   ? fail('Cleanup requires an explicit subset of managed apps.')
@@ -196,6 +215,9 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_ACA_DOMAIN', value: environment.properties.defaultDomain }
             { name: 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID', value: appsGroup.outputs.groupId }
             { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+            { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
+            { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
+            { name: 'DEPLOYMENT_BOOTSTRAP_IMAGE', value: bootstrapImage }
             { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
             { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
             { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }

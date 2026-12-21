@@ -42,7 +42,7 @@ az acr repository show --subscription $subscriptionId -n $registry --image "boot
 
 신규 Bootstrap과 Worker가 만드는 관리 앱 리비전의 기본 복제본 수는 최소 1개, 최대 2개입니다. 기존 기본값 0~10(생략 포함)은 다음 배포부터 1~2로 바꾸고, 다른 범위와 스케일 규칙은 유지합니다. 승인·롤백은 기존 리비전의 스케일을 바꾸지 않습니다. 활성 리비전마다 최소 복제본 비용이 발생할 수 있으므로 이전 리비전 보존 정책도 확인하세요.
 
-등록된 개발 앱마다 운영자가 한 번 수행합니다. `gwctl apps deploy`는 ACA를 생성하지 않습니다. [환경 선택 규칙](../infra/environments/README.md)에 따라 경로·테넌트·구독·관리 그룹·Gateway와 배포 이력을 대조하고, 앱 ID와 `-stage` 별칭 소유권을 확인합니다. 배포 플랫폼과 앱 그룹이 먼저 필요합니다. 초기 이미지는 해당 ACR에 별도로 준비한 비민감한 8080 포트용 대기 화면입니다. 최초 승인 전에도 ACA 내부 기본 주소는 이 이미지를 제공합니다.
+기본 수동 모드와 명시 목록 대상은 운영자가 앱마다 한 번 준비합니다. [자동 준비](#자동-준비-전환과-중단) 대상에는 이 스크립트를 실행하지 않습니다. [환경 선택 규칙](../infra/environments/README.md)에 따라 경로·테넌트·구독·관리 그룹·Gateway와 배포 이력을 대조하고, 앱 ID와 `-stage` 별칭 소유권을 확인합니다. 배포 플랫폼과 앱 그룹이 먼저 필요합니다. 초기 이미지는 해당 ACR에 별도로 준비한 비민감한 8080 포트용 대기 화면입니다. 최초 승인 전에도 ACA 내부 기본 주소는 이 이미지를 제공합니다.
 
 ```powershell
 $params = @{
@@ -86,6 +86,18 @@ PowerShell 7과 Azure CLI가 필요합니다. `.env`의 `DEPLOYMENT_WORKER_JOB_N
 2. **플랫폼을 준비합니다.** [설치 절차](app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에 따라 Worker와 빌드 도우미의 digest를 고정합니다. Gateway만 지정 ACR Task에 제출하고 Task 관리 ID가 Blob을 읽습니다. Worker에는 큐 처리, Table 갱신, ACR 결과 조회·이미지 pull, 고정 ACA 갱신에 필요한 권한만 줍니다. Worker의 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`와 실제 ARM ID를 대조합니다.
 3. **Job 다음 Gateway 순으로 엽니다.** 두 서비스에 `DEPLOYMENT_MANAGED_APPS`(쉼표로 구분한 앱 ID, 기본 빈 값은 모두 차단), `DEPLOYMENT_ACA_TAGS_VERIFIED=true`, `DEPLOYMENT_SINGLE_WRITER_VERIFIED=true`를 동일하게 설정합니다. 두 플래그 모두 기본 `false`이며 하나라도 빠지면 차단합니다. [`deployment.bicep`](../infra/deployment.bicep)과 [`gateway.bicep`](../infra/gateway.bicep)의 입력은 `deploymentManagedApps`, `deploymentAcaTagsVerified`, `deploymentSingleWriterVerified`입니다. 큐·Table·Task가 일치하는지 확인하고 Gateway에 `deploymentEndpoints`, `gatewayBuild: { taskId, location }` 및 CLI용 `managementApiEnabled=true`를 설정합니다.
 4. **첫 배포와 재배포를 확인합니다.** 앱 OID 멤버로 `gwctl apps deploy` 후 `/app/<앱 ID>-stage/`의 HTML·자산·API를 확인합니다. 비멤버 관리자도 STAGE를 배포할 수 없어야 합니다. 첫 승인 전 `/app/<앱 ID>/` 차단, 관리자 승인 후 PROD와 개발 목록 유지, 재배포 중 PROD 불변, 관리자 롤백 시 직전 운영본 복원을 대조합니다. 빈 큐의 Job 성공은 인수 검증이 아닙니다.
+
+## 자동 준비 전환과 중단
+
+1. **범위와 비용 승인:** `DEPLOYMENT_AUTO_PREPARE=false`가 기본입니다. 켜면 명시 목록이 비어 있어도 등록된 개발 앱의 OID 멤버가 빌드와 ACA 비용을 발생시킵니다. 쿼터와 예산, 등록 권한을 확인합니다. 초기·신규 활성 리비전마다 복제본 1~2개로, 빌드 실패 후에도 대기 화면 비용이 남습니다.
+2. **격리:** 위 비운영 선행 검증을 마치고 같은 구독에서 플랫폼 환경·pull ID·Task가 있는 그룹과 다른 앱 전용 그룹을 지정합니다. 그룹 전체와 ACR 앱 저장소에 외부 쓰기를 차단합니다. GET과 PUT 사이의 경합은 태그로 막지 못합니다. Worker는 해당 그룹 ACA 읽기·쓰기, 지정 환경 read/join 및 pull 전용 ID에만 Managed Identity Operator가 필요합니다. pull ID의 초기·앱 이미지 읽기를 확인합니다. 그룹 삭제·역할 할당 권한이나 `MAINTENANCE_CLIENT_ID`를 Worker에 추가하지 않습니다.
+3. **설정:** [설치 인수](app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에서 두 검증 값을 `true`로 하고 고정 Task와 위치를 확인합니다. 양쪽 `deploymentAutoPrepare=true`, `deploymentReservedApps`(`DEPLOYMENT_RESERVED_APPS`)는 같은 비어 있지 않은 쉼표 목록으로 지정합니다. 실제 Gateway·환경·Worker Job 이름과 모든 플랫폼·기존 비관리 ACR 저장소를 소문자로 넣습니다(예: `gw,aca-env,deploy-job,platform/worker`). 각 항목은 `[a-z0-9][a-z0-9._/-]*`이며 명시 목록과 겹치지 않아야 합니다. `bootstrap`, `ikgw-build-input`은 항상 예약됩니다. Worker 쪽만 `deploymentBootstrapImage`(`DEPLOYMENT_BOOTSTRAP_IMAGE`)에 위에서 확인한 `<Task ACR>.azurecr.io/bootstrap@sha256:<소문자 hex 64자리>`를 넣습니다.
+4. **적용:** 신규 접수·편집을 닫고 업로드·큐·실행을 배출한 뒤 what-if에서 그룹과 기존 앱별 할당을 대조합니다. **Worker → Gateway 전체 인스턴스 → CLI** 순으로 갱신합니다. 큐·Table·Task와 정책 일치 확인 후 접수를 엽니다. 명시 대상 또는 release가 있는 ACA 유실 시 자동 재생성하지 않습니다. 기존 직접 연결은 이관해야 합니다.
+5. **비운영 인수(별도 승인, 아직 미검증):** 빈 명시 목록으로 최초 생성과 재배포 시 동일 세대 유지, 동명·별칭 충돌 차단, 생성 응답 유실 후 중복 PUT 부재를 확인합니다. 웹에서 `todo` 추가 및 해제를 각각 저장·재조회하고 배포 후 개발·STAGE 설정과 승인 전 PROD 불변을 비교합니다. 화면과 저장값을 구분하고 관리자 승인·다음 승인·롤백을 확인합니다. 환경별 `deployments.md`에 결과와 Pending Updates를 기록한 후에만 운영 적용을 검토합니다.
+
+**복구:** `queued` 중 `deployments`의 앱 파티션 `bootstrap` 행(`provisioning` → `ready`)을 확인합니다. 생성 PUT은 한 번뿐이며 응답 유실·재전달은 원래 배포의 조회로만 복구합니다. `needsOperator`이면 잠금과 행을 보존하고 배포 ID·앱 ETag·대상 ID·세대·관리 태그·이미지 digest·리비전·트래픽과 활동 로그를 대조합니다. 준비 완료 후 실패는 동일 ETag·대상·이미지와 실제 상태가 검증될 때만 새 배포에서 재사용합니다. 변경·폐기·동명 재등록 시 행 삭제나 수동 PUT으로 우회하지 않습니다.
+
+**중단:** 접수를 닫고 작업을 배출한 뒤 계속 운영할 검증된 ACA만 명시 목록으로 옮깁니다. 이때 앱별 삭제·재활성화 권한 부여를 별도 검토하고 정리는 승인된 명시 부분집합만 유지합니다. 자동 대상에는 해당 권한이 없으며 활성 리비전 롤백만 가능합니다. 양쪽을 `false`로 적용하고 권한·라우팅을 확인합니다. 자동 삭제나 트래픽 전환은 없습니다. 잔여 자원 폐기는 소유권 대조와 별도 승인 후 단일 작성자 인계 절차로만 수행합니다.
 
 ## 별도 운영자 명령
 

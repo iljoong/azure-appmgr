@@ -1,6 +1,6 @@
 targetScope = 'resourceGroup'
 
-@description('Deployment infrastructure for explicitly managed Container Apps.')
+@description('Deployment infrastructure for managed Container Apps.')
 @minLength(1)
 @maxLength(21)
 param prefix string
@@ -15,6 +15,9 @@ param gatewayPrincipalId string
 param gatewayAppName string
 param appsResourceGroupName string = ''
 param deploymentManagedApps string = ''
+param deploymentAutoPrepare bool = false
+param deploymentReservedApps string = ''
+param deploymentBootstrapImage string = ''
 param existingDeleteAssignmentIds object = {}
 param deploymentCleanupApps string = ''
 param deploymentAcaTagsVerified bool = false
@@ -126,6 +129,9 @@ module platform 'deployment-platform.bicep' = {
     gatewayAppName: gatewayAppName
     appsResourceGroupName: appsResourceGroupName
     deploymentManagedApps: deploymentManagedApps
+    deploymentAutoPrepare: deploymentAutoPrepare
+    deploymentReservedApps: deploymentReservedApps
+    deploymentBootstrapImage: deploymentBootstrapImage
     existingDeleteAssignmentIds: existingDeleteAssignmentIds
     deploymentCleanupApps: deploymentCleanupApps
     deploymentAcaTagsVerified: deploymentAcaTagsVerified

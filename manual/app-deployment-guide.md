@@ -64,6 +64,10 @@ $deploymentsEnabled = 'true'             # DEPLOYMENTS_ENABLED (플랫폼 구성
 $appsResourceGroup = ''                  # APPS_RESOURCE_GROUP
 $appsRg = if ($appsResourceGroup.Trim()) { $appsResourceGroup.Trim() } else { $rg }
 $managedApps = ''                        # DEPLOYMENT_MANAGED_APPS (기본 전부 차단)
+$cleanupApps = ''                        # DEPLOYMENT_CLEANUP_APPS (명시 목록 중 별도 승인 대상)
+$autoPrepare = 'false'                   # DEPLOYMENT_AUTO_PREPARE
+$reservedApps = ''                       # DEPLOYMENT_RESERVED_APPS
+$bootstrapImage = ''                     # DEPLOYMENT_BOOTSTRAP_IMAGE (Worker만)
 $acaTagsVerified = 'false'               # DEPLOYMENT_ACA_TAGS_VERIFIED
 $singleWriterVerified = 'false'          # DEPLOYMENT_SINGLE_WRITER_VERIFIED
 $graphEnabled = 'false'                  # REGISTRY_MEMBER_GRAPH_ENABLED
@@ -274,7 +278,9 @@ $tableEndpoint = $reg.tableEndpoint.value
 
 기본 설치에는 **ACA Worker Job, 고정 ACR Task, Storage Queue `deployments`, 비공개 Blob 컨테이너 `upload`, Table `deployments`와 필요한 관리 ID·RBAC**를 포함합니다. 기존 `apps`, `apis` Table과 ACA 환경·ACR은 재사용합니다. 웹 전용 설치는 `$deploymentsEnabled='false'`로 설정하고 이 단계를 건너뜁니다.
 
-**설치와 접수는 별개입니다.** 기본 빈 허용 목록은 전부 차단합니다. [기존 작업 배출·명시적 이관 및 ACA 선행 검증](gateway-worker-guide.md#기존-설치-이관)을 마치고 내부 레이블·태그 왕복 및 Worker 외 쓰기 차단을 확인한 뒤에만 `$managedApps`에 쉼표 구분 앱 ID를, `$acaTagsVerified`와 `$singleWriterVerified` 모두에 `'true'`를 설정해 Worker와 Gateway에 같은 값을 적용합니다. 대상 그룹은 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`)입니다. 플랫폼과 같은 그룹을 쓰면 Worker 권한 범위에 Gateway도 포함될 수 있습니다. 환경·Gateway·Job 이름과 충돌하는 ID는 사용하지 않습니다.
+**설치와 접수는 별개입니다.** 기본 수동 모드에서 빈 허용 목록은 전부 차단합니다. [기존 작업 배출·명시적 이관 및 ACA 선행 검증](gateway-worker-guide.md#기존-설치-이관)을 마치고 내부 레이블·태그 왕복 및 Worker 외 쓰기 차단을 확인한 뒤에만 `$managedApps`에 준비한 앱 ID를 쉼표로 구분해 넣고 `$acaTagsVerified`와 `$singleWriterVerified` 모두에 `'true'`를 설정합니다. 대상 그룹은 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`)입니다. 플랫폼과 같은 그룹을 쓰면 Worker 권한 범위에 Gateway도 포함될 수 있습니다. 환경·Gateway·Job 이름과 충돌하는 ID는 사용하지 않습니다.
+
+[자동 준비 전환](gateway-worker-guide.md#자동-준비-전환과-중단)은 별도 승인 사항입니다. `$appsResourceGroup`을 전용 그룹으로 지정한 뒤 `$appsRg`를 다시 계산하고 `$autoPrepare='true'`, `$reservedApps`에 실제 플랫폼 이름과 저장소 목록, `$bootstrapImage`에 승인한 전체 digest 참조를 넣습니다. `.env` 값은 자동 적용되지 않습니다. 재배포·개별 미리 보기에도 기존 명시·정리 목록과 플래그를 유지하세요.
 
 1. `infra/build-input/`와 `gateway-worker/`를 **각각 커밋된 트리에서** 빌드합니다. 기존 승인된 digest가 있으면 재빌드 대신 `.env`의 `DEPLOYMENT_HELPER_IMAGE`, `DEPLOYMENT_WORKER_IMAGE`를 사용합니다. 두 값은 태그가 아닌 전체 `@sha256:...` 참조여야 합니다.
 
@@ -347,6 +353,8 @@ $tableEndpoint = $reg.tableEndpoint.value
      "gatewayPrincipalId=$gatewayPrincipalId", "pullIdentityId=$($pull.id)",
      "gatewayAppName=$gatewayApp", "appsResourceGroupName=$appsRg",
      "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
+     "deploymentAutoPrepare=$autoPrepare", "deploymentReservedApps=$reservedApps",
+     "deploymentBootstrapImage=$bootstrapImage", "deploymentCleanupApps=$cleanupApps",
      "deploymentSingleWriterVerified=$singleWriterVerified",
      "helperImage=$helperImage", "workerImage=$workerImage")
    ```
@@ -389,6 +397,8 @@ if ($deploymentsEnabled -ceq 'true') {
   $build = ConvertTo-Json $platform.gatewayBuild.value -Compress
   $gatewayArgs += @("deploymentEndpoints=$endpoints", "gatewayBuild=$build",
     "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
+    "deploymentAutoPrepare=$autoPrepare", "deploymentReservedApps=$reservedApps",
+    "deploymentCleanupApps=$cleanupApps",
     "deploymentSingleWriterVerified=$singleWriterVerified")
 } elseif ($deploymentsEnabled -cne 'false') {
   throw 'DEPLOYMENTS_ENABLED must be lowercase true or false'
@@ -518,7 +528,7 @@ $gwOut.fqdn.value
 
 개발 PC에서 Blob에 직접 접근할 수 있으면 기본 SAS 방식을 사용합니다. 방화벽으로 직접 접근이 막히고 Gateway에서는 Blob에 접근할 수 있는 경우 `gwctl apps deploy <앱 ID> --upload-mode gateway`를 사용하세요. 이 모드는 SAS URL을 발급하지 않으며 실패 시 다른 방식으로 자동 재시도하지 않습니다.
 
-클라우드 배포 대상은 `app.config.json`이 아닌 **서버가 정한 그룹의 기존 내부 ACA**입니다. 앱 ID와 이름이 같고 `Multiple`에서 특정 리비전에 100% 고정되어야 합니다. 앱 OID 멤버만 STAGE를 배포해 `/app/<앱 ID>-stage/`에서 확인합니다. `/app/<앱 ID>/` 게시 승인과 직전 운영본 롤백은 관리자만 요청합니다.
+클라우드 배포 대상은 `app.config.json`이 아닌 **서버가 정한 그룹의 내부 ACA**입니다. 수동 대상은 미리 준비하며, 자동 모드는 명시 목록 밖의 신규 앱만 Worker가 최초 생성합니다. 앱 ID와 이름이 같고 `Multiple`에서 특정 리비전에 100% 고정되어야 합니다. 앱 OID 멤버만 STAGE를 배포해 `/app/<앱 ID>-stage/`에서 확인합니다. `/app/<앱 ID>/` 게시 승인과 직전 운영본 롤백은 관리자만 요청합니다.
 
 아래 1~4단계는 **Azure 권한이 있는 운영자의 직접 배포**입니다. 스타터의 `scripts/deploy.ps1`로 직접 빌드·배포할 환경에서만 사용하세요. [7.1](#71-blob-소스-클라우드-배포-검증)은 운영자가 Blob 경로를 단계별로 검증할 때만 사용하며, 두 절차를 이어서 실행하지 않습니다.
 

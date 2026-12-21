@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 const cwd = new URL('../', import.meta.url)
-const cli = join(homedir(), '.azure/bin/bicep')
+const cli = join(homedir(), '.azure/bin', process.platform === 'win32' ? 'bicep.exe' : 'bicep')
 const bicep = existsSync(cli) ? cli : 'bicep'
 const skip = spawnSync(bicep, ['--version']).error?.code === 'ENOENT' && 'Bicep CLI not installed'
 const build = (name) => JSON.parse(execFileSync(bicep,
@@ -19,10 +19,58 @@ test('new installs opt no apps into deployment or unverified ACA writes', () => 
   for (const file of ['.env.example', '../gateway/.env.example']) {
     const config = readFileSync(new URL(file, cwd), 'utf8')
     assert.match(config, /^DEPLOYMENT_MANAGED_APPS=$/m)
+    assert.match(config, /^DEPLOYMENT_AUTO_PREPARE=false$/m)
+    assert.match(config, /^DEPLOYMENT_RESERVED_APPS=$/m)
     assert.match(config, /^DEPLOYMENT_ACA_TAGS_VERIFIED=false$/m)
     assert.match(config, /^DEPLOYMENT_SINGLE_WRITER_VERIFIED=false$/m)
     assert.doesNotMatch(config, /DEPLOYMENT_TRUSTED_APPS|DEPLOYMENT_ACA_CONDITIONS_VERIFIED/)
   }
+})
+
+test('automatic mode requires isolated verified targets and a Worker-only bootstrap digest', { skip }, () => {
+  const deployment = build('deployment')
+  const platform = module(deployment, 'deployment-platform').properties
+  const gateway = build('gateway')
+  for (const key of ['deploymentAutoPrepare', 'deploymentReservedApps', 'deploymentBootstrapImage']) {
+    assert.equal(platform.parameters[key]?.value, `[parameters('${key}')]`)
+    const initial = key === 'deploymentAutoPrepare' ? false : ''
+    for (const template of [deployment, platform.template, gateway]) {
+      if (template === gateway && key === 'deploymentBootstrapImage') continue
+      assert.equal(template.parameters[key].defaultValue, initial)
+    }
+  }
+  for (const template of [gateway, platform.template]) {
+    const env = JSON.stringify(resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env)
+    assert.match(env, /DEPLOYMENT_AUTO_PREPARE[^}]*deploymentAutoPrepare/)
+    assert.match(env, /DEPLOYMENT_RESERVED_APPS[^}]*reservedApps/)
+    const vars = template.variables
+    assert.match(vars.appsGroupName, /deploymentAutoPrepare.*toLower.*resourceGroup.*fail\(/)
+    assert.match(vars.reservedApps, /deploymentAutoPrepare.*deploymentReservedApps.*platformNames.*fail\(/)
+    assert.match(vars.reservedApps, /invalidReserved.*conflicts/)
+    assert.match(vars.conflicts, /managedAppIds/)
+    assert.match(vars.appsGroupName, /deploymentAcaTagsVerified.*deploymentSingleWriterVerified/)
+  }
+  assert.doesNotMatch(JSON.stringify(gateway), /DEPLOYMENT_BOOTSTRAP_IMAGE|deploymentBootstrapImage/)
+  const worker = platform.template
+  assert.match(worker.variables.appsGroupName, /externalGroups/)
+  assert.match(worker.variables.externalGroups, /pullIdentityId.*taskResourceId/)
+  assert.match(worker.variables.imagePrefix, /bootstrap@sha256:.*registryLoginServer/)
+  assert.match(worker.variables.invalidHex, /0123456789abcdef/)
+  assert.match(worker.variables.bootstrapImage, /deploymentAutoPrepare.*registryLoginServer.*imagePrefix.*64.*invalidHex.*fail\(/)
+  assert.match(JSON.stringify(worker.resources), /DEPLOYMENT_BOOTSTRAP_IMAGE[^}]*bootstrapImage/)
+  const pull = module(deployment, 'deployment-pull-access').properties
+  assert.equal(pull.template.variables.operatorRoleId.includes('f1a07417-d97a-45cb-824c-7a7467783830'), true)
+  const binding = resource(pull.template, r => r.type === 'Microsoft.Authorization/roleAssignments')
+  assert.match(binding.scope, /userAssignedIdentities.*identityName/i)
+  assert.equal(binding.properties.principalId, "[parameters('workerPrincipalId')]")
+  assert.equal(binding.properties.roleDefinitionId, "[variables('operatorRoleId')]")
+  const joinRole = resource(deployment, r => r.type === 'Microsoft.Authorization/roleDefinitions')
+  assert.deepEqual(joinRole.properties.permissions[0].actions, [
+    'Microsoft.App/managedEnvironments/read', 'Microsoft.App/managedEnvironments/join/action',
+  ])
+  const access = resource(deployment, r => r.type === 'Microsoft.Authorization/roleAssignments')
+  assert.match(access.scope, /managedEnvironments.*environmentName/i)
+  assert.equal(access.properties.principalId, pull.parameters.workerPrincipalId.value)
 })
 
 test('both containers use explicit deployment gates and only Gateway submits builds', { skip }, () => {

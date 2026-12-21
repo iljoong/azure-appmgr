@@ -1,6 +1,6 @@
 # gwctl 최초 ACA 자동 준비와 웹 우선 설정 동기화
 
-2026-12-21 · 구현 전 설계. [기존 리비전 설계](2026-12-19-gwctl-aca-revisions-design.md)의 최초 준비와 접수 정책만 확장한다. [단일 작성자 원칙](../../adr/0001-managed-aca-single-writer.md), 기존 승인·롤백 및 명시적 이관은 유지한다.
+2026-12-21 · 구현됨, Azure 검증 대기. [기존 리비전 설계](2026-12-19-gwctl-aca-revisions-design.md)의 최초 준비와 접수 정책만 확장한다. [단일 작성자 원칙](../../adr/0001-managed-aca-single-writer.md), 기존 승인·롤백 및 명시적 이관은 유지한다.
 
 ## 사용자 계약
 

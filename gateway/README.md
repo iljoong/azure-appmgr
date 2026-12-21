@@ -51,7 +51,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 ### 선택적 개발 앱 배포 API
 
-`POST /apps/{app}/deployments`는 현재 개발 앱의 OID 멤버에게만 ACA 검증 미완료(`503 ACA_PRECONDITIONS_UNVERIFIED`)와 허용 목록 미등록(`409 APP_NOT_AUTHORIZED`)을 구분합니다. 비멤버·없는 앱·배포 서비스 비활성은 404입니다. [고정 ACA 준비와 검증](../manual/gateway-worker-guide.md#운영-최초-고정-aca-준비)은 운영자가 별도로 수행합니다.
+`POST /apps/{app}/deployments`는 현재 개발 앱의 OID 멤버에게만 ACA 검증 미완료(`503 ACA_PRECONDITIONS_UNVERIFIED`)와 정책상 미허용(`409 APP_NOT_AUTHORIZED`)을 구분합니다. 비멤버·없는 앱·배포 서비스 비활성은 404입니다. 기본은 [수동 준비](../manual/gateway-worker-guide.md#운영-최초-고정-aca-준비)입니다. 설정 다운로드의 `ETag`를 `If-Match`로 보내면 현재 앱 버전과 다를 때 접수 전에 412를 반환합니다. 헤더 없는 기존 요청은 유지합니다.
 
 `/gw/admin`과 `/gw/dev`에서 관리 앱의 **리비전**을 펼치면 `GET /gw/api/dev/apps/{app}/revisions`로 저장된 목록을 읽습니다. **새로고침**을 눌러야 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202)로 갱신을 요청합니다. 두 경로는 개발 관리 권한이 있는 Web 세션 전용입니다. Worker가 비활성·실패 항목까지 수집하며, 일부 페이지 실패 시 마지막 완전본과 `stale`을 반환합니다. 기존 `mismatch`는 재확인 전까지 유지합니다. [관리자 삭제와 복구](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)는 일반 레코드 삭제와 다릅니다.
 
@@ -69,7 +69,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 | `GET /deployments/{id}` | `{deploymentId,status,error?,digest?,previewUrl?}`. 성공 시 `previewUrl`로 STAGE를 확인합니다. |
 | `GET /deployments/{id}/logs?cursor=0` | `{events:[{status,at}],nextCursor}`. 다음 조회에 숫자 문자열 커서를 사용합니다. 빈 배열이면 현재까지 모두 읽었습니다. 원본 Azure 로그·SAS는 반환하지 않습니다. |
 
-다른 활성 배포는 완료 시 409, 미업로드는 409, 만료는 410, 압축 32 MiB 초과는 413입니다. 배포 상태는 `deployments` Table(파티션=앱, 키=`{app}.{uuid}`)에 저장합니다. 완료 시 같은 파티션의 `active` 잠금 생성과 `queued` 전이를 트랜잭션으로 처리하고 Queue에는 평문 ID만 보냅니다. 관리자 승인·롤백은 `POST /gw/api/apps/{app}/promote` 또는 `…/rollback`에 현재 `If-Match`와 대상 `revision`을 보냅니다. 첫 승인 시 운영 접근 범위도 정합니다. `202` 뒤 `GET /gw/api/apps/{app}/operations/{id}`로 결과를 확인합니다.
+다른 활성 배포는 409, 미업로드는 409, 만료는 410, 압축 32 MiB 초과는 413입니다. 배포 상태는 `deployments` Table(파티션=앱, 키=`{app}.{uuid}`)에 저장합니다. 자동 모드의 명시 목록 밖 앱은 접수부터 `active`를 예약합니다. 완료 시 같은 파티션의 잠금 생성 또는 예약 교체와 `queued` 전이를 트랜잭션으로 처리하고 Queue에는 평문 ID만 보냅니다. 관리자 승인·롤백은 `POST /gw/api/apps/{app}/promote` 또는 `…/rollback`에 현재 `If-Match`와 대상 `revision`을 보냅니다. 첫 승인 시 운영 접근 범위도 정합니다. `202` 뒤 `GET /gw/api/apps/{app}/operations/{id}`로 결과를 확인합니다.
 
 **복구·보존:** Gateway 조정기는 시작 시와 이후 5분마다 만료된 `awaitingUpload`를 `expired`로 바꾸고, 5분 이상 정체되고 유효한 작업 임대가 없는 `queued`~`linking` ID를 재전송합니다. 복제본 0개일 때는 조정기가 실행되지 않으므로 연속 복구가 필요하면 Gateway 최소 복제본을 1개 이상 유지하세요. 종료된 배포의 소스 Blob만 ETag 조건으로 삭제합니다(SAS 티켓은 만료 후, `needsOperator`는 하루 후). `needsOperator` 잠금은 삭제하지 않습니다. 만료·실패·성공 메타데이터와 이벤트의 보존 기준은 30일입니다.
 
@@ -87,7 +87,9 @@ Gateway 관리 ID는 직접 업로드 시 Blob 위임 키를 발급하고, 중�
 | `DEPLOYMENTS_ENABLED` | 기본 `false`. `true`이면 `REGISTRY_STORE=table`, `REGISTRY_TABLE_ENDPOINT`, 관리 ID GUID `AZURE_CLIENT_ID`, 아래 두 URL이 필요합니다. |
 | `DEPLOYMENT_QUEUE_URL`, `DEPLOYMENT_UPLOAD_CONTAINER_URL` | 운영자가 미리 만든 단일 Storage Queue 및 비공개 Blob 컨테이너의 HTTPS URL. SAS·쿼리 없이 입력합니다. |
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOCATION` | 배포 시 필수. Worker와 같은 고정 Task ARM ID와 ACR 지역. |
-| `DEPLOYMENT_MANAGED_APPS` | Worker와 동일한 쉼표 구분 앱 ID 허용 목록. 기본 빈 값은 전부 차단합니다. 앱별 Azure RBAC 격리는 아닙니다. |
+| `DEPLOYMENT_MANAGED_APPS` | Worker와 동일한 수동 준비 앱 ID 목록. 수동 모드에서 빈 값은 전부 차단합니다. 앱별 Azure RBAC 격리는 아닙니다. |
+| `DEPLOYMENT_AUTO_PREPARE` | 기본 `false`. [전용 그룹과 두 검증을 갖춘 환경](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)에서만 Worker와 함께 활성화합니다. 명시 목록이 비어도 접수·빌드를 허용합니다. |
+| `DEPLOYMENT_RESERVED_APPS` | 자동 모드 필수. Worker와 동일한 쉼표 구분 소문자 플랫폼·저장소 이름. 명시 목록 중복 금지. `bootstrap`, `ikgw-build-input`은 항상 예약합니다. |
 | `DEPLOYMENT_ACA_TAGS_VERIFIED` | 비운영 환경에서 관리 태그·내부 레이블·트래픽 검증 후에만 `true`. 기본 `false`입니다. |
 | `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후에만 `true`. RBAC 자동 검사가 아닙니다. 기본 `false`이며 Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. 미검증 시에도 목록에 있는 앱의 직접 변경 보호는 유지합니다. |
 | `APPS_RESOURCE_GROUP` | 같은 구독의 앱 대상 그룹. 비어 있으면 `RESOURCE_GROUP`을 사용합니다. Worker의 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`에는 해당 그룹의 전체 ARM ID를 지정합니다. |
