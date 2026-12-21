@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createClient } from './client.mjs'
 import { runDeployment } from './deployment.mjs'
+import { prepareConfig } from './sync.mjs'
 import tar from 'tar-stream'
 
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url))
@@ -140,6 +141,34 @@ test('sync previews without writing, applies web fields only, and respects expli
     assert.ok(result.requests.every(r => r.method === 'GET'))
     assert.deepEqual(await read(), { ...local, ...remote, apis })
   }
+})
+
+test('sync preserves unmanaged numeric tokens and deploy detects edits hidden by Number rounding', async t => {
+  const f = await fixture(t)
+  const path = join(f.cwd, 'app.config.json')
+  const raw = `{"app":"${app}","gatewayUrl":"${origin}","extra":[9007199254740993,0.10000000000000001,1e400]}`
+  await writeFile(path, raw)
+  f.git('commit', '-qam', 'numeric settings')
+  assert.equal(f.run(sync).status, 0)
+  const synced = await readFile(path, 'utf8')
+  assert.match(synced, /9007199254740993,\s+0\.10000000000000001,\s+1e400/)
+  await writeFile(path, synced.replace('9007199254740993', '9007199254740992'))
+  assert.match(f.run([...deploy, '--dry-run']).stderr, /커밋/)
+  f.git('add', 'nested project/app.config.json')
+  await writeFile(path, synced)
+  assert.match(f.run([...deploy, '--dry-run']).stderr, /커밋/)
+})
+
+test('sync rejects compact input expanding beyond 128 MiB before returning a preview', async t => {
+  const f = await fixture(t)
+  // Indentation alone adds over 2 KiB per element to this small input.
+  let extra = Array(65536).fill(0)
+  for (let i = 0; i < 1024; i++) extra = [extra]
+  await f.saveConfig({ ...f.config, extra })
+  const path = join(f.cwd, 'app.config.json')
+  const before = await readFile(path)
+  await assert.rejects(prepareConfig(f.cwd, app, origin, remote), /128 MiB/)
+  assert.deepEqual(await readFile(path), before)
 })
 
 test('invalid config or missing concrete deployment ETag cannot update files or start deployment', async t => {

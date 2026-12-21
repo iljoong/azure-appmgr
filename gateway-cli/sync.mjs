@@ -5,8 +5,17 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { CliError } from './client.mjs'
 
+const maxConfigBytes = 128 * 1024 * 1024
+
 export function parseConfig(bytes) {
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return JSON.parse(text, (_, value, context) => {
+      // Keep exact numeric tokens for both Git comparisons and serialization.
+      if (typeof value === 'number' && String(value) !== context.source) return JSON.rawJSON(context.source)
+      return value
+    })
+  }
   catch { throw new CliError('app.config.json의 UTF-8 JSON 형식을 확인하세요.') }
 }
 
@@ -27,7 +36,7 @@ export function mergeConfig(local, remote, origin) {
 async function snapshot(path) {
   try {
     const stat = await lstat(path, { bigint: true })
-    if (!stat.isFile() || stat.size > 128n * 1024n * 1024n) throw new CliError()
+    if (!stat.isFile() || stat.size > maxConfigBytes) throw new CliError()
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       const actual = await file.stat({ bigint: true })
@@ -43,7 +52,9 @@ export async function prepareConfig(cwd, app, origin, remote) {
   const local = parseConfig(original.bytes)
   if (remote?.app !== app) throw new CliError('Gateway app.config.json의 앱 ID가 일치하지 않습니다.')
   const merged = mergeConfig(local, remote, origin)
-  const bytes = Buffer.from(JSON.stringify(merged, null, 2) + '\n')
+  const serialized = JSON.stringify(merged, null, 2) + '\n'
+  if (Buffer.byteLength(serialized) > maxConfigBytes) throw new CliError('동기화된 app.config.json이 128 MiB 한도를 초과했습니다.')
+  const bytes = Buffer.from(serialized)
   const changed = !bytes.equals(original.bytes)
   const changes = {}
   for (const key of ['gatewayUrl', 'displayName', 'description', 'apis']) {
