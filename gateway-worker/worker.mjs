@@ -89,6 +89,27 @@ function planRelease(record, row, aca, revision) {
   return { delta, traffic: trafficFor(base, next.prodRevision, next.stageRevision), base }
 }
 
+const deploymentRevision = (app, id) => `${app}--d${id.split('.')[1].replaceAll('-', '').slice(0, 20)}`
+
+async function verifyFailedRevision(record, aca, bootstrap, cloud) {
+  const { app } = record
+  const id = aca.marker?.split('/')[0]
+  requireThat(validId(id) && id.startsWith(`${app}.`) && id !== record.deploymentId &&
+    aca.marker === `${id}/revision` && aca.revision === deploymentRevision(app, id), 'TARGET_CHANGED')
+  const prior = await bootstrap.readDeployment(id)
+  const state = prior?.workerState
+  requireThat(prior?.deploymentId === id && prior.app === app && prior.appEtag === record.appEtag &&
+    prior.autoPrepare === true && prior.operation === 'deploy' && prior.status === 'failed' &&
+    prior.errorCode === 'REVISION_PROBE_FAILED' && state?.operation === 'deploy' &&
+    state.revision === true && !state.pending && !state.switch && !state.committing &&
+    state.targetId === aca.id && state.generation === aca.generation && state.originalChange === aca.change &&
+    state.snapshot === aca.snapshot && concrete(state.templateHash) && state.templateHash === aca.templateHash &&
+    sameTraffic(state.original, aca.traffic) && validDigest(prior.digest) && state.digest === prior.digest, 'TARGET_CHANGED')
+  const image = `${cloud.registry}/${app}@${prior.digest}`
+  const latest = await cloud.revision(record, aca.revision)
+  requireThat(latest?.ready && latest.image === image && aca.template.containers[0].image === image, 'TARGET_CHANGED')
+}
+
 async function prepareApp({ record, targetId, state, cloud, bootstrap, permitted, guard, poll }) {
   const { app, deploymentId, appEtag } = record
   const image = cloud.bootstrapImage, revision = `${app}--bootstrap`
@@ -119,12 +140,17 @@ async function prepareApp({ record, targetId, state, cloud, bootstrap, permitted
     if (!value?.ready) return null
     const { template } = value
     requireThat(value.id === targetId && concrete(value.snapshot) && value.generation === generation &&
-      value.change === `${generation}/bootstrap` && value.revision === revision &&
-      template?.revisionSuffix === 'bootstrap' && template.containers[0].image === image &&
+      value.change === `${generation}/bootstrap` && value.revision === `${app}--${template?.revisionSuffix}` &&
       template.scale?.minReplicas === 1 && template.scale.maxReplicas === 2 &&
       sameTraffic(value.traffic, trafficFor(revision)), 'TARGET_CHANGED')
     if (!value.readyRevision) return null
-    requireThat(value.readyRevision === revision, 'TARGET_CHANGED')
+    requireThat(value.readyRevision === value.revision, 'TARGET_CHANGED')
+    if (value.revision === revision) {
+      requireThat(template.containers[0].image === image, 'TARGET_CHANGED')
+    } else {
+      requireThat(status === 'ready', 'TARGET_CHANGED')
+      await verifyFailedRevision(record, value, bootstrap, cloud)
+    }
     const pinned = await cloud.revision(record, revision)
     if (!pinned?.ready) return null
     requireThat(pinned.image === image, 'TARGET_CHANGED')
@@ -221,7 +247,7 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
   }
   try {
     requireThat(validId(id) && id.split('.')[0] === app && ['deploy', 'promote', 'rollback'].includes(operation), 'INVALID_DEPLOYMENT')
-    const revision = `${app}--d${id.split('.')[1].replaceAll('-', '').slice(0, 20)}`
+    const revision = deploymentRevision(app, id)
     const targetId = cloud.targetId(app)
     const row = await permitted()
     const first = !!cloud.automatic?.(app) && !row.release

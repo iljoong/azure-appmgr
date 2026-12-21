@@ -24,6 +24,11 @@ export function bootstrapStore(deployments, record, guard) {
   const key = { partitionKey: app, rowKey: 'bootstrap' }
   return {
     read: () => optional(deployments, app, key.rowKey),
+    async readDeployment(id) {
+      const row = await optional(deployments, app, id)
+      if (!row || row.partitionKey !== app || row.rowKey !== id) return null
+      return { ...row, workerState: JSON.parse(row.workerStateJson || '{}') }
+    },
     async create({ generation, targetId, image }) {
       await guard()
       const intent = { ...key, appEtag, deploymentId, generation, targetId, image, status: 'provisioning' }

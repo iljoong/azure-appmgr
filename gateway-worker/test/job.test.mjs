@@ -41,6 +41,20 @@ test('bootstrap intent is insert-only and readiness is conditional on the origin
   await store.ready(await store.read())
   assert.equal(row.status, 'ready')
 })
+test('bootstrap recovery reads prior Worker evidence by deployment ID within the app partition', async () => {
+  const workerState = { revision: true, snapshot: 'observed' }
+  const store = job.bootstrapStore({
+    getEntity: async (partitionKey, rowKey) => {
+      if (partitionKey !== app || rowKey !== record.deploymentId) throw { statusCode: 404 }
+      return { partitionKey, rowKey, ...record, status: 'failed', workerStateJson: JSON.stringify(workerState) }
+    },
+  }, { ...record, deploymentId: 'new' }, async () => {})
+  const prior = await store.readDeployment(record.deploymentId)
+  assert.deepEqual(prior.workerState, workerState)
+  assert.equal(prior.status, 'failed')
+  assert.equal(await store.readDeployment('missing'), null)
+})
+
 test('inventory sorts complete rows and retains the previous pointer after page failure or concurrent change', async () => {
   const rows = [], release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a', previousRevision: 'demo--b' }
   const cloud = {

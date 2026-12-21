@@ -101,6 +101,65 @@ test('lost PUT response reconciles before build, then same-generation retry, app
   assert.equal(f.calls.filter(x => x === 'PUT').length, 1)
 })
 
+async function failedProbeFixture() {
+  const f = automaticFixture(), { createRevision, probe } = f.cloud
+  f.cloud.createRevision = async (...args) => {
+    await createRevision(...args)
+    const { aca } = f
+    aca.readyRevision = aca.revision
+    aca.template.revisionSuffix = aca.revision.slice(app.length + 2)
+    aca.template.containers[0].image = `${registry}/${app}@${digest}`
+    aca.templateHash = 'deployed'
+  }
+  f.cloud.probe = async () => { throw Error('probe') }
+  assert.equal(await f.first(), 'failed')
+  assert.equal(f.record.errorCode, 'REVISION_PROBE_FAILED')
+  f.prior = f.record
+  f.bootstrap.readDeployment = async key => key === f.prior?.deploymentId ? f.prior : null
+  f.cloud.probe = probe
+  const deploymentId = id.replace('1234', '9999')
+  f.retry = () => f.execute('deploy', { autoPrepare: true, deploymentId, blobName: `${deploymentId}.tar.gz` })
+  return f
+}
+
+test('fresh deployment after a failed revision probe reuses the pinned bootstrap without PUT', async () => {
+  const f = await failedProbeFixture()
+  const failed = f.aca.revision
+  assert.equal(await f.retry(), 'succeeded', f.record.errorCode)
+  assert.notEqual(f.dev.release.stageRevision, failed)
+  assert.equal(f.dev.release.bootstrapRevision, 'demo--bootstrap')
+  assert.equal(f.calls.filter(c => c === 'PUT').length, 1)
+})
+
+test('probe retry requires matching failed deployment, revision, registration and pinned bootstrap', async () => {
+  for (const corrupt of [
+    f => { f.prior = null },
+    f => { f.prior.status = 'needsOperator' },
+    f => { f.prior.errorCode = 'BUILD_FAILED' },
+    f => { f.prior.workerState.generation = id },
+    f => { f.prior.workerState.snapshot = 'other' },
+    f => { f.prior.workerState.revision = false },
+    f => { f.prior.workerState.switch = true },
+    f => { f.prior.appEtag = 'other' },
+    f => { f.dev.etag = 'other' },
+    f => { f.aca.marker = `${id}/revision` },
+    f => { f.aca.readyRevision = f.aca.revision = 'demo--other' },
+    f => { f.aca.template.containers[0].image = 'wrong' },
+    f => { f.aca.traffic[0].latestRevision = true },
+    ...['demo--bootstrap', 'latest'].map(name => f => {
+      const read = f.cloud.revision
+      f.cloud.revision = (r, n) => n === (name === 'latest' ? f.aca.revision : name)
+        ? { ready: true, image: 'wrong' } : read(r, n)
+    }),
+  ]) {
+    const f = await failedProbeFixture()
+    corrupt(f)
+    assert.equal(await f.retry(), 'needsOperator', String(corrupt))
+    assert.equal(f.record.gatewayBuildRequested, undefined)
+    assert.equal(f.calls.filter(c => c === 'PUT').length, 1)
+  }
+})
+
 test('unknown creation and redelivery never repeat PUT or adopt a new registration', async () => {
   const f = automaticFixture()
   f.afterPut = () => { f.present = false; throw Error('lost') }
