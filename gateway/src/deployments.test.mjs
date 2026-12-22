@@ -260,7 +260,8 @@ test('all instances see deletion and the traffic switch window but a build does 
 
 test('deactivation shares the lock, rejects a concurrent refresh and persists exact targets', async () => {
   const app = 'orders', generation = 'g'
-  const { rows, service } = fixture(false, { cleanupApps: new Set([app]), getApp: async () => ({ etag: 'v1', release: { generation } }) })
+  const { rows, service } = fixture(false, { acaVerified: true, managedApps: new Set([app]), cleanupApps: new Set([app]),
+    getApp: async () => ({ app, etag: 'v1', release: { generation, resourceId: 'r', change: 'c' } }) })
   const command = { app, generation, operation: 'deactivate', appEtag: 'v1', requesterOid: 'admin', targetsJson: '["orders--a"]' }
   await service.refresh({ app })
   await assert.rejects(service.transition(command), { code: 'DEPLOYMENT_ACTIVE' })
@@ -273,6 +274,31 @@ test('deactivation shares the lock, rejects a concurrent refresh and persists ex
   assert.equal(rows.get(deploymentId).targetsJson, command.targetsJson)
   assert.equal(rows.get(deploymentId).requesterAdmin, true)
   assert.equal(rows.get('active').deploymentId, deploymentId)
+})
+
+test('manual permission rechecks inventory under lock without scheduling automatic cleanup', async () => {
+  const app = 'orders', generation = 'g'
+  const current = { app, etag: 'v1', release: { generation, change: 'c', resourceId: 'r' } }
+  const options = { autoPrepare: true, manualDeactivate: true, acaVerified: true, getApp: async () => current }
+  const command = { app, generation, operation: 'deactivate', appEtag: 'v1', requesterOid: 'admin', targetsJson: '["orders--a"]' }
+  for (const policy of [{ manualDeactivate: false }, { acaVerified: false }, { autoPrepare: false }, { reservedApps: new Set([app]) }]) {
+    const { service } = fixture(false, { ...options, ...policy })
+    await assert.rejects(service.transition(command), { code: 'DEPLOYMENT_DISABLED' })
+  }
+  for (const managedApps of [new Set(), new Set([app])]) {
+    const { service, rows } = fixture(false, { ...options, managedApps })
+    await service.reconcile()
+    assert.equal(rows.size, 0)
+    await assert.rejects(service.transition({ ...command, operation: 'cleanup' }, ['create', {}]), { code: 'DEPLOYMENT_DISABLED' })
+    rows.set('revisions', { partitionKey: app, rowKey: 'revisions', generation, status: 'ready', prefix: 'rev.1.', count: 1 })
+    const item = { name: 'orders--a', active: true, canDeactivate: true }
+    const row = { partitionKey: app, rowKey: 'rev.1.0', data: JSON.stringify({ ...item, protectedReason: '현재 PROD' }) }
+    rows.set(row.rowKey, row)
+    await assert.rejects(service.transition(command), { code: 'REVISION_MISMATCH' })
+    row.data = JSON.stringify(item)
+    const { deploymentId } = await service.transition(command)
+    assert.equal(rows.get(deploymentId).targetsJson, command.targetsJson)
+  }
 })
 
 test('release commands share the app lock with deploys and never create upload tickets', async () => {

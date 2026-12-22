@@ -127,6 +127,12 @@ $upload.uploadContainerUrl.value
 
 ### 리비전 비활성화 선택
 
+**전체 관리 앱의 수동 비활성화:** `deploymentManualDeactivate`의 기본값은 `deploymentAutoPrepare`를 따릅니다. 자동 준비 환경은 생략해도 `true`이므로 기존 설치에서 권한을 확대하지 않으려면 **업데이트 전** `deployment.bicep`과 `gateway.bicep` 양쪽에 `deploymentManualDeactivate=false`를 명시합니다. 플랫폼과 분리된 관리 앱 전용 그룹에서만 자동 준비·태그 검증·단일 작성자 확인을 켜세요. Worker에 그룹 범위 `Microsoft.App/containerApps/revisions/deactivate/action`만 추가합니다. 이 권한은 그룹의 모든 ACA에 적용되므로 직접 배포 앱이 섞인 그룹에서는 사용하지 마세요.
+
+비운영에서 what-if와 실제 할당을 대조하고, 정리 목록을 비운 채 기존·신규 앱의 관리자 개별·일괄 작업, 보호 대상 보존, 개발자 거부, 자동 정리 미발행을 확인하세요. 별도 운영 승인 후 접수 중지·작업 배출 → 역할 및 Worker → Gateway 순으로 적용합니다. 철회는 Gateway 해제 → 배출 → Worker 해제 → 그룹 역할 할당 별도 회수 순서입니다. 기존 앱별 권한은 유지하며 재활성화 권한은 추가하지 않습니다.
+
+**앱별 수동 비활성화 및 자동 정리:** 전체 수동 옵션과 무관하게 다음 목록에만 자동 정리를 허용합니다.
+
 1. 초기 준비와 기존 설치 갱신 시 `DEPLOYMENT_CLEANUP_APPS`는 비워 둡니다. 준비 스크립트는 Worker 정리 목록에 남아 있는 이름의 신규 생성을 거부합니다. 같은 이름을 재사용하기 전 이전 세대의 작업과 역할 할당도 확인하세요.
 2. 비운영 환경에서 관리 앱 중 한 앱만 선택해 두 템플릿의 `deploymentCleanupApps`에 동일하게 전달합니다(예: 관리 `orders,inventory`, 정리 `orders`). 관리 목록 밖의 값은 배포 오류입니다. 태그·단일 작성자 검증이 모두 참일 때만 선택한 ACA 범위에 Worker 전용 `Microsoft.App/containerApps/revisions/deactivate/action` 역할을 할당합니다. 그룹 쓰기 및 기존 삭제·활성화 역할은 변경하지 않습니다.
 3. What-If와 실제 역할에서 대상·주체·상속 권한을 확인합니다. 미선택 앱 차단, 보호 대상 보존, 관리자 확인 후 개별·일괄 처리와 보호 해제 관측 후 24시간 자동 정리를 검증합니다. 결과를 기록하고 **별도 운영 승인** 후 접수 중지·작업 배출, Worker 갱신, Gateway 개방 순으로 적용합니다.

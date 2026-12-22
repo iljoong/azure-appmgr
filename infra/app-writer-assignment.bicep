@@ -4,6 +4,7 @@ param roleDefinitionId string
 param workerPrincipalId string
 param deleteRoleDefinitionId string
 param autoDeleteRoleDefinitionId string = ''
+param manualDeactivateRoleDefinitionId string = ''
 param managedApps string[]
 param existingDeleteAssignmentIds object = {}
 param cleanupApps string[] = []
@@ -27,6 +28,15 @@ resource autoDeletion 'Microsoft.Authorization/roleAssignments@2022-04-01' = if 
   name: guid(resourceGroup().id, workerPrincipalId, autoDeleteRoleDefinitionId)
   properties: {
     roleDefinitionId: autoDeleteRoleDefinitionId
+    principalId: workerPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource manualDeactivation 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(manualDeactivateRoleDefinitionId)) {
+  name: guid(resourceGroup().id, workerPrincipalId, manualDeactivateRoleDefinitionId)
+  properties: {
+    roleDefinitionId: manualDeactivateRoleDefinitionId
     principalId: workerPrincipalId
     principalType: 'ServicePrincipal'
   }

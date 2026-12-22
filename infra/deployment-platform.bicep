@@ -22,6 +22,7 @@ param appsResourceGroupName string = ''
 param deploymentManagedApps string = ''
 param deploymentAutoPrepare bool = false
 param deploymentAutoDelete bool = false
+param deploymentManualDeactivate bool = deploymentAutoPrepare
 param deploymentReservedApps string = ''
 param deploymentBootstrapImage string = ''
 param existingDeleteAssignmentIds object = {}
@@ -74,8 +75,8 @@ resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
 
 var selectedGroup = empty(trim(appsResourceGroupName)) ? resourceGroup().name : trim(appsResourceGroupName)
 var externalGroups = map([pullIdentityId, taskResourceId], id => toLower(join(take(split(id, '/'), 5), '/')))
-var appsGroupName = deploymentAutoDelete && !deploymentAutoPrepare
-  ? fail('Automatic deletion requires automatic preparation.')
+var appsGroupName = (deploymentAutoDelete || deploymentManualDeactivate) && !deploymentAutoPrepare
+  ? fail('Automatic deletion or group-wide manual deactivation requires automatic preparation.')
   : deploymentAutoPrepare && (!deploymentAcaTagsVerified || !deploymentSingleWriterVerified || toLower(selectedGroup) == toLower(resourceGroup().name) || contains(externalGroups, toLower('${subscription().id}/resourceGroups/${selectedGroup}')))
     ? fail('Automatic preparation requires verified writes and a dedicated apps group outside the platform, pull identity and Task groups.')
     : selectedGroup
@@ -112,6 +113,7 @@ module appsGroup 'apps-group.bicep' = {
     deploymentAcaTagsVerified: deploymentAcaTagsVerified
     deploymentSingleWriterVerified: deploymentSingleWriterVerified
     deploymentAutoDelete: deploymentAutoDelete
+    deploymentManualDeactivate: deploymentManualDeactivate
     managedApps: deploymentAcaTagsVerified && deploymentSingleWriterVerified ? managedAppIds : []
     existingDeleteAssignmentIds: existingDeleteAssignmentIds
     cleanupApps: deploymentAcaTagsVerified && deploymentSingleWriterVerified ? cleanupApps : []
@@ -225,6 +227,7 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
             { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
             { name: 'DEPLOYMENT_AUTO_DELETE', value: deploymentAutoDelete ? 'true' : 'false' }
+            { name: 'DEPLOYMENT_MANUAL_DEACTIVATE', value: deploymentManualDeactivate ? 'true' : 'false' }
             { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
             { name: 'DEPLOYMENT_BOOTSTRAP_IMAGE', value: bootstrapImage }
             { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }

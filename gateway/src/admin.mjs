@@ -3,7 +3,7 @@ import { adminPage } from './admin-page.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { canDevelop, isAdmin, isManagedApp, serializeApi, serializeApp, serializeStoredApp } from './registry/registry.mjs'
 import { guid } from './registry/members.mjs'
-import { appFromDeploymentId, canDeactivate, canDeploy, saveAppSettings } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeactivate, canDeploy, hasReleaseIdentity, manualDeactivationEnabled, saveAppSettings } from './deployment-api.mjs'
 
 const adminScript = new URL('../public/admin.js', import.meta.url)
 const operationErrors = new Set([
@@ -41,8 +41,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
   const canDeleteManaged = app => {
     if (!app.release || !guid.test(caller.session.user.oid) || !canDeploy(deployments, app.app)) return false
     if (!deployments.managedApps?.has(app.app) && deployments.autoDelete !== true) return false
-    const { generation, change, resourceId } = app.release
-    return [generation, change, resourceId].every(value => typeof value === 'string' && value.trim())
+    return hasReleaseIdentity(app.release)
   }
   const serialize = isApps ? app => {
     const result = serializeApp(app)
@@ -94,7 +93,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
         if (!canDeploy(deployments, name) || !guid.test(requesterOid)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
         const release = existing.release
         if (operation === 'deactivate') {
-          if (!deployments.cleanupApps?.has(name)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
+          if (!manualDeactivationEnabled(deployments, name)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
           const { revisions } = body
           if (Object.keys(body).length !== 1 || !Array.isArray(revisions) || !revisions.length ||
               new Set(revisions).size !== revisions.length || revisions.some(target => typeof target !== 'string' ||
@@ -102,7 +101,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
             return fail(res, 400, 'INVALID_REVISIONS')
           const targetsJson = JSON.stringify(revisions)
           if (revisions.length > 50 || targetsJson.length > 32000) return fail(res, 413, 'BODY_TOO_LARGE')
-          if (!release?.generation || !release.change || !release.resourceId ||
+          if (!hasReleaseIdentity(release) ||
               !canDeactivate(await deployments.revisions(name, release.generation), revisions))
             return fail(res, 409, 'REVISION_MISMATCH')
           const accepted = await deployments.transition({ app: name, operation, appEtag: etag, requesterOid,

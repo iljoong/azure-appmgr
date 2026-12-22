@@ -322,7 +322,8 @@ export async function deactivateRevisions({ record, apps, deployments, cloud, gu
       ? requesterOid === 'system' && requesterAdmin === false && record.targetsJson == null
       : record.operation === 'deactivate' && requesterAdmin === true && typeof requesterOid === 'string' &&
         validId(`${app}.${requesterOid.toLowerCase()}`)
-    if (!cloud.cleanupAllowed(app) || !concrete(generation) || !authorized || record.targetRevision != null)
+    const allowed = automatic ? cloud.cleanupAllowed(app) : cloud.manualDeactivateAllowed(app)
+    if (!allowed || !concrete(generation) || !authorized || record.targetRevision != null)
       throw fail('APP_NOT_AUTHORIZED')
     const previous = await optional(deployments, app, 'revisions')
     const prior = await priorItems(deployments, app, generation, previous, automatic)

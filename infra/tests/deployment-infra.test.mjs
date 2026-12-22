@@ -93,7 +93,7 @@ test('automatic deletion requires automatic preparation and grants only Worker d
   }
   assert.match(group.template.variables.groupName, /deploymentAutoDelete.*empty\(trim\(parameters\('platformResourceGroupName'\)\)\).*toLower.*appsResourceGroupName.*toLower.*platformResourceGroupName.*fail\(/)
   for (const template of [gateway, platform.template]) {
-    assert.match(template.variables.appsGroupName, /and\(parameters\('deploymentAutoDelete'\), not\(parameters\('deploymentAutoPrepare'\)\)\).*fail\(/)
+    assert.match(template.variables.appsGroupName, /and\(or\(parameters\('deploymentAutoDelete'\), parameters\('deploymentManualDeactivate'\)\), not\(parameters\('deploymentAutoPrepare'\)\)\).*fail\(/)
     const env = resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env
     assert.match(JSON.stringify(env), /DEPLOYMENT_AUTO_DELETE[^}]*if\(parameters\('deploymentAutoDelete'\), 'true', 'false'\)/)
   }
@@ -106,6 +106,37 @@ test('automatic deletion requires automatic preparation and grants only Worker d
   assert.match(JSON.stringify(writer.properties.parameters.autoDeleteRoleDefinitionId), /if\(parameters\('deploymentAutoDelete'\).*appmgr-auto-delete.*''\)/)
   const binding = resource(writer.properties.template, r => r.properties?.roleDefinitionId === "[parameters('autoDeleteRoleDefinitionId')]")
   assert.equal(binding.condition, "[not(empty(parameters('autoDeleteRoleDefinitionId')))]")
+  assert.equal(binding.scope, undefined)
+  assert.equal(binding.properties.principalId, "[parameters('workerPrincipalId')]")
+})
+
+test('manual deactivation independently grants only Worker revision deactivation in a verified dedicated group', { skip }, () => {
+  const deployment = build('deployment')
+  const gateway = build('gateway')
+  const platform = module(deployment, 'deployment-platform').properties
+  const group = module(platform.template, 'appmgr-group').properties
+  const flag = "[parameters('deploymentManualDeactivate')]"
+  for (const template of [deployment, gateway, platform.template, group.template]) {
+    assert.equal(template.parameters.deploymentManualDeactivate?.defaultValue, "[parameters('deploymentAutoPrepare')]")
+  }
+  assert.equal(platform.parameters.deploymentManualDeactivate.value, flag)
+  assert.equal(group.parameters.deploymentManualDeactivate.value, flag)
+  assert.match(group.template.variables.groupName, /or\(parameters\('deploymentAutoDelete'\), parameters\('deploymentManualDeactivate'\)\).*deploymentAutoPrepare.*deploymentAcaTagsVerified.*deploymentSingleWriterVerified.*platformResourceGroupName.*fail\(/)
+  for (const template of [gateway, platform.template]) {
+    assert.match(template.variables.appsGroupName, /deploymentManualDeactivate.*deploymentAutoPrepare.*fail\(.*deploymentAcaTagsVerified.*deploymentSingleWriterVerified.*externalGroups.*fail\(/)
+    const env = resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env
+    assert.match(JSON.stringify(env), /DEPLOYMENT_MANUAL_DEACTIVATE[^}]*if\(parameters\('deploymentManualDeactivate'\), 'true', 'false'\)/)
+  }
+  assert.match(gateway.variables.appsGroupName, /deploymentManualDeactivate'\)\), contains\(variables\('externalGroups'\)/)
+  const role = resource(group.template, r => r.name.includes('appmgr-manual-deactivate'))
+  assert.equal(role.condition, flag)
+  assert.deepEqual(role.properties.assignableScopes, [group.template.outputs.groupId.value])
+  assert.deepEqual(role.properties.permissions, [{ actions: ['Microsoft.App/containerApps/revisions/deactivate/action'] }])
+  const writer = module(group.template, 'appmgr-writer')
+  assert.equal(writer.resourceGroup, "[variables('groupName')]")
+  assert.match(JSON.stringify(writer.properties.parameters.manualDeactivateRoleDefinitionId), /if\(parameters\('deploymentManualDeactivate'\).*appmgr-manual-deactivate.*''\)/)
+  const binding = resource(writer.properties.template, r => r.properties?.roleDefinitionId === "[parameters('manualDeactivateRoleDefinitionId')]")
+  assert.equal(binding.condition, "[not(empty(parameters('manualDeactivateRoleDefinitionId')))]")
   assert.equal(binding.scope, undefined)
   assert.equal(binding.properties.principalId, "[parameters('workerPrincipalId')]")
 })
@@ -201,7 +232,8 @@ test('worker ARM target and ACA role use the same selected resource group', { sk
   assert.match(scoped.scope, /managedApps/)
   assert.match(JSON.stringify(group.parameters.cleanupApps), /and\(parameters\('deploymentAcaTagsVerified'\), parameters\('deploymentSingleWriterVerified'\)\).*variables\('cleanupApps'\).*createArray\(\)/)
   const action = 'Microsoft.App/containerApps/revisions/deactivate/action'
-  const cleaner = resource(group.template, r => r.properties?.permissions?.[0].actions.includes(action))
+  const cleaner = resource(group.template, r => r.name.includes('appmgr-revision-cleaner'))
+  assert.equal(cleaner.condition, "[not(empty(parameters('cleanupApps')))]")
   assert.deepEqual(cleaner.properties.permissions[0].actions, [action])
   const bindings = module(group.template, 'appmgr-writer').properties.parameters
   assert.match(JSON.stringify(bindings.cleanupRoleDefinitionId), /appmgr-revision-cleaner/)

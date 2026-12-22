@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appFromDeploymentId, canDeactivate, deploymentTargetValid } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeactivate, deploymentTargetValid, hasReleaseIdentity, manualDeactivationEnabled } from './deployment-api.mjs'
 
 const minute = 60_000
 const day = 24 * 60 * minute
@@ -18,7 +18,9 @@ const condition = row => {
 }
 
 export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings, managedApps = new Set(), autoPrepare = false,
+  acaVerified = false, autoDelete = false, manualDeactivate = false, reservedApps = new Set(),
   cleanupApps = new Set(), cleanup = false, now = Date.now, log = () => {} }) {
+  const policy = { managedApps, acaVerified, autoPrepare, autoDelete, manualDeactivate, reservedApps, cleanupApps }
   const automatic = app => autoPrepare === true && !managedApps.has(app)
   async function get(app, id) {
     try { return await table.getEntity(app, id) } catch (e) {
@@ -146,7 +148,8 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
       if (uploading && (current.app !== app || (row.autoPrepare === true ? current.stage !== 'dev' || current.release : !current.release) ||
           !await deploymentTargetValid(current, getApp)))
         throw error(409, 'APP_MIGRATION_REQUIRED')
-      if (row.operation === 'deactivate' && !canDeactivate(await inventory(app, generation), JSON.parse(row.targetsJson)))
+      if (row.operation === 'deactivate' && (!hasReleaseIdentity(current.release) ||
+          !canDeactivate(await inventory(app, generation), JSON.parse(row.targetsJson))))
         throw error(409, 'REVISION_MISMATCH')
       if (!(Date.parse(lock.reservationUntil) > now())) throw error(409, 'DEPLOYMENT_ACTIVE')
       if (run) {
@@ -191,7 +194,7 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
   }
   async function transition({ app, requesterOid, operation, targetRevision, appEtag, promotionJson, generation, targetsJson }, schedule) {
     if (operation === 'cleanup' && (!cleanupApps.has(app) || !schedule)) throw error(403, 'DEPLOYMENT_DISABLED')
-    if (operation === 'deactivate' && !cleanupApps.has(app)) throw error(403, 'DEPLOYMENT_DISABLED')
+    if (operation === 'deactivate' && !manualDeactivationEnabled(policy, app)) throw error(403, 'DEPLOYMENT_DISABLED')
     const deploymentId = `${app}.${randomUUID()}`
     const createdAt = iso(now())
     const row = { app, deploymentId, requesterOid, requesterAdmin: !['refresh', 'cleanup'].includes(operation), operation, targetRevision, appEtag,
@@ -366,5 +369,5 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
       }
     } finally { scanning = false }
   }
-  return { start, transition, saveSettings, enter, blocked, refresh, revisions, cleanupApps, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
+  return { ...policy, start, transition, saveSettings, enter, blocked, refresh, revisions, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
 }

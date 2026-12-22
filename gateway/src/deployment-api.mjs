@@ -29,9 +29,19 @@ export async function saveAppSettings(deployments, current, etag, write) {
   return deployments.saveSettings(current.app, etag, write)
 }
 
+export function manualDeactivationEnabled(deployments, name) {
+  return canDeploy(deployments, name) && (deployments.cleanupApps?.has(name) === true ||
+    (deployments.autoPrepare === true && deployments.manualDeactivate === true))
+}
+
+export function hasReleaseIdentity(release) {
+  return [release?.generation, release?.change, release?.resourceId].every(value => typeof value === 'string' && value.trim())
+}
+
 export function canDeactivate(snapshot, targets) {
   if (snapshot.status !== 'ready') return false
-  const allowed = new Set(snapshot.items.filter(item => item.active === true && item.canDeactivate === true).map(item => item.name))
+  const allowed = new Set(snapshot.items.filter(item => item.active === true && item.canDeactivate === true && !item.protectedReason)
+    .map(item => item.name))
   return targets.every(name => allowed.has(name))
 }
 

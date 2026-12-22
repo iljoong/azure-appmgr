@@ -282,6 +282,34 @@ test('Web admin deactivation pins only confirmed active unprotected names on a r
     { ...accepted, operation: 'deactivate' })
 })
 
+test('manual mode enables Web admin single and bulk actions for released automatic and explicit apps only', async t => {
+  const commands = []
+  const items = ['own--a', 'own--b'].map(name => ({ name, active: true, canDeactivate: true }))
+  const deployments = { managedApps: new Set(), acaVerified: true, autoPrepare: true, manualDeactivate: true,
+    reservedApps: new Set(), revisions: async () => ({ status: 'ready', items }),
+    transition: async command => { commands.push(command); return { status: 'queued' } } }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const list = () => call(`${apps}/own/revisions`, 'GET', { cookie })
+  const auth = { cookie, origin, 'if-match': await store.putApp(app) }
+  const post = (...revisions) => call('/gw/api/apps/own/deactivate', 'POST', auth, { revisions })
+  assert.equal((await list()).status, 404)
+  assert.equal((await post('own--a')).status, 404)
+  const release = { generation: 'g', resourceId: 'r', change: 'c', stageRevision: 'own--stage' }
+  auth['if-match'] = await store.putApp({ ...app, staticUpstream: null, release })
+  assert.equal((await (await list()).json()).cleanupEnabled, true)
+  assert.equal((await post('own--a')).status, 202)
+  deployments.managedApps.add('own')
+  assert.equal((await (await list()).json()).cleanupEnabled, true)
+  assert.equal((await post('own--a', 'own--b')).status, 202)
+  assert.deepEqual(commands.map(command => JSON.parse(command.targetsJson)), [['own--a'], ['own--a', 'own--b']])
+  items[0].protectedReason = '현재 PROD'
+  assert.equal((await post('own--a', 'own--b')).status, 409)
+  deployments.reservedApps.add('own')
+  assert.equal((await list()).status, 404)
+  assert.equal((await post('own--b')).status, 403)
+  assert.equal(commands.length, 2)
+})
+
 test('admin operation reports the phase and only allowlisted failure codes', async t => {
   const deploymentId = `own.${randomUUID()}`
   const row = { deploymentId, operation: 'rollback', status: 'verifying', errorCode: 'secret detail', workerStateJson: 'private' }

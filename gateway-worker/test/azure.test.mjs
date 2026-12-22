@@ -111,6 +111,51 @@ test('online deactivation is opt-in within the managed set', async () => {
   const enabled = client(fetch, { env: { ...env, DEPLOYMENT_CLEANUP_APPS: 'demo' } })
   assert.equal(enabled.cleanupAllowed('demo'), true)
   assert.equal(enabled.cleanupAllowed('other'), false)
+  assert.equal(enabled.manualDeactivateAllowed('demo'), true)
+  assert.equal(enabled.manualDeactivateAllowed('other'), false)
+})
+
+test('manual deactivation requires verified auto preparation and excludes reserved and offline targets', () => {
+  const enabled = { ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'true' }
+  for (const delta of [{ DEPLOYMENT_MANUAL_DEACTIVATE: 'yes' },
+    { DEPLOYMENT_AUTO_PREPARE: 'false', DEPLOYMENT_MANAGED_APPS: 'demo' },
+    { DEPLOYMENT_ACA_TAGS_VERIFIED: 'false' }, { DEPLOYMENT_SINGLE_WRITER_VERIFIED: 'false' }])
+    assert.throws(() => client(fetch, { env: { ...enabled, ...delta } }))
+  assert.equal(client(fetch, { env: automatic }).manualDeactivateAllowed('demo'), true)
+  assert.equal(client(fetch, { env: { ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'false' } }).manualDeactivateAllowed('demo'), false)
+  const cloud = client(fetch, { env: enabled })
+  for (const app of ['gateway', 'bootstrap', 'demo-stage', 'bad--name'])
+    assert.equal(cloud.manualDeactivateAllowed(app), false)
+  const offline = client(fetch, { env: { ...enabled, MAINTENANCE_CLIENT_ID: 'operator' } })
+  assert.equal(offline.manualDeactivateAllowed('demo'), false)
+})
+
+test('manual default permits admin ARM writes for managed and automatic apps only, never cleanup', async () => {
+  let body
+  const writes = []
+  const fetcher = async (url, init) => {
+    if (init.method === 'PUT') body = { ...JSON.parse(init.body), id: new URL(url).pathname }
+    if (init.method === 'POST') writes.push(new URL(url).pathname)
+    return Response.json(body)
+  }
+  await client(fetcher, { env: automatic }).createApp({ ...record, operation: 'deploy', autoPrepare: true }, id)
+  body.properties.provisioningState = 'Succeeded'
+  body.properties.configuration.ingress.fqdn = `demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}`
+  body.tags['appmgr-change'] = `${id}/switch`
+  const command = { ...record, operation: 'deactivate', requesterAdmin: true, generation: id }
+  for (const managed of ['', 'demo']) {
+    const cloud = client(fetcher, { env: { ...automatic, DEPLOYMENT_MANAGED_APPS: managed } })
+    const { snapshot } = await cloud.app(command)
+    assert.equal(cloud.cleanupAllowed('demo'), false)
+    for (const patch of [{ requesterAdmin: false }, { operation: 'cleanup', requesterAdmin: false }])
+      await assert.rejects(cloud.deactivate({ ...command, ...patch }, 'demo--old', snapshot), /APP_NOT_AUTHORIZED/)
+    await assert.rejects(cloud.deactivate(command, 'demo--bootstrap', snapshot), /TARGET_CHANGED/)
+    await cloud.deactivate(command, 'demo--old', snapshot)
+    body.tags['appmgr-managed'] = 'false'
+    await assert.rejects(cloud.deactivate(command, 'demo--old', snapshot), /TARGET_CHANGED/)
+    body.tags['appmgr-managed'] = 'true'
+  }
+  assert.deepEqual(writes, Array(2).fill(`${body.id}/revisions/demo--old/deactivate`))
 })
 
 test('a healthy active revision scaled to zero can be probed without waiting for a running replica', async () => {
