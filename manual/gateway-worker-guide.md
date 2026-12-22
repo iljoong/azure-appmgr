@@ -94,7 +94,7 @@ PowerShell 7과 Azure CLI가 필요합니다. `.env`의 `DEPLOYMENT_WORKER_JOB_N
 1. **범위와 비용 승인:** `DEPLOYMENT_AUTO_PREPARE=false`가 기본입니다. 켜면 명시 목록이 비어 있어도 등록된 개발 앱의 OID 멤버가 빌드와 ACA 비용을 발생시킵니다. 쿼터와 예산, 등록 권한을 확인합니다. 초기·신규 활성 리비전마다 복제본 1~2개로, 빌드 실패 후에도 대기 화면 비용이 남습니다.
 2. **격리:** 위 비운영 선행 검증을 마치고 같은 구독에서 플랫폼 환경·pull ID·Task가 있는 그룹과 다른 앱 전용 그룹을 지정합니다. 그룹 전체와 ACR 앱 저장소에 외부 쓰기를 차단합니다. GET과 PUT 사이의 경합은 태그로 막지 못합니다. Worker는 해당 그룹 ACA 읽기·쓰기, 지정 환경 read/join 및 pull 전용 ID에만 Managed Identity Operator가 필요합니다. pull ID의 초기·앱 이미지 읽기를 확인합니다. 그룹 삭제·역할 할당 권한이나 `MAINTENANCE_CLIENT_ID`를 Worker에 추가하지 않습니다.
 3. **설정:** [설치 인수](app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에서 두 검증 값을 `true`로 하고 고정 Task와 위치를 확인합니다. 양쪽 `deploymentAutoPrepare=true`, `deploymentReservedApps`(`DEPLOYMENT_RESERVED_APPS`)는 같은 비어 있지 않은 쉼표 목록으로 지정합니다. 실제 Gateway·환경·Worker Job 이름과 모든 플랫폼·기존 비관리 ACR 저장소를 소문자로 넣습니다(예: `gw,aca-env,deploy-job,platform/worker`). 각 항목은 `[a-z0-9][a-z0-9._/-]*`이며 명시 목록과 겹치지 않아야 합니다. `bootstrap`, `ikgw-build-input`은 항상 예약됩니다. Worker 쪽만 `deploymentBootstrapImage`(`DEPLOYMENT_BOOTSTRAP_IMAGE`)에 위에서 확인한 `<Task ACR>.azurecr.io/bootstrap@sha256:<소문자 hex 64자리>`를 넣습니다.
-4. **적용:** 신규 접수·편집을 닫고 업로드·큐·실행을 배출한 뒤 what-if에서 그룹과 기존 앱별 할당을 대조합니다. **Worker → Gateway 전체 인스턴스 → CLI** 순으로 갱신합니다. 큐·Table·Task와 정책 일치 확인 후 접수를 엽니다. 명시 대상 또는 release가 있는 ACA 유실 시 자동 재생성하지 않습니다. 기존 직접 연결은 이관해야 합니다.
+4. **적용:** 자동 준비를 켜면 [수동 비활성화](#온라인-리비전-비활성화)도 기본으로 켜집니다. 그룹 권한을 승인하지 않았다면 두 템플릿에 `deploymentManualDeactivate=false`를 명시합니다. 신규 접수·편집을 닫고 업로드·큐·실행을 배출한 뒤 what-if에서 그룹과 기존 앱별 할당을 대조합니다. **Worker → Gateway 전체 인스턴스 → CLI** 순으로 갱신합니다. 큐·Table·Task와 정책 일치 확인 후 접수를 엽니다. 명시 대상 또는 release가 있는 ACA 유실 시 자동 재생성하지 않습니다. 기존 직접 연결은 이관해야 합니다.
 5. **비운영 인수(별도 승인, 아직 미검증):** 빈 명시 목록으로 최초 생성과 재배포 시 동일 세대 유지, 동명·별칭 충돌 차단, 생성 응답 유실 후 중복 PUT 부재를 확인합니다. 웹에서 `todo` 추가 및 해제를 각각 저장·재조회하고 배포 후 개발·STAGE 설정과 승인 전 PROD 불변을 비교합니다. 화면과 저장값을 구분하고 관리자 승인·다음 승인·롤백을 확인합니다. 환경별 `deployments.md`에 결과와 Pending Updates를 기록한 후에만 운영 적용을 검토합니다.
 
 **복구:** `queued` 중 `deployments`의 앱 파티션 `bootstrap` 행(`provisioning` → `ready`)을 확인합니다. 생성 PUT은 한 번뿐이며 응답 유실·재전달은 원래 배포의 조회로만 복구합니다. `needsOperator`이면 잠금과 행을 보존하고 배포 ID·앱 ETag·대상 ID·세대·관리 태그·이미지 digest·리비전·트래픽과 활동 로그를 대조합니다. 준비 완료 후 실패는 동일 ETag·대상·이미지와 실제 상태가 검증될 때만 새 배포에서 재사용합니다. 변경·폐기·동명 재등록 시 행 삭제나 수동 PUT으로 우회하지 않습니다.
@@ -157,7 +157,7 @@ node operator.mjs unlock orders --stopped maintenance.<UUID>
 **자동 준비 앱의 관리자 삭제** (`DEPLOYMENT_AUTO_DELETE`, 기본 `false`): 한 번 설정하면 기존·신규 관리 앱마다 명시 목록에 추가할 필요가 없습니다. 자동 폐기 기능이 아닙니다.
 
 1. 같은 구독의 전용 앱 그룹에 관리 ACA만 있는지 확인합니다. 전체 리소스와 등록 `release`의 ID·세대·변경 태그·트래픽을 대조하고 직접 배포 앱, 플랫폼, 외부 작성자나 불명확한 대상이 있으면 중단합니다. 그룹 역할은 태그로 제한되지 않습니다.
-2. 비운영에서 자동 준비와 두 검증 플래그를 켜고 `deploymentAutoDelete=true`로 what-if를 확인합니다. Worker에 전용 앱 그룹 범위 `Microsoft.App/containerApps/delete` 단일 작업만 추가합니다. 그룹 자체 삭제·리비전 활성화·정리·역할 할당 권한은 추가하지 않습니다.
+2. 비운영에서 자동 준비와 두 검증 플래그를 켜고 `deploymentAutoDelete=true`로 what-if를 확인합니다. 삭제만 승인한 경우 `deploymentManualDeactivate=false`를 양쪽에 명시합니다. 삭제 역할은 전용 앱 그룹 범위 `Microsoft.App/containerApps/delete` 단일 작업만 포함합니다. 그룹 자체 삭제·리비전 활성화·정리·역할 할당 권한은 포함하지 않습니다.
 3. 접수 중단·배출 후 역할과 Worker, Gateway 순서로 적용합니다. 폐기용 앱에서 개발자 거절, 관리자 확인, ACA 부재와 등록 정리, 동명 신규 세대 배포, 다른 앱 보존을 검증한 뒤 운영에 적용합니다. 최초 준비 실패로 `release`가 없는 경우에는 운영자 인계 절차를 사용합니다.
 4. 철회 시 Gateway에서 먼저 끄고 진행 중인 삭제와 미확정 작업을 대조한 뒤 Worker에서도 끕니다. 증분 배포는 기존 역할을 지우지 않으므로 Worker ID·앱 그룹 범위·역할 이름(`App Manager auto delete <그룹별 식별자>`)을 확인해 이번 전용 그룹 삭제 역할 할당만 회수합니다. 기존 앱별 할당은 유지합니다.
 

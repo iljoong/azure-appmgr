@@ -46,7 +46,7 @@ PROD·STAGE가 `Provisioned/Activating`인 경우 다른 리비전의 정리는 
 
 수동 최초 준비와 유지보수는 Worker까지 중지하고 단일 작성자로 수행한다. 수동 신규는 `prepare-managed-app.ps1`의 `-Apply -SingleWriterVerified`로 준비한다. `appmgr-managed=true`, `appmgr-app=<app>`, `appmgr-generation=<app>.<UUID>`와 함께 신규는 `appmgr-change=<generation>/bootstrap`, 기존 이관은 `appmgr-change=<generation>/switch`를 사용한다. 태그는 잠금이 아니다. Worker는 쓰기 직전 Table과 실제 태그·ingress를 대조하고 결과를 재조회한다.
 
-[자동 준비](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)는 명시 목록 밖의 신규 배포에만 적용한다. `queued`에서 앱별 `bootstrap` 의도를 먼저 저장하고 부재와 권한을 재확인한 뒤 한 번만 생성한다. 재전달은 조회만 하고 불명확하면 `needsOperator`로 보류한다. 삭제·비활성화·비활성 리비전 복원 권한은 자동으로 부여하지 않는다.
+[자동 준비](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)는 명시 목록 밖의 신규 배포에만 적용한다. `queued`에서 앱별 `bootstrap` 의도를 먼저 저장하고 부재와 권한을 재확인한 뒤 한 번만 생성한다. 재전달은 조회만 하고 불명확하면 `needsOperator`로 보류한다. Worker가 앱 생성 시 역할을 할당하지 않는다. 자동 준비 환경에서는 Bicep이 기본적으로 전용 그룹에 수동 비활성화 역할을 할당한다. 삭제·재활성화는 별도 권한이 필요하다.
 
 자동 준비 모드의 관리자 삭제에는 정상 `release`가 필요하다. 기존 이관 앱에는 `bootstrap` 행이 없을 수 있다. 행이 있다면 `ready` 상태와 세대·대상 ID 일치를 요구한다. 요청 배출 후 등록 ETag, ACA 태그와 트래픽을 대조한다. ACA 부재 확인과 등록 삭제를 마친 뒤 작업 성공 기록·잠금 해제와 같은 트랜잭션에서 해당 `bootstrap`만 ETag 조건으로 삭제하므로 동명 앱을 새 세대로 준비할 수 있다. 실패·불확실 시 이전 의도를 지우지 않는다. 이 설정은 리비전 활성화·정리 권한을 바꾸지 않는다.
 
