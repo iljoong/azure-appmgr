@@ -9,7 +9,7 @@ const ann = { username: 'ann@example.org', oid: '11111111-1111-1111-1111-1111111
 const bob = { upn: 'bob@example.org', oid: '22222222-2222-2222-2222-222222222222' }
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)) }
 
-async function setup(t, { developer = false, failOptions = false, optionsResponse, managed = false, snapshot } = {}) {
+async function setup(t, { developer = false, failOptions = false, optionsResponse, managed = false, deleteAllowed, snapshot } = {}) {
   const user = { ...ann, roles: developer ? ann.roles : ['Gateway.Admin'] }
   const html = developer ? developerPage(user) : adminPage(user)
   const dom = new JSDOM(html, { url: 'http://localhost:8080/gw/admin', runScripts: 'outside-only' })
@@ -18,7 +18,7 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
   window.confirm = () => true
   window.CSS = { escape: value => value }
   const app = { app: 'sample', displayName: 'Sample', description: '', members: [ann.username], apis: [], access: 'members', stage: developer ? 'dev' : 'live', enabled: true, etag: '"app-1"' }
-  if (managed) Object.assign(app, { managed, stage: 'dev', previewPath: '/app/sample-stage/', revisions: { stageRevision: 'sample--a', allowed: true } })
+  if (managed) Object.assign(app, { managed, stage: 'dev', previewPath: '/app/sample-stage/', revisions: { stageRevision: 'sample--a', allowed: true, deleteAllowed } })
   let directory = { members: [bob], etag: '"dir-1"', graphEnabled: false }
   const requests = []
   window.fetch = async (path, options = {}) => {
@@ -66,6 +66,19 @@ test('developer inventory expands with stale rows and keeps the preview after sa
   document.getElementById('editor').dispatchEvent(new window.Event('submit', { cancelable: true }))
   await settle()
   assert.equal(document.querySelector('#apps a[title="미리보기"]').getAttribute('href'), '/app/sample-stage/')
+})
+
+test('managed delete button requires explicit admin delete permission, not revision permission', async t => {
+  for (const [developer, deleteAllowed, hidden] of [[false, false, true], [false, true, false], [true, true, true]]) {
+    const { document, requests } = await setup(t, { managed: true, developer, deleteAllowed })
+    if (!developer) document.getElementById('dev-apps-tab').click()
+    document.querySelector(`${developer ? '#apps' : '#dev-apps'} button[data-key]`).click()
+    const button = document.getElementById('delete-record')
+    assert.equal(button.hidden, hidden)
+    button.click()
+    await settle()
+    assert.deepEqual(requests.filter(r => r.method === 'DELETE').map(r => r.body), hidden ? [] : [{ confirm: 'sample' }])
+  }
 })
 
 test('admin opens the shared revision snapshot without scheduling a refresh', async t => {

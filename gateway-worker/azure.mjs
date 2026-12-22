@@ -93,6 +93,8 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   const mode = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'false'
   check(['true', 'false'].includes(mode))
   const auto = mode === 'true'
+  const autoDelete = env.DEPLOYMENT_AUTO_DELETE?.trim() || 'false'
+  check(autoDelete === 'false' || (autoDelete === 'true' && auto))
   const location = env.DEPLOYMENT_ACA_LOCATION, bootstrapImage = env.DEPLOYMENT_BOOTSTRAP_IMAGE
   const names = value => value?.trim() ? value.split(',').map(s => s.trim()) : []
   const managed = new Set(names(env.DEPLOYMENT_MANAGED_APPS))
@@ -111,6 +113,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   } else check(managed.size)
   // The offline maintenance CLI shares this adapter, but not the Worker's automatic scope.
   const automatic = app => auto && !env.MAINTENANCE_CLIENT_ID && eligible(app) && !managed.has(app)
+  const deleteAllowed = app => managed.has(app) || (autoDelete === 'true' && automatic(app))
   const cleanup = new Set((env.DEPLOYMENT_CLEANUP_APPS ?? '').split(',').map(s => s.trim()).filter(Boolean))
   for (const name of cleanup) check(managed.has(name))
   const registryId = task.slice(0, task.toLowerCase().lastIndexOf('/tasks/'))
@@ -183,7 +186,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     await arm(cur.id, acaApi, { method: 'PATCH', body: { tags, properties: properties(cur) } })
   }
   return {
-    registry, targetId, automatic, bootstrapImage, app: readApp, cleanupAllowed: app => cleanup.has(app),
+    registry, targetId, automatic, deleteAllowed, bootstrapImage, app: readApp, cleanupAllowed: app => cleanup.has(app),
     async createApp(r, generation) {
       const { app } = r
       check(automatic(app) && r.autoPrepare === true && r.operation === 'deploy' &&
@@ -222,8 +225,9 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       await arm(`${current.id}/revisions/${revision}/deactivate`, acaApi, { method: 'POST' })
     },
     async removeApp(r, snapshot) {
-      check(managed.has(r.app), 'APP_NOT_AUTHORIZED')
+      check(deleteAllowed(r.app) && r.operation === 'delete' && r.requesterAdmin === true, 'APP_NOT_AUTHORIZED')
       const current = await unchanged(r, snapshot)
+      check(current.generation === r.generation && (!automatic(r.app) || current.change.endsWith('/switch')), 'TARGET_CHANGED')
       await arm(current.id, acaApi, { method: 'DELETE' })
     },
     async listRevisions(r) {

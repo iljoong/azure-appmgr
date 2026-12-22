@@ -36,6 +36,39 @@ test('automatic scope requires an isolated group, fixed bootstrap digest and res
     'demo--old', 'snapshot'), /APP_NOT_AUTHORIZED/)
 })
 
+test('automatic deletion requires separate opt-in, an admin command and unchanged switched generation', async () => {
+  const enabled = { ...automatic, DEPLOYMENT_AUTO_DELETE: 'true' }
+  for (const delta of [{ DEPLOYMENT_AUTO_DELETE: 'yes' }, { DEPLOYMENT_AUTO_PREPARE: 'false', DEPLOYMENT_MANAGED_APPS: 'other' },
+    { DEPLOYMENT_ACA_TAGS_VERIFIED: 'false' }, { DEPLOYMENT_SINGLE_WRITER_VERIFIED: 'false' },
+    { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group }])
+    assert.throws(() => client(fetch, { env: { ...enabled, ...delta } }))
+  const command = { ...record, operation: 'delete', requesterAdmin: true, generation: id }
+  const denied = client(() => assert.fail(), { env: automatic })
+  await assert.rejects(denied.removeApp(command, 'snapshot'), /APP_NOT_AUTHORIZED/)
+  let body, deletes = 0
+  const cloud = client(async (url, init) => {
+    if (init.method === 'PUT') body = { ...JSON.parse(init.body), id: new URL(url).pathname }
+    if (init.method === 'DELETE') deletes++
+    return Response.json(body)
+  }, { env: enabled })
+  await cloud.createApp({ ...record, operation: 'deploy', autoPrepare: true }, id)
+  body.properties.provisioningState = 'Succeeded'
+  const ingress = body.properties.configuration.ingress
+  ingress.fqdn = `demo.internal.${env.DEPLOYMENT_ACA_DOMAIN}`
+  await assert.rejects(cloud.removeApp(command, (await cloud.app(command)).snapshot), /TARGET_CHANGED/)
+  body.tags['appmgr-change'] = `${id}/switch`
+  ingress.traffic.push({ label: 'stage', weight: 0, revisionName: 'demo--a' })
+  const { snapshot } = await cloud.app(command)
+  await assert.rejects(cloud.removeApp({ ...command, requesterAdmin: false }, snapshot), /APP_NOT_AUTHORIZED/)
+  await assert.rejects(cloud.removeApp({ ...command, generation: id.replace('1234', '4321') }, snapshot), /TARGET_CHANGED/)
+  await assert.rejects(cloud.activate(command, 'demo--a', snapshot), /APP_NOT_AUTHORIZED/)
+  await assert.rejects(cloud.deactivate(command, 'demo--a', snapshot), /APP_NOT_AUTHORIZED/)
+  await cloud.removeApp(command, snapshot)
+  ingress.traffic[0].weight = 90
+  await assert.rejects(cloud.removeApp(command, snapshot), /TARGET_CHANGED/)
+  assert.equal(deletes, 1)
+})
+
 test('automatic ARM bootstrap uses only configured resources and distinguishes missing from pending and errors', async () => {
   let response, body
   const cloud = client(async (url, init) => {
@@ -156,7 +189,7 @@ test('tagged ACA without ETag preserves tags and rejects changed traffic and rep
   await assert.rejects(cloud.traffic(record, [], snapshot, 'switch'), /TARGET_CHANGED/)
   traffic[0].revisionName = 'demo--a'
   tags['appmgr-generation'] = id.replace('1234', '4321')
-  await assert.rejects(cloud.removeApp(record, snapshot))
+  await assert.rejects(cloud.removeApp({ ...record, operation: 'delete', requesterAdmin: true, generation: id }, snapshot), /TARGET_CHANGED/)
   delete tags['appmgr-managed']
   await assert.rejects(cloud.app(record))
   assert.equal(calls.filter(c => c.method !== 'GET').length, 1)

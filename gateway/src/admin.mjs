@@ -38,13 +38,19 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
   } catch {
     return fail(res, 404, 'NOT_FOUND')
   }
+  const canDeleteManaged = app => {
+    if (!app.release || !guid.test(caller.session.user.oid) || !canDeploy(deployments, app.app)) return false
+    if (!deployments.managedApps?.has(app.app) && deployments.autoDelete !== true) return false
+    const { generation, change, resourceId } = app.release
+    return [generation, change, resourceId].every(value => typeof value === 'string' && value.trim())
+  }
   const serialize = isApps ? app => {
     const result = serializeApp(app)
     if (isManagedApp(app, deployments)) {
       const { prodRevision, stageRevision, previousRevision } = app.release ?? {}
       result.managed = true
       result.revisions = { prodRevision, stageRevision, previousRevision: app.release?.historyId ? previousRevision : null,
-        allowed: canDeploy(deployments, app.app) }
+        allowed: canDeploy(deployments, app.app), deleteAllowed: canDeleteManaged(app) }
     }
     return result
   } : serializeApi
@@ -181,14 +187,12 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       if (!etag) return fail(res, 428, 'PRECONDITION_REQUIRED')
       if (isApps) {
         const existing = await registry.authoritative.getApp(name)
-        if (isManagedApp(existing, deployments) && (!existing?.release || !deployments?.managedApps?.has(name) ||
-            !canDeploy(deployments, name))) return fail(res, 409, 'MANAGED_APP')
-        if (existing?.release) {
+        if (isManagedApp(existing, deployments)) {
+          if (!canDeleteManaged(existing)) return fail(res, 409, 'MANAGED_APP')
           if (existing.etag !== etag) return fail(res, 412, 'RECORD_MODIFIED')
           const requesterOid = caller.session.user.oid
-          const { generation, change, resourceId } = existing.release
-          if (!guid.test(requesterOid) || !generation || !change || !resourceId ||
-              !req.headers['content-type'] || (await readJson(req)).confirm !== name) return fail(res, 409, 'MANAGED_APP')
+          const { generation } = existing.release
+          if (!req.headers['content-type'] || (await readJson(req)).confirm !== name) return fail(res, 409, 'MANAGED_APP')
           const accepted = await deployments.transition({ app: name, operation: 'delete', appEtag: etag, generation, requesterOid })
           await devSessions?.revokeApp(name)
           audit('delete-managed-app', name)

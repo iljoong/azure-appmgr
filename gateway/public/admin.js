@@ -415,7 +415,7 @@ function fillForm(group, key, record) {
     $('sessions').tBodies[0].replaceChildren()
     $('revoke').disabled = true
   }
-  $('delete-record').hidden = !key || Boolean(record?.managed && (developer || !record.revisions?.allowed))
+  $('delete-record').hidden = !key || Boolean(record?.managed && (developer || record.revisions?.deleteAllowed !== true))
   message('editor-error', '')
   message('message', '')
 }
@@ -569,7 +569,8 @@ $('delete-record').addEventListener('click', () => {
   const references = group === 'apis' ? records.apps.concat(records['dev-apps']).filter(app => app.apis.includes(key)) : []
   const warning = references.length ? ` ${references.map(app => app.displayName).join(', ')} 앱에서 이 API를 사용합니다.` : ''
   const current = records[group].find(record => recordKey(group, record) === key)
-  const managed = current?.managed && current.revisions?.stageRevision
+  const managed = current?.managed
+  if (managed && (developer || current.revisions?.deleteAllowed !== true)) return
   if (!confirm(managed ? `${key}의 PROD와 STAGE, ACA 및 전체 리비전을 영구 삭제할까요?` : `${key} 레코드를 삭제할까요?${warning}`)) return
   mutate(async () => {
     const path = apiPath(group, key)

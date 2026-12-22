@@ -56,10 +56,10 @@ export function createAzureDeployments(config, log, getApp, fenceSettings) {
   const blobs = createDeploymentBlobs(new BlobServiceClient(endpoint.origin, credential), endpoint.pathname.slice(1))
   const table = new TableClient(config.tableEndpoint, config.tableName, credential)
   const queue = new QueueClient(config.queueUrl, credential)
-  const { managedApps, acaVerified, autoPrepare, reservedApps } = config
+  const { managedApps, acaVerified, autoPrepare, autoDelete, reservedApps } = config
   const service = createDeployments({ table, blobs, getApp, fenceSettings, enqueue: id => queue.sendMessage(id), cleanup: true, log,
     managedApps, autoPrepare, cleanupApps: acaVerified === true ? config.cleanupApps : undefined })
-  Object.assign(service, { managedApps, acaVerified, autoPrepare, reservedApps })
+  Object.assign(service, { managedApps, acaVerified, autoPrepare, autoDelete, reservedApps })
   if (acaVerified === true && (managedApps.size || autoPrepare)) {
     let running = false
     service.submitPendingBuild = async () => {

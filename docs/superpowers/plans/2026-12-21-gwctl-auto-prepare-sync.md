@@ -8,11 +8,18 @@
 
 **Tech Stack:** Node.js ESM, node:test, tar-stream, Azure Table, ARM, Bicep.
 
+## 2026-12-22 후속: 자동 준비 앱의 관리자 삭제
+
+1. Gateway: 명시 앱의 기존 방식과 자동 앱의 선택적 삭제 허용을 구분한다. 관리자 화면과 DELETE 접수에서 같은 기준을 사용하고 확인·권한·버전 거절을 검증한다.
+2. Worker: 자동 앱 삭제를 별도 검증하고 부재 확인·재전달·세대별 준비 기록 처리와 동명 재배포를 검증한다. 정리·재활성화는 확대하지 않는다.
+3. 인프라: `deploymentAutoDelete=false`를 기본으로 양쪽에 전달한다. 전용 그룹·자동 준비·두 검증 조건을 강제하고 별도 역할 범위와 단일 작업을 컴파일 결과에서 검사한다.
+4. [운영 절차](../../../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)에 따라 비운영 폐기용 앱으로 삭제·동명 재배포 및 기존 앱 보존 확인 후 운영에 적용한다. 실제 앱 삭제는 별도 확인한다.
+
 **Spec:** [자동 준비·동기화 명세](../specs/2026-12-21-gwctl-auto-prepare-sync-design.md)
 
 ## Global Constraints
 
-기본 `DEPLOYMENT_AUTO_PREPARE=false`. 검증 플래그 2개, OID, 앱 ETag, 단일 작성자, 명시적 PROD 승인 유지. Git 자동 커밋, 권한 일괄 확대, 운영 환경 적용 제외.
+기본 `DEPLOYMENT_AUTO_PREPARE=false`, `DEPLOYMENT_AUTO_DELETE=false`. 검증 플래그 2개, OID, 앱 ETag, 단일 작성자, 명시적 PROD 승인 유지. 별도 동의한 전용 앱 그룹의 ACA 삭제 외에는 권한을 확대하지 않는다. CLI의 Git 자동 커밋과 운영 환경 자동 적용은 제외한다.
 
 ## Review Focus
 

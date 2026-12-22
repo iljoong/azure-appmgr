@@ -297,6 +297,37 @@ test('admin operation reports the phase and only allowlisted failure codes', asy
   assert.equal((await read()).error, row.errorCode)
 })
 
+test('automatic managed deletion is separately authorized for the admin UI and DELETE', async t => {
+  const commands = []
+  const deployments = { managedApps: new Set(), autoPrepare: true, acaVerified: true,
+    transition: async command => { commands.push(command); return { status: 'queued' } } }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const path = '/gw/api/apps/own'
+  const release = { generation: 'g', resourceId: 'resource', change: 'change', stageRevision: 'own--a' }
+  const auth = { cookie, origin, 'if-match': await store.putApp({ ...app, staticUpstream: null, release }) }
+  const revisions = async () => (await (await call(path, 'GET', auth)).json()).revisions
+  const remove = async () => (await call(path, 'DELETE', auth, { confirm: 'own' })).status
+  assert.equal((await revisions()).allowed, true)
+  for (const policy of [{}, { autoDelete: true, autoPrepare: false }, { autoDelete: true, acaVerified: false },
+    { autoDelete: true, reservedApps: new Set(['own']) }]) {
+    Object.assign(deployments, { autoPrepare: true, acaVerified: true }, policy)
+    assert.equal((await revisions()).deleteAllowed, false)
+    assert.equal(await remove(), 409)
+  }
+  deployments.reservedApps.clear()
+  assert.equal((await revisions()).deleteAllowed, true)
+  assert.equal((await call(path, 'DELETE', auth, { confirm: 'other' })).status, 409)
+  assert.equal((await call(path, 'DELETE', { ...auth, 'if-match': '"old"' }, { confirm: 'own' })).status, 412)
+  assert.equal(await remove(), 202)
+  assert.deepEqual(commands, [{ app: 'own', operation: 'delete', generation: 'g', appEtag: auth['if-match'], requesterOid: oid }])
+  auth['if-match'] = await store.putApp({ ...app, staticUpstream: null, release: { ...release, generation: null } })
+  assert.equal((await revisions()).deleteAllowed, false)
+  assert.equal(await remove(), 409)
+  auth['if-match'] = await store.putApp(app)
+  assert.equal(await remove(), 204)
+  assert.equal(commands.length, 1)
+})
+
 test('managed delete needs explicit admin confirmation and pins the reviewed generation', async t => {
   const commands = []
   const deployments = { managedApps: new Set(['own']), transition: async command => {
@@ -311,6 +342,7 @@ test('managed delete needs explicit admin confirmation and pins the reviewed gen
   deployments.acaVerified = false
   assert.equal((await call(path, 'DELETE', auth, { confirm: 'own' })).status, 409)
   deployments.acaVerified = true
+  assert.equal((await (await call(path, 'GET', auth)).json()).revisions.deleteAllowed, true)
   assert.equal((await call(path, 'DELETE', auth)).status, 409)
   assert.equal((await call(path, 'DELETE', { ...auth, 'if-match': '"old"' }, { confirm: 'own' })).status, 412)
   assert.equal(commands.length, 0)

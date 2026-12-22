@@ -55,6 +55,10 @@ test('cloud deployments are opt-in and require a managed identity and private cr
     DEPLOYMENT_RESERVED_APPS: 'gateway, bootstrap,worker-image' }
   assert.equal(loadConfig(env).deployments.autoPrepare, false)
   assert.equal(loadConfig(automatic).deployments.autoPrepare, true)
+  assert.equal(loadConfig(automatic).deployments.autoDelete, false)
+  assert.equal(loadConfig({ ...automatic, DEPLOYMENT_AUTO_DELETE: 'true' }).deployments.autoDelete, true)
+  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_AUTO_DELETE: 'yes' }), /AUTO_DELETE/)
+  assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_AUTO_DELETE: 'true' }), /AUTO_PREPARE/)
   assert.ok(loadConfig(automatic).deployments.reservedApps.has('worker-image'))
   assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_ACR_TASK_ID: '', DEPLOYMENT_ACR_LOCATION: '' }), /Task/)
   assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_AUTO_PREPARE: 'yes' }), /AUTO_PREPARE/)

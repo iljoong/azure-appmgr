@@ -204,10 +204,11 @@ export async function prepareInventory({ record, apps, deployments, cloud, previ
 }
 
 // The SDK's submitTransaction(["delete", entity]) does not forward If-Match.
-// Both compares must succeed in the same Table entity-group transaction.
-export async function finishBatch({ endpoint, tableName, token, record, lock, patch, inventory, fetcher = fetch }) {
+// All compares must succeed in the same Table entity-group transaction.
+export async function finishBatch({ endpoint, tableName, token, record, lock, patch, inventory, bootstrapEtag, fetcher = fetch }) {
   if (!validId(record.deploymentId) || record.deploymentId.split('.')[0] !== record.app ||
     lock?.deploymentId !== record.deploymentId || !concrete(record.etag) || !concrete(lock.etag)) inactive()
+  if (bootstrapEtag != null && (inventory || record.operation !== 'delete' || patch.status !== 'succeeded' || !concrete(bootstrapEtag))) inactive()
   const batch = `batch_${randomUUID()}`, change = `changeset_${randomUUID()}`
   const path = rk => `${endpoint}/${tableName}(PartitionKey='${record.app}',RowKey='${rk}')`
   const operation = (num, verb, url, etag, body) => [
@@ -218,18 +219,20 @@ export async function finishBatch({ endpoint, tableName, token, record, lock, pa
   const body = [`--${batch}`, `Content-Type: multipart/mixed; boundary=${change}`, '',
     ...operation(1, 'MERGE', path(record.deploymentId), record.etag, JSON.stringify({ ...patch, PartitionKey: record.app, RowKey: record.deploymentId })),
     ...operation(2, 'DELETE', path('active'), lock.etag),
+    ...(bootstrapEtag ? operation(3, 'DELETE', path('bootstrap'), bootstrapEtag) : []),
     ...(inventory ? operation(3, 'PUT', path('revisions'), null, JSON.stringify({ ...inventory, PartitionKey: record.app, RowKey: 'revisions' })) : []),
     `--${change}--`, `--${batch}--`, ''].join('\r\n')
   const response = await fetcher(`${endpoint}/$batch`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
     headers: { Authorization: `Bearer ${token}`, 'x-ms-date': new Date().toUTCString(), 'x-ms-version': '2019-02-02',
       'Content-Type': `multipart/mixed; boundary=${batch}` }, body })
   const statuses = [...(await response.text()).matchAll(/^HTTP\/1\.[01] (\d{3})\b/gm)].map(m => Number(m[1]))
-  if (response.status !== 202 || statuses.length !== (inventory ? 3 : 2) || statuses.some(status => status !== 204)) inactive()
+  if (response.status !== 202 || statuses.length !== (inventory || bootstrapEtag ? 3 : 2) || statuses.some(status => status !== 204)) inactive()
 }
 
 export async function deleteManagedApp({ record, apps, deployments, cloud, guard, save, polls = 31, pause = () => sleep(3000) }) {
   const { app, generation, workerState } = record
-  if (cloud.automatic?.(app) || record.operation !== 'delete' || record.requesterAdmin !== true || !concrete(generation) ||
+  const automatic = cloud.automatic?.(app)
+  if ((automatic && cloud.deleteAllowed?.(app) !== true) || record.operation !== 'delete' || record.requesterAdmin !== true || !concrete(generation) ||
       !concrete(record.appEtag) || !validId(`${app}.${record.requesterOid}`)) throw fail('APP_NOT_AUTHORIZED')
   const read = async () => {
     await guard()
@@ -238,9 +241,18 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
     const row = entity && JSON.parse(entity.data)
     if (entity?.etag !== record.appEtag || row.app !== app || row.release?.generation !== generation ||
         row.release.resourceId !== cloud.targetId(app) || !concrete(row.release.change)) throw fail('TARGET_CHANGED')
+    if (automatic && (!['dev', 'live'].includes(row.stage) || !validId(generation) || !generation.startsWith(`${app}.`) ||
+        !row.release.change.endsWith('/switch') ||
+        await optional(apps, 'v1', `${app}-stage`))) throw fail('TARGET_CHANGED')
     return row.release
   }
   const release = await read()
+  const intent = await optional(deployments, app, 'bootstrap')
+  // Migrated releases predate bootstrap rows. Never ignore a conflicting or incomplete intent.
+  if ((intent && (intent.status !== 'ready' || intent.generation !== generation ||
+      intent.targetId !== cloud.targetId(app) || !concrete(intent.etag))) ||
+      (workerState.bootstrapEtag && workerState.bootstrapEtag !== intent?.etag)) throw fail('TARGET_CHANGED')
+  const bootstrap = intent ? { bootstrapEtag: intent.etag } : {}
   const observe = async () => {
     try { return await cloud.app(record) } catch (error) {
       if (error.safeCode) throw error
@@ -252,7 +264,7 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
     let target = await observe()
     if (!workerState.deleting) {
       if (!target?.ready || !matchesRelease(target, release) || !concrete(target.snapshot)) throw fail('TARGET_CHANGED')
-      await save({ status: 'deploying', workerState: { deleting: target.snapshot } })
+      await save({ status: 'deploying', workerState: { deleting: target.snapshot, ...bootstrap } })
       await read()
       await cloud.removeApp(record, target.snapshot)
       target = await observe()
@@ -265,7 +277,7 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
       target = await observe()
     }
     await guard()
-    await save({ status: 'deploying', workerState: { removed: true } })
+    await save({ status: 'deploying', workerState: { removed: true, ...bootstrap } })
   }
   if (release) {
     await read()
@@ -278,7 +290,7 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
     await guard()
     await apps.deleteEntity('v1', app, { etag: record.appEtag })
   }
-  await save({ status: 'succeeded', workerState: { removed: true } })
+  await save({ status: 'succeeded', workerState: { removed: true, ...bootstrap } })
 }
 
 export async function deactivateRevisions({ record, apps, deployments, cloud, guard, save, now = Date.now,
@@ -443,7 +455,8 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
       }
       if (patch.status === 'succeeded' || patch.status === 'failed') {
         const { token } = await credential.getToken('https://storage.azure.com/.default')
-        await finishBatch({ endpoint, tableName: deployments.tableName, token, record: row, lock, patch: data, inventory })
+        await finishBatch({ endpoint, tableName: deployments.tableName, token, record: row, lock, patch: data, inventory,
+          bootstrapEtag: record.operation === 'delete' ? workerState.bootstrapEtag : undefined })
         row = { ...row, ...data }; stopped = true
       } else {
         await update(data)

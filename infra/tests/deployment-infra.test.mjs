@@ -73,6 +73,43 @@ test('automatic mode requires isolated verified targets and a Worker-only bootst
   assert.equal(access.properties.principalId, pull.parameters.workerPrincipalId.value)
 })
 
+test('automatic deletion requires automatic preparation and grants only Worker delete at the dedicated group', { skip }, () => {
+  const deployment = build('deployment')
+  const platform = module(deployment, 'deployment-platform').properties
+  const gateway = build('gateway')
+  const group = module(platform.template, 'appmgr-group').properties
+  const flag = "[parameters('deploymentAutoDelete')]"
+  for (const template of [deployment, gateway, platform.template, group.template]) {
+    assert.equal(template.parameters.deploymentAutoDelete?.defaultValue, false)
+  }
+  assert.equal(platform.parameters.deploymentAutoDelete.value, flag)
+  assert.equal(group.parameters.deploymentAutoDelete.value, flag)
+  assert.equal(group.parameters.platformResourceGroupName.value, '[resourceGroup().name]')
+  assert.equal(group.template.parameters.platformResourceGroupName.defaultValue, '')
+  for (const key of ['deploymentAutoPrepare', 'deploymentAcaTagsVerified', 'deploymentSingleWriterVerified']) {
+    assert.equal(group.parameters[key].value, `[parameters('${key}')]`)
+    assert.equal(group.template.parameters[key]?.defaultValue, false)
+    assert.ok(group.template.variables.groupName.includes(`not(parameters('${key}'))`))
+  }
+  assert.match(group.template.variables.groupName, /deploymentAutoDelete.*empty\(trim\(parameters\('platformResourceGroupName'\)\)\).*toLower.*appsResourceGroupName.*toLower.*platformResourceGroupName.*fail\(/)
+  for (const template of [gateway, platform.template]) {
+    assert.match(template.variables.appsGroupName, /and\(parameters\('deploymentAutoDelete'\), not\(parameters\('deploymentAutoPrepare'\)\)\).*fail\(/)
+    const env = resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env
+    assert.match(JSON.stringify(env), /DEPLOYMENT_AUTO_DELETE[^}]*if\(parameters\('deploymentAutoDelete'\), 'true', 'false'\)/)
+  }
+  const role = resource(group.template, r => r.name.includes('appmgr-auto-delete'))
+  assert.equal(role.condition, flag)
+  assert.deepEqual(role.properties.assignableScopes, [group.template.outputs.groupId.value])
+  assert.deepEqual(role.properties.permissions, [{ actions: ['Microsoft.App/containerApps/delete'] }])
+  const writer = module(group.template, 'appmgr-writer')
+  assert.equal(writer.resourceGroup, "[variables('groupName')]")
+  assert.match(JSON.stringify(writer.properties.parameters.autoDeleteRoleDefinitionId), /if\(parameters\('deploymentAutoDelete'\).*appmgr-auto-delete.*''\)/)
+  const binding = resource(writer.properties.template, r => r.properties?.roleDefinitionId === "[parameters('autoDeleteRoleDefinitionId')]")
+  assert.equal(binding.condition, "[not(empty(parameters('autoDeleteRoleDefinitionId')))]")
+  assert.equal(binding.scope, undefined)
+  assert.equal(binding.properties.principalId, "[parameters('workerPrincipalId')]")
+})
+
 test('both containers use explicit deployment gates and only Gateway submits builds', { skip }, () => {
   const deployment = build('deployment')
   const gateway = build('gateway')
