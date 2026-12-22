@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import { developerPage } from './developer-page.mjs'
-import { canDeploy, deploymentRoute, handleDeployment, saveAppSettings } from './deployment-api.mjs'
+import { canDeploy, deploymentRoute, handleDeployment, hasReleaseIdentity, manualDeactivationEnabled, saveAppSettings } from './deployment-api.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { developerPolicy } from './management-policy.mjs'
-import { memberForUser } from './registry/members.mjs'
+import { guid, memberForUser } from './registry/members.mjs'
 import { canDevelop, isAdmin, isDeveloper, isManagedApp, isMember, projectDevelopment, serializeApp, serializeStoredApp, toStored } from './registry/registry.mjs'
 
 const apiPattern = /^\/gw\/api\/dev\/(apps|apis)(?:\/([^/]+)(?:\/(dev-sessions|app\.config\.json|revisions(?:\/refresh)?))?)?$/
@@ -127,7 +127,8 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
     const managed = isManagedApp(row, deployments)
     if (id === 'list-revisions' || id === 'refresh-revisions') {
       if (!managed || !canDeploy(deployments, name)) return fail(res, 404, 'NOT_FOUND')
-      const cleanupEnabled = deployments.cleanupApps?.has(name) === true
+      const cleanupEnabled = !delegated && isAdmin(user) && guid.test(user.oid) &&
+        hasReleaseIdentity(row.release) && manualDeactivationEnabled(deployments, name)
       if (!row.release) return json(res, id === 'list-revisions' ? 200 : 202, { status: 'empty', observedAt: null, items: [], cleanupEnabled })
       if (id === 'list-revisions') {
         const snapshot = await deployments.revisions(name, row.release.generation ?? row.release.resourceId)

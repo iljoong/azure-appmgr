@@ -55,6 +55,19 @@ test('cloud deployments are opt-in and require a managed identity and private cr
     DEPLOYMENT_RESERVED_APPS: 'gateway, bootstrap,worker-image' }
   assert.equal(loadConfig(env).deployments.autoPrepare, false)
   assert.equal(loadConfig(automatic).deployments.autoPrepare, true)
+  assert.equal(loadConfig(automatic).deployments.autoDelete, false)
+  assert.equal(loadConfig(env).deployments.manualDeactivate, false)
+  assert.equal(loadConfig(automatic).deployments.manualDeactivate, true)
+  assert.equal(loadConfig({ ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'false' }).deployments.manualDeactivate, false)
+  const manual = { ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'true' }
+  assert.equal(loadConfig(manual).deployments.manualDeactivate, true)
+  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'yes' }), /MANUAL_DEACTIVATE/)
+  for (const flag of ['DEPLOYMENT_AUTO_PREPARE', 'DEPLOYMENT_ACA_TAGS_VERIFIED', 'DEPLOYMENT_SINGLE_WRITER_VERIFIED']) {
+    assert.throws(() => loadConfig({ ...manual, [flag]: 'false' }), /MANUAL_DEACTIVATE/)
+  }
+  assert.equal(loadConfig({ ...automatic, DEPLOYMENT_AUTO_DELETE: 'true' }).deployments.autoDelete, true)
+  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_AUTO_DELETE: 'yes' }), /AUTO_DELETE/)
+  assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_AUTO_DELETE: 'true' }), /AUTO_PREPARE/)
   assert.ok(loadConfig(automatic).deployments.reservedApps.has('worker-image'))
   assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_ACR_TASK_ID: '', DEPLOYMENT_ACR_LOCATION: '' }), /Task/)
   assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_AUTO_PREPARE: 'yes' }), /AUTO_PREPARE/)

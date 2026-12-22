@@ -80,6 +80,7 @@ test('unverified managed apps cannot enqueue a revision refresh', async t => {
 test('only development members can read and refresh the published app revision inventory', async t => {
   let request
   const { call, cookieFor } = await setup(t, { ...managed, deployments: { ...managed.deployments,
+    autoPrepare: true, manualDeactivate: true, cleanupApps: new Set(['orders']),
     revisions: async () => ({ status: 'empty', items: [], observedAt: null }),
     refresh: async input => { request = input },
   } })
@@ -89,6 +90,7 @@ test('only development members can read and refresh the published app revision i
   assert.equal((await call(`${path}/refresh`, { cookie, method: 'POST' })).status, 404)
   assert.equal(request, undefined)
   assert.deepEqual(await (await call(path)).json(), { status: 'empty', items: [], observedAt: null, cleanupEnabled: false })
+  assert.equal((await call('/gw/api/apps/orders/deactivate', { method: 'POST', body: { revisions: ['orders--a'] } })).status, 403)
   assert.equal((await call(`${path}/refresh`, { method: 'POST' })).status, 202)
   assert.equal(request.requesterOid, ann.oid)
   assert.equal(request.app, 'orders')

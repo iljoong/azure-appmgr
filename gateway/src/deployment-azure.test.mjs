@@ -7,11 +7,13 @@ import { createAzureDeployments, createDeploymentBlobs } from './deployment-azur
 test('verified auto preparation enables the build loop even with no static apps', () => {
   const config = { clientId: '11111111-1111-1111-1111-111111111111', tableName: 'deployments',
     tableEndpoint: 'https://acct.table.core.windows.net', queueUrl: 'https://acct.queue.core.windows.net/jobs',
-    containerUrl: 'https://acct.blob.core.windows.net/upload', acaVerified: true, autoPrepare: true,
-    managedApps: new Set(), reservedApps: new Set(['gateway']) }
+    containerUrl: 'https://acct.blob.core.windows.net/upload', acaVerified: true, autoPrepare: true, autoDelete: true,
+    managedApps: new Set(), reservedApps: new Set(['gateway']), manualDeactivate: true }
   const service = createAzureDeployments(config)
   assert.equal(typeof service.submitPendingBuild, 'function')
-  assert.ok(service.autoPrepare && service.reservedApps.has('gateway'))
+  assert.ok(service.autoPrepare && service.autoDelete && service.reservedApps.has('gateway'))
+  assert.equal(service.manualDeactivate, true)
+  assert.equal(service.cleanupApps.size, 0)
   assert.equal(createAzureDeployments({ ...config, acaVerified: false }).submitPendingBuild, undefined)
 })
 

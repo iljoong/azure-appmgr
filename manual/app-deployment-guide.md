@@ -66,6 +66,8 @@ $appsRg = if ($appsResourceGroup.Trim()) { $appsResourceGroup.Trim() } else { $r
 $managedApps = ''                        # DEPLOYMENT_MANAGED_APPS (기본 전부 차단)
 $cleanupApps = ''                        # DEPLOYMENT_CLEANUP_APPS (명시 목록 중 별도 승인 대상)
 $autoPrepare = 'false'                   # DEPLOYMENT_AUTO_PREPARE
+$autoDelete = 'false'                    # DEPLOYMENT_AUTO_DELETE (전용 그룹의 관리자 삭제)
+# 전체 수동 비활성화는 자동 준비 시 기본 true. 철회 시 아래 두 배포에 deploymentManualDeactivate=false 명시.
 $reservedApps = ''                       # DEPLOYMENT_RESERVED_APPS
 $bootstrapImage = ''                     # DEPLOYMENT_BOOTSTRAP_IMAGE (Worker만)
 $acaTagsVerified = 'false'               # DEPLOYMENT_ACA_TAGS_VERIFIED
@@ -353,7 +355,7 @@ $tableEndpoint = $reg.tableEndpoint.value
      "gatewayPrincipalId=$gatewayPrincipalId", "pullIdentityId=$($pull.id)",
      "gatewayAppName=$gatewayApp", "appsResourceGroupName=$appsRg",
      "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
-     "deploymentAutoPrepare=$autoPrepare", "deploymentReservedApps=$reservedApps",
+     "deploymentAutoPrepare=$autoPrepare", "deploymentAutoDelete=$autoDelete", "deploymentReservedApps=$reservedApps",
      "deploymentBootstrapImage=$bootstrapImage", "deploymentCleanupApps=$cleanupApps",
      "deploymentSingleWriterVerified=$singleWriterVerified",
      "helperImage=$helperImage", "workerImage=$workerImage")
@@ -397,7 +399,7 @@ if ($deploymentsEnabled -ceq 'true') {
   $build = ConvertTo-Json $platform.gatewayBuild.value -Compress
   $gatewayArgs += @("deploymentEndpoints=$endpoints", "gatewayBuild=$build",
     "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
-    "deploymentAutoPrepare=$autoPrepare", "deploymentReservedApps=$reservedApps",
+    "deploymentAutoPrepare=$autoPrepare", "deploymentAutoDelete=$autoDelete", "deploymentReservedApps=$reservedApps",
     "deploymentCleanupApps=$cleanupApps",
     "deploymentSingleWriterVerified=$singleWriterVerified")
 } elseif ($deploymentsEnabled -cne 'false') {

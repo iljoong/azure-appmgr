@@ -11,9 +11,11 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOGIN_SERVER` | 서버 관리 빌드 Task 전체 ARM ID 및 ACR 로그인 호스트 |
 | `DEPLOYMENT_MANAGED_APPS` | Gateway와 동일한 쉼표 구분 수동 준비 앱 ID 목록. 수동 모드에서 빈 값은 전부 차단한다. |
 | `DEPLOYMENT_AUTO_PREPARE` | 기본 `false`. 별도 앱 그룹·검증 플래그·고정 Task가 있는 환경에서만 Gateway와 함께 활성화한다. |
+| `DEPLOYMENT_AUTO_DELETE` | 기본 `false`. `DEPLOYMENT_AUTO_PREPARE=true`와 전용 앱 그룹·태그·단일 작성자 검증을 전제로 Gateway와 Worker 양쪽에서 `true`로 설정해야 자동 준비 앱의 Web 관리자 삭제를 허용한다. 명시 목록 앱은 기존 정책을 유지한다. |
 | `DEPLOYMENT_RESERVED_APPS` | 자동 모드 필수. Gateway와 같은 쉼표 구분 소문자 플랫폼·저장소 이름. 명시 목록 중복 금지. `bootstrap`, `ikgw-build-input`은 항상 예약한다. |
 | `DEPLOYMENT_BOOTSTRAP_IMAGE` | 자동 모드 Worker 전용 필수 값. `<Task ACR>.azurecr.io/bootstrap@sha256:<소문자 hex 64자리>` |
-| `DEPLOYMENT_CLEANUP_APPS` | Gateway와 동일한 관리 앱 부분집합. 기본은 빈 목록이다. 비운영 검증과 운영 승인 후 대상 ACA에만 Worker의 `Microsoft.App/containerApps/revisions/deactivate/action` 권한을 부여한다. |
+| `DEPLOYMENT_MANUAL_DEACTIVATE` | 자동 준비와 두 검증을 켠 전용 그룹에서 생략 시 `true`, 그 외 `false`. 명시·자동 관리 앱의 관리자 `deactivate`를 허용한다. 그룹 범위 `Microsoft.App/containerApps/revisions/deactivate/action` 역할이 필요하다. 시스템 `cleanup`에는 적용하지 않는다. |
+| `DEPLOYMENT_CLEANUP_APPS` | Gateway와 동일한 명시 관리 앱 부분집합. 기본은 빈 목록이다. 지정한 앱은 수동 작업과 자동 정리를 모두 허용한다. 기존 앱별 비활성화 역할을 유지한다. |
 | `DEPLOYMENT_ACA_TAGS_VERIFIED` | 내부 레이블 접근과 태그 왕복을 검증한 뒤 Gateway와 Worker 모두 `true` 필수. 기본 `false`. |
 | `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후 Gateway와 Worker 모두 `true` 필수. 기본 `false`. RBAC 자동 검사가 아니다. |
 | `DEPLOYMENT_APPS_RESOURCE_GROUP_ID` | 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`) 전체 ARM ID. 그룹 이름만 넣지 않는다. |
@@ -44,7 +46,9 @@ PROD·STAGE가 `Provisioned/Activating`인 경우 다른 리비전의 정리는 
 
 수동 최초 준비와 유지보수는 Worker까지 중지하고 단일 작성자로 수행한다. 수동 신규는 `prepare-managed-app.ps1`의 `-Apply -SingleWriterVerified`로 준비한다. `appmgr-managed=true`, `appmgr-app=<app>`, `appmgr-generation=<app>.<UUID>`와 함께 신규는 `appmgr-change=<generation>/bootstrap`, 기존 이관은 `appmgr-change=<generation>/switch`를 사용한다. 태그는 잠금이 아니다. Worker는 쓰기 직전 Table과 실제 태그·ingress를 대조하고 결과를 재조회한다.
 
-[자동 준비](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)는 명시 목록 밖의 신규 배포에만 적용한다. `queued`에서 앱별 `bootstrap` 의도를 먼저 저장하고 부재와 권한을 재확인한 뒤 한 번만 생성한다. 재전달은 조회만 하고 불명확하면 `needsOperator`로 보류한다. 삭제·비활성화·비활성 리비전 복원 권한은 자동으로 부여하지 않는다.
+[자동 준비](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)는 명시 목록 밖의 신규 배포에만 적용한다. `queued`에서 앱별 `bootstrap` 의도를 먼저 저장하고 부재와 권한을 재확인한 뒤 한 번만 생성한다. 재전달은 조회만 하고 불명확하면 `needsOperator`로 보류한다. Worker가 앱 생성 시 역할을 할당하지 않는다. 자동 준비 환경에서는 Bicep이 기본적으로 전용 그룹에 수동 비활성화 역할을 할당한다. 삭제·재활성화는 별도 권한이 필요하다.
+
+자동 준비 모드의 관리자 삭제에는 정상 `release`가 필요하다. 기존 이관 앱에는 `bootstrap` 행이 없을 수 있다. 행이 있다면 `ready` 상태와 세대·대상 ID 일치를 요구한다. 요청 배출 후 등록 ETag, ACA 태그와 트래픽을 대조한다. ACA 부재 확인과 등록 삭제를 마친 뒤 작업 성공 기록·잠금 해제와 같은 트랜잭션에서 해당 `bootstrap`만 ETag 조건으로 삭제하므로 동명 앱을 새 세대로 준비할 수 있다. 실패·불확실 시 이전 의도를 지우지 않는다. 이 설정은 리비전 활성화·정리 권한을 바꾸지 않는다.
 
 `appmgr-change`는 마지막 라우팅 변경 ID다. 리비전 생성 시 유지하고 전환 시 `<deploymentId>/switch`로 갱신하며 복원 시 이전 값으로 되돌린다. `appmgr-operation`은 별도로 각 PATCH를 `<deploymentId>/revision`, `<deploymentId>/switch`, `<deploymentId>/restore`로 추적한다.
 

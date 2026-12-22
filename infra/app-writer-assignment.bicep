@@ -3,6 +3,8 @@ targetScope = 'resourceGroup'
 param roleDefinitionId string
 param workerPrincipalId string
 param deleteRoleDefinitionId string
+param autoDeleteRoleDefinitionId string = ''
+param manualDeactivateRoleDefinitionId string = ''
 param managedApps string[]
 param existingDeleteAssignmentIds object = {}
 param cleanupApps string[] = []
@@ -21,6 +23,24 @@ resource deletion 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (a
     principalType: 'ServicePrincipal'
   }
 }]
+
+resource autoDeletion 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(autoDeleteRoleDefinitionId)) {
+  name: guid(resourceGroup().id, workerPrincipalId, autoDeleteRoleDefinitionId)
+  properties: {
+    roleDefinitionId: autoDeleteRoleDefinitionId
+    principalId: workerPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource manualDeactivation 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(manualDeactivateRoleDefinitionId)) {
+  name: guid(resourceGroup().id, workerPrincipalId, manualDeactivateRoleDefinitionId)
+  properties: {
+    roleDefinitionId: manualDeactivateRoleDefinitionId
+    principalId: workerPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
 
 resource cleanup 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (app, i) in managedApps: if (contains(cleanupApps, app)) {
   name: guid(resourceGroup().id, app, workerPrincipalId, cleanupRoleDefinitionId)

@@ -24,7 +24,9 @@
 | 인증 및 기능 | `ENTRA_CLIENT_ID`, `MANAGEMENT_API_ENABLED`, 활성화 시 `MANAGEMENT_CLI_CLIENT_ID`, `REGISTRY_MEMBER_GRAPH_ENABLED` | 관리 ID의 client/principal ID, Vault 비밀 URI, Table URL은 Bicep 출력 사용. 앱 pull ID 기본 이름은 `<prefix>-acr-pull-mi`이며 이름만 지정해도 ID가 생성되는 것은 아님 |
 | 개발 앱 배포 | `DEPLOYMENTS_ENABLED=true`, `DEPLOYMENT_MANAGED_APPS=`(빈 목록), `DEPLOYMENT_ACA_TAGS_VERIFIED=false`, `DEPLOYMENT_SINGLE_WRITER_VERIFIED=false`, 빌드한 `DEPLOYMENT_HELPER_IMAGE`·`DEPLOYMENT_WORKER_IMAGE`의 digest 참조 | Gateway·Worker가 같은 허용목록과 검증 값을 사용. [관리 태그와 단일 작성자 검증](README.md#개발-앱-공용-그룹-전환)이 모두 끝나기 전에는 배포 차단. Queue·Blob URL, Task ID·ACR 리전과 앱 그룹 ARM ID는 `deployment.bicep` 출력 |
 | 최초 ACA 자동 준비(선택) | `DEPLOYMENT_AUTO_PREPARE=false`, `DEPLOYMENT_RESERVED_APPS=`, Worker 전용 `DEPLOYMENT_BOOTSTRAP_IMAGE=` | [전환 승인](../manual/gateway-worker-guide.md#자동-준비-전환과-중단) 후에만 전용 그룹·양쪽 예약 목록·초기 이미지 digest를 지정하고 활성화. 빈 명시 목록도 접수 가능 |
-| 관리 리비전 비활성화 | `DEPLOYMENT_CLEANUP_APPS=`(기본 빈 목록) | [비운영 검증·별도 승인](README.md#리비전-비활성화-선택) 후 관리 앱의 부분집합만 양쪽 `deploymentCleanupApps`에 전달. 제외 시 앱별 Worker 역할 별도 회수 |
+| 자동 준비 앱의 관리자 삭제 | `DEPLOYMENT_AUTO_DELETE=false` | [전용 그룹 격리와 삭제 검증](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구) 후 양쪽 `deploymentAutoDelete=true` 지정. 수동 비활성화와 별개 |
+| 전체 관리 앱 수동 비활성화 | `DEPLOYMENT_MANUAL_DEACTIVATE` 생략 시 자동 준비 환경에서 `true` | [전용 그룹 검증·별도 승인](README.md#리비전-비활성화-선택) 전에는 양쪽 `deploymentManualDeactivate=false` 명시. 자동 정리는 열리지 않음 |
+| 앱별 수동 비활성화 및 자동 정리 | `DEPLOYMENT_CLEANUP_APPS=`(기본 빈 목록) | 명시 관리 앱의 부분집합만 양쪽 `deploymentCleanupApps`에 전달. 제외 시 앱별 Worker 역할 별도 회수 |
 
 기존 환경의 설정을 복사해 시작하지 않습니다. 실제 사용자·그룹 Object ID는 대상 디렉터리에서 조회하고 비밀값은 `.env`나 이력에 넣지 않습니다.
 

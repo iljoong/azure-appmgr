@@ -111,7 +111,7 @@ test('deletion checks ownership and resumes after a lost response without touchi
     deleted = true
   }
   const command = { ...record, operation: 'delete', generation: 'g', workerState: {} }
-  const options = { record: command, apps, guard: async () => {}, polls: 2, pause: async () => {}, deployments: { listEntities: () => [] },
+  const options = { record: command, apps, guard: async () => {}, polls: 2, pause: async () => {}, deployments: { getEntity: async () => null, listEntities: () => [] },
     save: async patch => Object.assign(command, patch), cloud: { targetId: () => 'resource', app: async () => remote,
       removeApp: async (_r, snapshot) => { assert.equal(snapshot, 'e'); writes++; throw Error('lost') } } }
   release.generation = 'other'
@@ -134,6 +134,92 @@ test('deletion checks ownership and resumes after a lost response without touchi
   assert.equal(command.status, 'succeeded')
 })
 
+test('a managed release predating automatic preparation can be deleted without a bootstrap row', async () => {
+  const generation = record.deploymentId
+  const release = { resourceId: 'resource', generation, change: `${generation}/switch`,
+    prodRevision: 'demo--a', stageRevision: 'demo--a' }
+  let present = true, removed = false
+  const options = {
+    record: { ...record, operation: 'delete', generation, workerState: {} },
+    apps: { getEntity: async (_, key) => key === app ? registry({ stage: 'live', release }).getEntity() : null,
+      deleteEntity: async () => { removed = true } },
+    deployments: { getEntity: async () => null, listEntities: () => [] },
+    cloud: { automatic: () => true, deleteAllowed: () => true, targetId: () => 'resource',
+      app: async () => present ? { id: 'resource', generation, change: release.change, ready: true, snapshot: 's',
+        traffic: [{ revisionName: 'demo--a', label: 'prod', weight: 100 }] } : null,
+      removeApp: async () => { present = false } },
+    guard: async () => {}, save: async () => {},
+  }
+  await job.deleteManagedApp(options)
+  assert.equal(present, false)
+  assert.equal(removed, true)
+})
+
+test('automatic delete verifies an existing bootstrap and retires it only with success and lock release', async () => {
+  const generation = record.deploymentId, change = `${generation}/switch`
+  const release = { resourceId: 'resource', generation, change, bootstrapRevision: 'demo--bootstrap', stageRevision: 'demo--a' }
+  let present = true, registered = true, writes = 0, enabled = false, batch
+  const intent = { partitionKey: app, rowKey: 'bootstrap', etag: 'boot-etag', generation, targetId: 'resource', status: 'ready' }
+  const command = { ...record, operation: 'delete', generation, workerState: {}, etag: 'record-etag' }
+  const apps = { getEntity: async (_, key) => registered && key === app ? registry({ release }).getEntity() : null,
+    deleteEntity: async () => { assert.equal(present, false); registered = false } }
+  const cloud = { automatic: () => true, deleteAllowed: () => enabled, targetId: () => 'resource',
+    app: async () => present ? { id: 'resource', generation, change, ready: true, snapshot: 's',
+      traffic: [{ revisionName: 'demo--bootstrap', weight: 100 }, { revisionName: 'demo--a', label: 'stage', weight: 0 }] } : null,
+    removeApp: async () => { writes++ } }
+  const options = { record: command, apps, cloud, polls: 1, guard: async () => {},
+    deployments: { getEntity: async () => intent, listEntities: () => [] },
+    save: async patch => {
+      if (patch.status !== 'succeeded') return Object.assign(command, patch)
+      assert.equal(registered, false)
+      await finishBatch({ endpoint: 'https://storage.table.core.windows.net', tableName: 'deployments', token: 'test',
+        record: command, lock: { deploymentId: generation, etag: 'lock-etag' }, patch,
+        bootstrapEtag: patch.workerState.bootstrapEtag, fetcher: async (_, req) => {
+          batch = req.body
+          return new Response('HTTP/1.1 204 No Content\r\n'.repeat(3), { status: 202 })
+        } })
+    } }
+  await assert.rejects(job.deleteManagedApp(options), /APP_NOT_AUTHORIZED/)
+  enabled = true
+  for (const delta of [{ generation: 'other' }, { status: 'provisioning' }, { etag: '*' }, { targetId: 'other' }]) {
+    await assert.rejects(job.deleteManagedApp({ ...options, deployments: { getEntity: async () => ({ ...intent, ...delta }) } }), /TARGET_CHANGED/)
+  }
+  assert.equal(writes, 0)
+  await assert.rejects(job.deleteManagedApp(options), /DELETE_PENDING/)
+  assert.equal(batch, undefined)
+  present = false
+  intent.etag = 'replacement'
+  await assert.rejects(job.deleteManagedApp(options), /TARGET_CHANGED/)
+  assert.equal(registered, true)
+  intent.etag = 'boot-etag'
+  await job.deleteManagedApp(options)
+  assert.equal(writes, 1)
+  assert.match(batch, /DELETE .*RowKey='bootstrap'.*\r\n[^\r]*\r\nIf-Match: boot-etag/)
+})
+
+test('only after DELETE, a partial ARM response must wait for confirmed absence without resubmitting', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  const apps = registry({ release })
+  let writes = 0, absent = false, removed = false, partial = true
+  apps.deleteEntity = async () => { assert.equal(absent, true); removed = true }
+  const cloud = { targetId: () => 'resource', removeApp: async () => { writes++; partial = true },
+    app: async () => {
+      if (absent) return null
+      if (partial) throw Object.assign(Error('UNSAFE_TARGET'), { safeCode: 'UNSAFE_TARGET' })
+      return { generation: 'g', id: 'resource', change: 'change', snapshot: 's', ready: true,
+        traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] }
+    } }
+  const options = { record: { ...record, operation: 'delete', generation: 'g', workerState: {} },
+    apps, cloud, deployments: { getEntity: async () => null, listEntities: () => [] }, guard: async () => {}, save: async () => {},
+    polls: 2, pause: async () => { assert.equal(writes, 1); absent = true } }
+  await assert.rejects(job.deleteManagedApp(options), /UNSAFE_TARGET/)
+  assert.equal(writes, 0)
+  partial = false
+  await job.deleteManagedApp(options)
+  assert.equal(writes, 1)
+  assert.equal(removed, true)
+})
+
 test('accepted asynchronous delete waits for absence without repeating DELETE', async () => {
   const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
   let present = true, writes = 0, removed = false
@@ -143,7 +229,7 @@ test('accepted asynchronous delete waits for absence without repeating DELETE', 
     app: async () => present ? { generation: 'g', id: 'resource', change: 'change', snapshot: 's', ready: writes === 0,
       traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] } : null }
   await job.deleteManagedApp({ record: { ...record, operation: 'delete', generation: 'g', workerState: {} },
-    apps, cloud, deployments: { listEntities: () => [] }, guard: async () => {}, save: async () => {},
+    apps, cloud, deployments: { getEntity: async () => null, listEntities: () => [] }, guard: async () => {}, save: async () => {},
     pause: async () => { assert.equal(writes, 1); present = false } })
   assert.equal(writes, 1)
   assert.equal(removed, true)
@@ -153,7 +239,7 @@ test('delete redelivery stops on a replacement after removal or an inconclusive 
   const release = { resourceId: 'resource', generation: 'g', change: 'x' }
   const cloud = { targetId: () => 'resource', app: async () => ({ generation: 'new' }) }
   const command = { ...record, operation: 'delete', generation: 'g', workerState: { removed: true } }
-  const options = { record: command, apps: registry({ release }), guard: async () => {}, cloud, deployments: { listEntities: () => [] } }
+  const options = { record: command, apps: registry({ release }), guard: async () => {}, cloud, deployments: { getEntity: async () => null, listEntities: () => [] } }
   await assert.rejects(job.deleteManagedApp(options), /TARGET_CHANGED/)
   command.workerState = { deleting: 's' }
   cloud.app = async () => { throw new DOMException('timeout', 'TimeoutError') }

@@ -18,7 +18,7 @@ function setup() {
   const writes = [], rows = new Map()
   const options = { record, guard: async () => {}, save: async patch => Object.assign(record, structuredClone(patch)),
     apps: { getEntity: async () => ({ etag: 'e', data: JSON.stringify({ app, stage: 'live', release }) }) },
-    cloud: { cleanupAllowed: () => true, targetId: () => 'id', app: async () => structuredClone(remote),
+    cloud: { cleanupAllowed: () => true, manualDeactivateAllowed: () => true, targetId: () => 'id', app: async () => structuredClone(remote),
       listRevisions: async () => Object.entries(revisions).map(([name, properties]) => ({ name, properties })),
       deactivate: async (_, name) => { writes.push(name); revisions[name].active = false } },
     deployments: { createEntity: async row => rows.set(row.rowKey, row), listEntities: () => rows.values(),
@@ -219,6 +219,18 @@ test('a lease or registration change during the last ARM read fences the POST', 
 })
 
 const automatic = { operation: 'cleanup', requesterOid: 'system', requesterAdmin: false, targetsJson: undefined }
+test('manual scope allows admin deactivation but not a system sweep', async () => {
+  for (const system of [false, true]) {
+    const { options, observe, record, writes } = setup()
+    await observe()
+    options.cloud.cleanupAllowed = () => false
+    if (system) Object.assign(record, automatic)
+    await job.deactivateRevisions(options)
+    assert.equal(record.status, system ? 'failed' : 'succeeded')
+    assert.deepEqual(writes, system ? [] : ['demo--old'])
+  }
+})
+
 test('an unconfirmed cleanup holds the app lock through redelivery and the next sweep', async t => {
   const { record, options, writes } = setup()
   Object.assign(record, automatic, { status: 'queued', etag: 'v1' })
@@ -298,7 +310,7 @@ test('invalid callers, user targets on automatic operations, changed apps and un
   }
   for (const mutate of [
     ({ remote }) => { remote.change = 'new' },
-    ({ options }) => { options.cloud.cleanupAllowed = () => false },
+    ({ options }) => { options.cloud.manualDeactivateAllowed = () => false },
     ({ revisions }) => { delete revisions['demo--latest'] },
     ({ revisions }) => { revisions['demo--old'].active = null },
     ({ revisions }) => { revisions['demo--old'].runningState = 'Activating' },

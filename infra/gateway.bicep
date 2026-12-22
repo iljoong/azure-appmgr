@@ -25,6 +25,8 @@ param deploymentEndpoints { queueUrl: string, uploadContainerUrl: string }?
 param gatewayBuild { taskId: string, location: string }?
 param deploymentManagedApps string = ''
 param deploymentAutoPrepare bool = false
+param deploymentAutoDelete bool = false
+param deploymentManualDeactivate bool = deploymentAutoPrepare
 param deploymentReservedApps string = ''
 param deploymentCleanupApps string = ''
 param deploymentAcaTagsVerified bool = false
@@ -63,9 +65,12 @@ resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' existing =
 
 var selectedGroup = empty(trim(appsResourceGroupName)) ? resourceGroup().name : trim(appsResourceGroupName)
 var missingBuild = deploymentEndpoints == null || empty(trim(gatewayBuild.?taskId ?? '')) || empty(trim(gatewayBuild.?location ?? ''))
-var appsGroupName = deploymentAutoPrepare && (!deploymentAcaTagsVerified || !deploymentSingleWriterVerified || toLower(selectedGroup) == toLower(resourceGroup().name) || missingBuild)
-  ? fail('Automatic preparation requires verified writes, a dedicated apps group, deployment endpoints and a fixed build Task.')
-  : selectedGroup
+var externalGroups = map([appPullIdentityId, gatewayBuild.?taskId ?? ''], id => toLower(join(take(split(id, '/'), 5), '/')))
+var appsGroupName = (deploymentAutoDelete || deploymentManualDeactivate) && !deploymentAutoPrepare
+  ? fail('Automatic deletion or group-wide manual deactivation requires automatic preparation.')
+  : deploymentAutoPrepare && (!deploymentAcaTagsVerified || !deploymentSingleWriterVerified || toLower(selectedGroup) == toLower(resourceGroup().name) || missingBuild || ((deploymentAutoDelete || deploymentManualDeactivate) && contains(externalGroups, toLower('${subscription().id}/resourceGroups/${selectedGroup}'))))
+    ? fail('Automatic preparation requires verified writes, a dedicated apps group, deployment endpoints and a fixed build Task.')
+    : selectedGroup
 var platformNames = [toLower(trim(gatewayAppName)), toLower(environmentName)]
 var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contains(platformNames, toLower(trim(app)))))
   ? fail('A managed app ID conflicts with a platform resource name.')
@@ -142,6 +147,8 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
               { name: 'DEPLOYMENT_ACR_LOCATION', value: gatewayBuild!.location }
               { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
               { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
+              { name: 'DEPLOYMENT_AUTO_DELETE', value: deploymentAutoDelete ? 'true' : 'false' }
+              { name: 'DEPLOYMENT_MANUAL_DEACTIVATE', value: deploymentManualDeactivate ? 'true' : 'false' }
               { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
               { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
               { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }

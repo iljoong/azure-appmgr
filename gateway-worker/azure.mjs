@@ -93,6 +93,10 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   const mode = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'false'
   check(['true', 'false'].includes(mode))
   const auto = mode === 'true'
+  const autoDelete = env.DEPLOYMENT_AUTO_DELETE?.trim() || 'false'
+  check(autoDelete === 'false' || (autoDelete === 'true' && auto))
+  const manualDeactivate = env.DEPLOYMENT_MANUAL_DEACTIVATE?.trim() || mode
+  check(manualDeactivate === 'false' || (manualDeactivate === 'true' && auto))
   const location = env.DEPLOYMENT_ACA_LOCATION, bootstrapImage = env.DEPLOYMENT_BOOTSTRAP_IMAGE
   const names = value => value?.trim() ? value.split(',').map(s => s.trim()) : []
   const managed = new Set(names(env.DEPLOYMENT_MANAGED_APPS))
@@ -111,8 +115,11 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   } else check(managed.size)
   // The offline maintenance CLI shares this adapter, but not the Worker's automatic scope.
   const automatic = app => auto && !env.MAINTENANCE_CLIENT_ID && eligible(app) && !managed.has(app)
+  const deleteAllowed = app => managed.has(app) || (autoDelete === 'true' && automatic(app))
   const cleanup = new Set((env.DEPLOYMENT_CLEANUP_APPS ?? '').split(',').map(s => s.trim()).filter(Boolean))
   for (const name of cleanup) check(managed.has(name))
+  const manualDeactivateAllowed = app => cleanup.has(app) ||
+    (manualDeactivate === 'true' && (managed.has(app) || automatic(app)))
   const registryId = task.slice(0, task.toLowerCase().lastIndexOf('/tasks/'))
   const targetId = app => {
     check(managed.has(app) || automatic(app), 'APP_NOT_AUTHORIZED')
@@ -183,7 +190,8 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     await arm(cur.id, acaApi, { method: 'PATCH', body: { tags, properties: properties(cur) } })
   }
   return {
-    registry, targetId, automatic, bootstrapImage, app: readApp, cleanupAllowed: app => cleanup.has(app),
+    registry, targetId, automatic, deleteAllowed, bootstrapImage, app: readApp,
+    manualDeactivateAllowed, cleanupAllowed: app => cleanup.has(app),
     async createApp(r, generation) {
       const { app } = r
       check(automatic(app) && r.autoPrepare === true && r.operation === 'deploy' &&
@@ -212,8 +220,9 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       await arm(`${current.id}/revisions/${revision}/activate`, acaApi, { method: 'POST' })
     },
     async deactivate(r, revision, snapshot, guard) {
-      check(managed.has(r.app), 'APP_NOT_AUTHORIZED')
-      if (r.operation === 'cleanup' || r.operation === 'deactivate') check(cleanup.has(r.app), 'APP_NOT_AUTHORIZED')
+      if (r.operation === 'deactivate') check(r.requesterAdmin === true && manualDeactivateAllowed(r.app), 'APP_NOT_AUTHORIZED')
+      else if (r.operation === 'cleanup') check(cleanup.has(r.app), 'APP_NOT_AUTHORIZED')
+      else check(managed.has(r.app), 'APP_NOT_AUTHORIZED')
       const current = await unchanged(r, snapshot)
       check(revision.startsWith(`${r.app}--`) &&
         /^[a-z0-9-]+$/.test(revision) && current.revision !== revision &&
@@ -222,8 +231,9 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       await arm(`${current.id}/revisions/${revision}/deactivate`, acaApi, { method: 'POST' })
     },
     async removeApp(r, snapshot) {
-      check(managed.has(r.app), 'APP_NOT_AUTHORIZED')
+      check(deleteAllowed(r.app) && r.operation === 'delete' && r.requesterAdmin === true, 'APP_NOT_AUTHORIZED')
       const current = await unchanged(r, snapshot)
+      check(current.generation === r.generation && (!automatic(r.app) || current.change.endsWith('/switch')), 'TARGET_CHANGED')
       await arm(current.id, acaApi, { method: 'DELETE' })
     },
     async listRevisions(r) {

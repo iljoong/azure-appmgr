@@ -16,6 +16,8 @@ param gatewayAppName string
 param appsResourceGroupName string = ''
 param deploymentManagedApps string = ''
 param deploymentAutoPrepare bool = false
+param deploymentAutoDelete bool = false
+param deploymentManualDeactivate bool = deploymentAutoPrepare
 param deploymentReservedApps string = ''
 param deploymentBootstrapImage string = ''
 param existingDeleteAssignmentIds object = {}
@@ -130,6 +132,8 @@ module platform 'deployment-platform.bicep' = {
     appsResourceGroupName: appsResourceGroupName
     deploymentManagedApps: deploymentManagedApps
     deploymentAutoPrepare: deploymentAutoPrepare
+    deploymentAutoDelete: deploymentAutoDelete
+    deploymentManualDeactivate: deploymentManualDeactivate
     deploymentReservedApps: deploymentReservedApps
     deploymentBootstrapImage: deploymentBootstrapImage
     existingDeleteAssignmentIds: existingDeleteAssignmentIds

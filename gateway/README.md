@@ -55,7 +55,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 `/gw/admin`과 `/gw/dev`에서 관리 앱의 **리비전**을 펼치면 `GET /gw/api/dev/apps/{app}/revisions`로 저장된 목록을 읽습니다. **새로고침**을 눌러야 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202)로 갱신을 요청합니다. 두 경로는 개발 관리 권한이 있는 Web 세션 전용입니다. Worker가 비활성·실패 항목까지 수집하며, 일부 페이지 실패 시 마지막 완전본과 `stale`을 반환합니다. 기존 `mismatch`는 재확인 전까지 유지합니다. [관리자 삭제와 복구](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)는 일반 레코드 삭제와 다릅니다.
 
-`DEPLOYMENT_CLEANUP_APPS`에 명시한 관리 앱만 [온라인 리비전 비활성화](../manual/gateway-worker-guide.md#온라인-리비전-비활성화)를 허용합니다. Web 관리자는 `POST /gw/api/apps/{app}/deactivate`에 등록 `If-Match`와 `{ "revisions": ["orders--v1"] }`을 보내 최대 50개를 접수합니다(202). 자동 정리는 별도 작업이며 개발자는 보호 사유와 정리 가능 시각만 조회합니다.
+[온라인 리비전 비활성화](../manual/gateway-worker-guide.md#온라인-리비전-비활성화)는 전용 그룹 수동 정책 또는 앱별 정리 목록으로 허용합니다. Web 관리자는 `POST /gw/api/apps/{app}/deactivate`에 등록 `If-Match`와 `{ "revisions": ["orders--v1"] }`을 보내 최대 50개를 접수합니다(202). 개발자는 보호 사유와 정리 가능 시각만 조회합니다.
 
 관리 앱은 앱 ID와 같은 이름의 내부 ACA 하나를 사용합니다. 개발자 페이지의 미리보기는 `/app/<app-id>-stage/`입니다. `gwctl apps deploy`는 STAGE만 갱신하며 첫 승인 전에는 PROD `/app/<app-id>/`가 열리지 않습니다. `Gateway.Admin`만 운영 승인·직전 운영본 롤백을 요청합니다. 승인 뒤에도 개발 목록에서 같은 앱을 재배포할 수 있습니다. 직접 배포 앱은 기존 `/app/<app-id>/`와 등록·승격 절차를 따릅니다.
 
@@ -70,6 +70,8 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 | `GET /deployments/{id}/logs?cursor=0` | `{events:[{status,at}],nextCursor}`. 다음 조회에 숫자 문자열 커서를 사용합니다. 빈 배열이면 현재까지 모두 읽었습니다. 원본 Azure 로그·SAS는 반환하지 않습니다. |
 
 다른 활성 배포는 409, 미업로드는 409, 만료는 410, 압축 32 MiB 초과는 413입니다. 배포 상태는 `deployments` Table(파티션=앱, 키=`{app}.{uuid}`)에 저장합니다. 자동 모드의 명시 목록 밖 앱은 접수부터 `active`를 예약합니다. 완료 시 같은 파티션의 잠금 생성 또는 예약 교체와 `queued` 전이를 트랜잭션으로 처리하고 Queue에는 평문 ID만 보냅니다. 관리자 승인·롤백은 `POST /gw/api/apps/{app}/promote` 또는 `…/rollback`에 현재 `If-Match`와 대상 `revision`을 보냅니다. 첫 승인 시 운영 접근 범위도 정합니다. `202` 뒤 `GET /gw/api/apps/{app}/operations/{id}`로 결과를 확인합니다.
+
+**관리 앱 삭제:** `/gw/admin`은 `revisions.deleteAllowed`가 참일 때만 관리 앱 삭제 버튼을 표시합니다. 예약명이 아니며 `release`에 `generation`, `change`, `resourceId`가 있는 앱만 대상입니다. `DELETE /gw/api/apps/{app}`에 현재 `If-Match`와 JSON `{"confirm":"앱 ID"}`를 보내면 해당 세대의 ACA와 전체 리비전 삭제를 접수합니다. `202`는 완료가 아니므로 작업 결과를 확인하세요. 관리 대상이 아닌 직접 배포 앱의 삭제는 레지스트리 레코드만 지우며 ACA 삭제를 요청하지 않습니다.
 
 **설정 저장과 삭제:** 설정을 쓰는 동안 Gateway는 5분짜리 앱 예약을 1분마다 갱신합니다. 갱신이 중단되면 만료 후 다음 작업이 앱의 기존 ETag를 조건부로 변경해 늦게 도착한 쓰기를 차단한 뒤 예약을 인수합니다. 이때 412가 반환되면 앱을 다시 읽고 변경 내용을 확인한 뒤 재시도하세요. 관리 앱 삭제 접수가 409·412로 거절되면 개발 세션을 유지합니다. 접수 성공 시 해당 Gateway의 개발 세션을 취소하며, 다른 인스턴스도 공유 잠금으로 접근을 차단합니다.
 
@@ -91,6 +93,9 @@ Gateway 관리 ID는 직접 업로드 시 Blob 위임 키를 발급하고, 중�
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOCATION` | 배포 시 필수. Worker와 같은 고정 Task ARM ID와 ACR 지역. |
 | `DEPLOYMENT_MANAGED_APPS` | Worker와 동일한 수동 준비 앱 ID 목록. 수동 모드에서 빈 값은 전부 차단합니다. 앱별 Azure RBAC 격리는 아닙니다. |
 | `DEPLOYMENT_AUTO_PREPARE` | 기본 `false`. [전용 그룹과 두 검증을 갖춘 환경](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)에서만 Worker와 함께 활성화합니다. 명시 목록이 비어도 접수·빌드를 허용합니다. |
+| `DEPLOYMENT_AUTO_DELETE` | 기본 `false`. 자동 준비 앱의 Web 관리자 삭제를 허용하려면 전용 앱 그룹에서 Worker의 삭제 권한을 확인한 뒤 Gateway와 Worker 모두 `true`로 설정합니다. `DEPLOYMENT_AUTO_PREPARE=true`가 필수이며 두 검증을 통과해야 합니다. 명시 목록 앱은 이 옵션과 무관합니다. |
+| `DEPLOYMENT_MANUAL_DEACTIVATE` | 자동 준비와 두 검증을 켠 전용 그룹에서 생략 시 `true`, 그 외 `false`. 기존·신규 관리 앱의 Web 관리자 개별·일괄 비활성화를 허용합니다. 전체 허용을 끄려면 Gateway·Worker 모두 `false`를 명시합니다. 앱별 정리 목록에는 영향이 없습니다. |
+| `DEPLOYMENT_CLEANUP_APPS` | 기본 빈 목록. 명시 관리 앱 중 수동 비활성화와 자동 정리를 함께 허용할 앱만 쉼표로 구분합니다. |
 | `DEPLOYMENT_RESERVED_APPS` | 자동 모드 필수. Worker와 동일한 쉼표 구분 소문자 플랫폼·저장소 이름. 명시 목록 중복 금지. `bootstrap`, `ikgw-build-input`은 항상 예약합니다. |
 | `DEPLOYMENT_ACA_TAGS_VERIFIED` | 비운영 환경에서 관리 태그·내부 레이블·트래픽 검증 후에만 `true`. 기본 `false`입니다. |
 | `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후에만 `true`. RBAC 자동 검사가 아닙니다. 기본 `false`이며 Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. 미검증 시에도 목록에 있는 앱의 직접 변경 보호는 유지합니다. |

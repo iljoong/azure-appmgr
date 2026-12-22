@@ -142,6 +142,15 @@ function parseDeployments(env, registry) {
   const automatic = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'false'
   if (!['false', 'true'].includes(automatic)) fail('Invalid DEPLOYMENT_AUTO_PREPARE.')
   const autoPrepare = automatic === 'true'
+  const deletion = env.DEPLOYMENT_AUTO_DELETE?.trim() || 'false'
+  if (!['false', 'true'].includes(deletion)) fail('Invalid DEPLOYMENT_AUTO_DELETE.')
+  const autoDelete = deletion === 'true'
+  if (autoDelete && !autoPrepare) fail('DEPLOYMENT_AUTO_DELETE requires DEPLOYMENT_AUTO_PREPARE.')
+  const manual = env.DEPLOYMENT_MANUAL_DEACTIVATE?.trim() || String(autoPrepare && acaVerified)
+  if (!['false', 'true'].includes(manual)) fail('Invalid DEPLOYMENT_MANUAL_DEACTIVATE.')
+  const manualDeactivate = manual === 'true'
+  if (manualDeactivate && (!autoPrepare || !acaVerified))
+    fail('DEPLOYMENT_MANUAL_DEACTIVATE requires DEPLOYMENT_AUTO_PREPARE, DEPLOYMENT_ACA_TAGS_VERIFIED and DEPLOYMENT_SINGLE_WRITER_VERIFIED.')
   const reserved = env.DEPLOYMENT_RESERVED_APPS?.trim()
   if (autoPrepare && !reserved) fail('Automatic preparation requires DEPLOYMENT_RESERVED_APPS.')
   const reservedApps = new Set(['bootstrap', 'ikgw-build-input', ...(reserved ? reserved.split(',').map(name => name.trim()) : [])])
@@ -152,8 +161,8 @@ function parseDeployments(env, registry) {
   const cleanupApps = new Set(cleanup ? cleanup.split(',').map(name => name.trim()) : [])
   for (const name of cleanupApps) if (!managedApps.has(name)) fail('Invalid DEPLOYMENT_CLEANUP_APPS.')
   if (acaVerified && (managedApps.size || autoPrepare) && !task) fail('Managed deployments require a fixed Gateway build Task.')
-  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps, cleanupApps, acaVerified, autoPrepare, reservedApps,
-    containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
+  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps, cleanupApps, acaVerified, autoPrepare, autoDelete, reservedApps,
+    manualDeactivate, containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
 }
 
 export function loadConfig(env, deploymentEnv = {}) {
