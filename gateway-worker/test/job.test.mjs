@@ -197,6 +197,29 @@ test('automatic delete verifies an existing bootstrap and retires it only with s
   assert.match(batch, /DELETE .*RowKey='bootstrap'.*\r\n[^\r]*\r\nIf-Match: boot-etag/)
 })
 
+test('only after DELETE, a partial ARM response must wait for confirmed absence without resubmitting', async () => {
+  const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
+  const apps = registry({ release })
+  let writes = 0, absent = false, removed = false, partial = true
+  apps.deleteEntity = async () => { assert.equal(absent, true); removed = true }
+  const cloud = { targetId: () => 'resource', removeApp: async () => { writes++; partial = true },
+    app: async () => {
+      if (absent) return null
+      if (partial) throw Object.assign(Error('UNSAFE_TARGET'), { safeCode: 'UNSAFE_TARGET' })
+      return { generation: 'g', id: 'resource', change: 'change', snapshot: 's', ready: true,
+        traffic: [{ label: 'prod', revisionName: 'demo--a', weight: 100 }] }
+    } }
+  const options = { record: { ...record, operation: 'delete', generation: 'g', workerState: {} },
+    apps, cloud, deployments: { getEntity: async () => null, listEntities: () => [] }, guard: async () => {}, save: async () => {},
+    polls: 2, pause: async () => { assert.equal(writes, 1); absent = true } }
+  await assert.rejects(job.deleteManagedApp(options), /UNSAFE_TARGET/)
+  assert.equal(writes, 0)
+  partial = false
+  await job.deleteManagedApp(options)
+  assert.equal(writes, 1)
+  assert.equal(removed, true)
+})
+
 test('accepted asynchronous delete waits for absence without repeating DELETE', async () => {
   const release = { resourceId: 'resource', generation: 'g', change: 'change', stageRevision: 'demo--a', prodRevision: 'demo--a' }
   let present = true, writes = 0, removed = false

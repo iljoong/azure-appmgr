@@ -261,20 +261,25 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
   }
   if (release && workerState.removed && await observe()) throw fail('TARGET_CHANGED')
   if (release && !workerState.removed) {
-    let target = await observe()
     if (!workerState.deleting) {
+      const target = await observe()
       if (!target?.ready || !matchesRelease(target, release) || !concrete(target.snapshot)) throw fail('TARGET_CHANGED')
       await save({ status: 'deploying', workerState: { deleting: target.snapshot, ...bootstrap } })
       await read()
       await cloud.removeApp(record, target.snapshot)
-      target = await observe()
     }
-    for (let i = 1; target; i++) {
-      if (!matchesRelease(target, release)) throw fail('TARGET_CHANGED')
+    for (let i = 1; ; i++) {
+      try {
+        const target = await observe()
+        if (!target) break
+        if (!matchesRelease(target, release)) throw fail('TARGET_CHANGED')
+      } catch (error) {
+        // ARM can drop ingress fields during deletion. Only a later 404 proves absence.
+        if (error.safeCode !== 'UNSAFE_TARGET' || i >= polls) throw error
+      }
       if (i >= polls) throw fail('DELETE_PENDING')
       await pause()
       await read()
-      target = await observe()
     }
     await guard()
     await save({ status: 'deploying', workerState: { removed: true, ...bootstrap } })
