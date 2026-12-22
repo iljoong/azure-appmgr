@@ -35,7 +35,7 @@
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
 | [2026-12-21 · gwctl 자동 준비와 웹 우선 동기화](superpowers/specs/2026-12-21-gwctl-auto-prepare-sync-design.md) | 구현됨 · Azure 인수 대기 | 웹 우선 설정·버전 충돌 차단, 전용 그룹의 자동 준비·관리자 삭제, 검증된 자동 준비 환경의 수동 리비전 비활성화(기본 켜짐) |
-| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 앱별 비활성화 운영 확인 · 전용 그룹 수동 정책 Azure 인수 대기 | Table 잠금과 ACA 세대·변경 태그, `/app/{app}-stage/` 미리보기, 관리자 승인·롤백, 개발 앱 유지, 변경 우선 처리와 비동기 삭제 확인. |
+| [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 전용 그룹 수동 정책 적용 · Web 관리자 인수 대기 | Table 잠금과 ACA 세대·변경 태그, `/app/{app}-stage/` 미리보기, 관리자 승인·롤백, 개발 앱 유지, 변경 우선 처리와 비동기 삭제 확인. |
 | [2026-12-13 · gwctl 개발 앱 클라우드 배포 명세](superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md) | 대체됨 | 업로드 계약은 유지하며 배포 권한과 전환은 고정 ACA 명세로 대체했습니다. |
 | [2026-12-13 · 멤버 디렉터리와 앱 멤버 UX](superpowers/specs/2026-12-13-member-directory-design.md) | 구현됨 | 파일/Table 영속 디렉터리·ETag·관리자 API·Graph 조회 신뢰 경계와 기존 멤버 보존 규칙. |
 | [2026-12-04 · BFF 게이트웨이 설계](superpowers/specs/2026-12-04-bff-gateway-design.md) | 대체됨 | 중앙 로그인과 토큰 처리는 유지합니다. 앱·API 프록시와 로컬 개발은 후속 설계를 따릅니다. |
