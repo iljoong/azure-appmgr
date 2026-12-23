@@ -4,6 +4,8 @@
 
 | Update ID | 등록일 | 대상 기능 / 적용 조건 | 변경 내용 / 커밋 | 선행 조건 / 수동 조치 | 검증 / 롤백 |
 | --- | --- | --- | --- | --- | --- |
+| UPD-20261223-03 | 2026-12-23 | 고정 ACR Task 기반 관리 앱 | [Git 태그와 리비전 접미사 통일](../docs/superpowers/specs/2026-12-23-git-revision-design.md) | 기존 작업 배출 → Task 기본 접두사와 YAML → Worker → Gateway | 태그·STAGE·digest 대조. 신규 요청 배출 후 역순 복구 |
+| UPD-20261223-02 | 2026-12-23 | Gateway 관리자·개발자 화면 | 웹 앱 생성은 개발자 화면으로 통일, 등록·승인 아이콘 구분, 개발자 배포 방식·작업 열 | Gateway 이미지만 교체. 관리 API·CLI 유지 | 양쪽 화면·API 추가 확인. 실패 시 이전 리비전으로 복원 |
 | UPD-20261223-01 | 2026-12-23 | Gateway 관리자 화면 사용 환경 | v0.2.1 앱 통합 목록·검색·필터·작업 아이콘 | Gateway 이미지만 교체. Worker·데이터 변경 없음 | 상태·릴리스 ID 및 관리자 목록·승격 확인. 실패 시 이전 리비전으로 트래픽 복원 |
 | UPD-20261222-02 | 2026-12-22 | 자동 준비·태그·단일 작성자 검증을 켠 전용 앱 그룹 | 전체 관리 앱 수동 비활성화(자동 준비 시 기본 true), Worker 그룹 범위 비활성화 단일 역할 | [비운영 검증·승인](README.md#리비전-비활성화-선택) 전 양쪽 `deploymentManualDeactivate=false` 명시. 접수 중지·배출 → 역할·Worker → Gateway | 보호 대상·개발자 차단 및 자동 정리 미확대 확인. Gateway 해제 → 배출 → Worker 해제 → 그룹 할당 별도 회수 |
 | UPD-20261222-01 | 2026-12-22 | 자동 준비가 켜진 격리된 관리 앱 전용 그룹 | Web 관리자 삭제 선택 허용(`deploymentAutoDelete=false` 기본), 그룹 범위 Worker ACA 삭제 전용 역할 | [선행 검증](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구), 접수 중지·작업 배출, 역할·Worker → Gateway | 비운영 폐기용 앱 삭제·동명 재배포 확인. 철회 시 Gateway → 배출 → Worker 해제 후 전용 역할 할당 별도 회수 |

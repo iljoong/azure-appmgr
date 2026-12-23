@@ -54,6 +54,36 @@ function fixture() {
   return f
 }
 
+test('Git builds pin the matching artifact and publish the same suffix to STAGE', async () => {
+  const f = fixture(), tag = `git-85391e0-${run}`
+  const source = { commit: '85391e0' + 'a'.repeat(33), tagPrefix: 'git-85391e0-' }
+  f.cloud.getRun = async () => ({ status: 'Succeeded', runId: run, outputImages: [{ ...image, tag }] })
+  f.cloud.publishedDigest = async (_, name) => name === tag ? digest : null
+  assert.equal(await f.execute('deploy', source), 'succeeded')
+  assert.equal(f.dev.release.stageRevision, `demo--${tag}`)
+  assert.equal(f.aca.traffic[1].revisionName, `demo--${tag}`)
+  assert.equal(f.dev.release.stageDigest, digest)
+  assert.equal(await f.execute('deploy', source), 'failed')
+  assert.equal(f.record.errorCode, 'REVISION_COLLISION')
+})
+
+test('resuming a Git build after Run ID assignment preserves the new target; old commits keep UUID naming', async () => {
+  const f = fixture(), commit = 'a'.repeat(40), save = f.save
+  f.save = async patch => {
+    if (patch.digest) throw Error('interrupted')
+    await save(patch)
+  }
+  const tag = `git-aaaaaaa-${run}`
+  f.cloud.getRun = async () => ({ status: 'Succeeded', runId: run, outputImages: [{ ...image, tag }] })
+  await assert.rejects(f.execute('deploy', { commit, tagPrefix: 'git-aaaaaaa-' }), /LEASE_LOST/)
+  f.save = save
+  await runDeployment(f)
+  assert.equal(f.dev.release.stageRevision, `demo--${tag}`)
+  const old = fixture()
+  assert.equal(await old.execute('deploy', { commit }), 'succeeded')
+  assert.match(old.dev.release.stageRevision, /^demo--d[a-f0-9]{20}$/)
+})
+
 function automaticFixture() {
   const f = fixture(), { aca, cloud } = f
   const revision = cloud.revision, read = cloud.app

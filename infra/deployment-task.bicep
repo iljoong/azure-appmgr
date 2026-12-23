@@ -41,6 +41,7 @@ resource task 'Microsoft.ContainerRegistry/registries/tasks@2025-03-01-preview' 
       values: [
         { name: 'helper_image', value: helperImage }
         { name: 'upload_container', value: uploadContainerUrl }
+        { name: 'tag_prefix', value: '' }
       ]
     }
   }

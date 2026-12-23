@@ -1,6 +1,6 @@
 # ACA 앱 매니저: BFF/Gateway
 
-이 Node.js 서버는 Azure Container Apps(ACA)에 호스팅하는 정적 웹 앱을 한 곳에서 등록하고 운영하는 **ACA 앱 매니저**의 BFF/Gateway입니다. 관리자는 `/gw/admin`에서 앱과 API를 등록하거나 개발 앱을 운영으로 승격하고, 개발자는 `/gw/dev`에서 개발 앱을 관리합니다. 앱과 API는 서버를 다시 배포하지 않고 레지스트리에서 변경할 수 있습니다.
+이 Node.js 서버는 Azure Container Apps(ACA)에 호스팅하는 정적 웹 앱을 한 곳에서 등록하고 운영하는 **ACA 앱 매니저**의 BFF/Gateway입니다. 웹에서 앱은 `/gw/dev`에서 추가하고, 관리자는 `/gw/admin`에서 API를 등록하거나 개발 앱을 운영으로 승격합니다. 앱과 API는 서버를 다시 배포하지 않고 레지스트리에서 변경할 수 있습니다.
 
 게이트웨이는 Entra ID 로그인과 토큰을 서버에서 처리하고, 브라우저에는 HttpOnly 세션 쿠키만 전달합니다. 레지스트리(앱·API 카탈로그)를 기준으로 `/app/{app}/*`의 정적 파일 요청은 앱의 `staticUpstream`으로 전달합니다. `/app/{app}/api/{api}/*` 요청은 API 카탈로그의 upstream으로 보내며, 이때 사용자의 액세스 토큰을 `Authorization: Bearer`로 붙입니다.
 
@@ -50,6 +50,8 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 쿠키 인증의 미인증 탐색 요청은 로그인으로 302, API 요청은 401 `{ code: 'AUTH_REQUIRED', loginUrl }`을 받습니다. 브라우저의 `Cookie`와 `Authorization`은 업스트림에 전달되지 않고, 업스트림 `Set-Cookie`는 제거됩니다. 쿠키 인증의 상태 변경 요청은 `Origin`이 게이트웨이 출처와 같아야 합니다(`Origin`이 없거나 `null`이면 `Sec-Fetch-Site: same-origin`이어야 함). 프록시 요청 본문은 1MB까지입니다.
 
 ### 선택적 개발 앱 배포 API
+
+신규 요청의 `commit`이 있으면 Gateway가 `git-<앞 7자리>-`를 생성하고 ACR Run ID를 붙인 태그와 동일한 ACA 접미사를 사용합니다. 기존 요청과 `commit` 없는 요청은 이전 이름을 유지합니다. [Git 리비전 명세](../docs/superpowers/specs/2026-12-23-git-revision-design.md)
 
 `POST /apps/{app}/deployments`는 현재 개발 앱의 OID 멤버에게만 ACA 검증 미완료(`503 ACA_PRECONDITIONS_UNVERIFIED`)와 정책상 미허용(`409 APP_NOT_AUTHORIZED`)을 구분합니다. 비멤버·없는 앱·배포 서비스 비활성은 404입니다. 기본은 [수동 준비](../manual/gateway-worker-guide.md#운영-최초-고정-aca-준비)입니다. 설정 다운로드의 `ETag`를 `If-Match`로 보내면 현재 앱 버전과 다를 때 접수 전에 412를 반환합니다. 헤더 없는 기존 요청은 유지합니다.
 
@@ -123,7 +125,7 @@ API 인증의 기본값은 `user`입니다. `managed-identity` API는 사용자 
 - **멤버 디렉터리**: 관리자 화면의 **API 카탈로그** 옆 탭에서 UPN·OID를 등록·편집·삭제합니다. Graph가 비활성이면 운영자가 동일 테넌트에서 확인한 OID를 직접 입력합니다. 파일 저장소와 기존 `apps` Table의 별도 partition에 영속 저장하며 새 앱 멤버 해석에 즉시 반영됩니다. 디렉터리 변경은 기존 앱의 멤버십을 자동 이관·변경·취소하지 않습니다. [운영 설정](../manual/registry-member-migration.md#신규-멤버-디렉터리-관리)
 - **앱 멤버 선택**: 앱 편집의 **+** 버튼으로 디렉터리에서 사용자를 검색·선택하고 UPN 라인의 **×**로 제거한 뒤 저장합니다. 개발자는 본인을 제거할 수 없습니다. 디렉터리에 없는 기존 UPN과 UPN 없는 기존 식별자는 기존 보존 규칙을 유지합니다.
 - **관리 화면**: `Gateway.Admin` 앱 역할을 가진 사용자가 `/gw/admin`에서 앱·API를 관리합니다. **편집**을 누르면 해당 행 바로 아래에 폼이 펼쳐집니다. 레코드를 추가·수정·삭제합니다. 관리 화면에는 개발 세션 표시가 없으며, 관리자는 관리 API(`/gw/api/apps/{app}/dev-sessions`)로 조회·취소합니다. 프로필 메뉴는 사용자 이름 옆에 역할 배지(`Gateway.Admin`→Admin, `Gateway.Developer`→Dev, `Gateway.User`→User)를 표시합니다. 변경은 캐시에 즉시 반영되고 감사 로그 한 줄이 남습니다.
-- **통합 앱 목록**: [앱 탭](../manual/registry-app-api-registration-guide.md#3-관리-화면-구성)에서 이름·ID·설명으로 검색하고 전체/운영/개발, 배포 방식, 활성 상태로 필터링합니다. 직접 배포(일반 앱)와 자동 배포(관리 앱)를 구분하며, 관리 앱에는 승인·롤백·리비전 아이콘을 제공합니다. **운영 앱 추가**는 `live` 앱을 만듭니다.
+- **통합 앱 목록**: [앱 탭](../manual/registry-app-api-registration-guide.md#3-관리-화면-구성)에서 이름·ID·설명으로 검색하고 전체/운영/개발, 배포 방식, 활성 상태로 필터링합니다. 직접 배포(일반 앱)의 등록은 위쪽 화살표, 자동 배포(관리 앱)의 승인은 체크로 표시합니다. 개발자 목록도 **배포 방식**과 **작업** 열을 제공하며 리비전 조회는 양쪽 모두 분기 아이콘입니다.
 - **개발자 페이지와 일반 개발 앱**: `Gateway.Developer` 역할(관리자도 개발자로 취급)을 가진 사용자는 `/gw/dev`에서 `stage: dev` 앱을 직접 만들고 수정·삭제합니다. 서버가 개발자가 만들거나 수정한 앱을 `stage: dev`, `enabled: true`, `access: members`로 강제하고, 만든 사람을 `members`에 자동 추가합니다(본인을 빼면 400 `MEMBER_REQUIRED`, 관리자는 예외). 개발자 페이지에는 공개 GitHub Release 최신 `starter-template.zip`을 받는 스타터 다운로드 링크가 있습니다. 개발자는 편집 패널의 **개발 세션**에서 앱의 개발 세션을 보고 전체 취소할 수 있습니다. 개발자는 자기가 멤버인 개발 앱만 보며 다른 사람의 앱이나 일반 `live` 앱은 404 `NOT_FOUND`입니다. 역할이 없으면 403 `DEVELOPER_REQUIRED`입니다. 일반 개발 앱은 홈 목록에 나오지 않고 `access`와 관계없이 멤버와 관리자만 열 수 있습니다. 관리 화면의 **앱 → 개발**에서 관리자가 `POST /gw/api/apps/{app}/promote`(본문 `{ access, members?, enabled? }`)로 `live`로 승격하면 개발자 페이지에서는 사라지고 홈에 노출되며, 이미 `live`면 409 `ALREADY_LIVE`입니다. 승격 뒤에도 멤버의 로컬 개발 페어링 권한은 그대로입니다. 감사 action은 `create-dev-app`, `put-dev-app`, `delete-dev-app`, `revoke-dev-sessions`, `promote-app`입니다. 관리 앱은 위 [리비전 배포 절차](#선택적-개발-앱-배포-api)를 따릅니다.
 - **동시성(ETag)**: 목록 응답은 레코드마다 JSON `etag` 필드를, 단건 `GET`·`PUT`·`PATCH`·`POST`·승격 응답은 `etag` 필드와 `ETag` 헤더를 줍니다(저장 데이터에는 포함되지 않음). 기존 레코드의 `PUT`·`PATCH`·`DELETE`·승격은 구체적인 `If-Match`가 필요합니다(누락·`*` 428 `PRECONDITION_REQUIRED`, 오래된 값 412 `RECORD_MODIFIED`). 개발 앱의 `PATCH`는 표시 정보·아이콘·확인된 멤버·API 목록·정적 주소 중 지정한 필드만 수정합니다. 생성은 원자적이어서 같은 이름이 있으면 409 `APP_EXISTS`·`API_EXISTS`입니다. 앱 ID와 API 이름은 생성 후 바꿀 수 없습니다(본문 이름 불일치 400 `NAME_MISMATCH`).
 - **초기 데이터**: 저장소 설정 env를 지정하고 `node scripts/seed-registry.mjs <file.json>`을 실행하면 `{ "apps": [], "apis": [] }` 파일을 검증한 뒤 upsert합니다. 출력은 레코드 이름뿐입니다. 예시는 `registry.sample.json`(`dashboard`는 `pgapi`, `todos`는 `todo` 사용)입니다.

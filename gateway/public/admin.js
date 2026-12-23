@@ -138,8 +138,7 @@ function revisionPanel(record, actions, group) {
   const key = record.app
   const toggle = document.createElement('button')
   toggle.type = 'button'
-  if (developer) toggle.textContent = '리비전'
-  else setActionIcon(toggle, 'revisions', '리비전', record.displayName)
+  setActionIcon(toggle, 'revisions', '리비전', record.displayName)
   toggle.setAttribute('aria-expanded', 'false')
   actions.append(toggle)
   const row = document.createElement('tr')
@@ -282,16 +281,16 @@ function displayTable(group) {
       code.textContent = key
       label.append(code)
       cell(row, record.description || '—', developer ? '' : 'wide-column')
-      if (!developer) {
-        badgeCell(row, record.stage === 'dev' ? '개발' : '운영', record.stage !== 'dev')
-        badgeCell(row, record.managed ? '자동 배포' : '직접 배포', record.managed)
-      }
-      badgeCell(row, record.enabled ? '활성' : '비활성', record.enabled)
       if (developer) {
+        badgeCell(row, record.enabled ? '활성' : '비활성', record.enabled)
         cell(row, record.access === 'members' ? '지정 멤버' : '모든 사용자', 'wide-column')
         cell(row, record.apis.join(', ') || '—', 'wide-column')
-        cell(row, record.staticUpstream ?? '—', 'wide-column')
-      } else cell(row, deploymentStatus(record))
+      } else badgeCell(row, record.stage === 'dev' ? '개발' : '운영', record.stage !== 'dev')
+      badgeCell(row, record.managed ? '자동 배포' : '직접 배포', record.managed)
+      if (!developer) {
+        badgeCell(row, record.enabled ? '활성' : '비활성', record.enabled)
+        cell(row, deploymentStatus(record))
+      }
     } else {
       cell(row, record.upstream)
       cell(row, record.scopes.join(' '), 'wide-column')
@@ -343,7 +342,7 @@ function displayTable(group) {
     } else if (!developer && app && !record.managed && record.stage === 'dev') {
       const promote = document.createElement('button')
       promote.type = 'button'
-      setActionIcon(promote, 'promote', '등록', title)
+      setActionIcon(promote, 'register', '등록', title)
       promote.addEventListener('click', () => openPromote(record, promote))
       actions.append(promote)
     }
@@ -359,8 +358,7 @@ function showKind(group) {
     $(`${tab}-list`).hidden = kind !== tab
   }
   filters.hidden = kind !== 'apps'
-  $('add-record').hidden = kind === 'members'
-  $('add-record').textContent = isApp(kind) ? '운영 앱 추가' : 'API 추가'
+  $('add-record').hidden = kind !== 'apis'
   if (kind === 'members') directoryManager.show()
 }
 
@@ -404,7 +402,7 @@ function closeEditor(restoreFocus = false) {
     editorRow.remove()
   }
   if (sessionPanel) sessionPanel.open = false
-  if (restoreFocus) (trigger?.isConnected ? trigger : $('add-record')).focus()
+  if (restoreFocus) (trigger?.isConnected ? trigger : listFocusTarget()).focus()
 }
 
 function showAppIconPreview() {
@@ -463,7 +461,7 @@ function fillForm(group, key, record) {
 }
 
 function openEditor(record, trigger) {
-  if (busy || !records) return
+  if (busy || !records || (!record && !developer && kind !== 'apis')) return
   const key = record && recordKey(kind, record)
   if (!allowDiscard()) return
   if (editing?.group === kind && editing.key === key) return closeEditor(true)
@@ -559,11 +557,15 @@ async function mutate(action, errorTarget = 'editor-error', conflict) {
   if (stale) await reload(conflict.group, conflict.key, true)
 }
 
+function listFocusTarget() {
+  return !developer && kind === 'apps' ? $('app-search') : $('add-record')
+}
+
 function finish(group, text) {
   closeEditor()
   displayTable(group)
   message('message', text)
-  $('add-record').focus()
+  listFocusTarget().focus()
 }
 
 filters?.addEventListener('input', ({ target }) => {
@@ -696,6 +698,7 @@ function openPromote(record, trigger) {
   if (busy || !allowDiscard()) return
   closeEditor()
   promoting = { record, trigger }
+  setActionIcon($('promote-submit'), record.managed ? 'promote' : 'register', record.managed ? '승인' : '등록', record.displayName)
   $('promote-title').textContent = record.managed ? `${record.app} 최초 승인: ${record.revisions.stageRevision}` : '앱 등록'
   $('promote-access').value = 'all'
   $('promote-policy').hidden = !record.managed

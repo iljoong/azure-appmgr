@@ -7,8 +7,8 @@ export const validDigest = value => typeof value === 'string' && /^sha256:[a-f0-
 export const validId = id => typeof id === 'string' &&
   /^[a-z0-9][a-z0-9-]{1,30}\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
 
-export function resultDigest(result, { run, app, registry, published }) {
-  const outputs = result?.outputImages?.filter(i => i.registry === registry && i.repository === app && i.tag === run)
+export function resultDigest(result, { run, tag = run, app, registry, published }) {
+  const outputs = result?.outputImages?.filter(i => i.registry === registry && i.repository === app && i.tag === tag)
   requireThat(result?.status === 'Succeeded' && result.runId === run && outputs?.length === 1 &&
     validDigest(published) && outputs[0].digest === published, 'IMAGE_MISMATCH')
   return published
@@ -89,17 +89,28 @@ function planRelease(record, row, aca, revision) {
   return { delta, traffic: trafficFor(base, next.prodRevision, next.stageRevision), base }
 }
 
-const deploymentRevision = (app, id) => `${app}--d${id.split('.')[1].replaceAll('-', '').slice(0, 20)}`
+function deploymentRevision({ app, deploymentId, tagPrefix, commit }, runId) {
+  // Older records also contain a commit, but their builds used the bare Run ID.
+  if (tagPrefix !== undefined) {
+    requireThat(/^git-[0-9a-f]{7}-$/.test(tagPrefix) && tagPrefix === `git-${commit?.slice(0, 7)}-`, 'INVALID_SOURCE')
+    if (runId) {
+      requireThat(/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(runId) && `${app}--${tagPrefix}${runId}`.length <= 64, 'RUN_MISMATCH')
+      return `${app}--${tagPrefix}${runId}`
+    }
+  }
+  return `${app}--d${deploymentId.split('.')[1].replaceAll('-', '').slice(0, 20)}`
+}
 
 async function verifyFailedRevision(record, aca, bootstrap, cloud) {
   const { app } = record
   const id = aca.marker?.split('/')[0]
   const restored = aca.marker === `${id}/restore`
   requireThat(validId(id) && id.startsWith(`${app}.`) && id !== record.deploymentId &&
-    (restored || aca.marker === `${id}/revision`) && aca.revision === deploymentRevision(app, id), 'TARGET_CHANGED')
+    (restored || aca.marker === `${id}/revision`), 'TARGET_CHANGED')
   const prior = await bootstrap.readDeployment(id)
   const state = prior?.workerState
   requireThat(prior?.deploymentId === id && prior.app === app && prior.appEtag === record.appEtag &&
+    (!prior.tagPrefix || (prior.runId && prior.runId === state?.runId)) && aca.revision === deploymentRevision(prior, prior.runId) &&
     prior.autoPrepare === true && prior.operation === 'deploy' && prior.status === 'failed' &&
     state?.operation === 'deploy' && state.revision === true && !state.pending && !state.committing &&
     (restored
@@ -251,7 +262,7 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
   }
   try {
     requireThat(validId(id) && id.split('.')[0] === app && ['deploy', 'promote', 'rollback'].includes(operation), 'INVALID_DEPLOYMENT')
-    const revision = deploymentRevision(app, id)
+    let revision = deploymentRevision(record, state.runId)
     const targetId = cloud.targetId(app)
     const row = await permitted()
     const first = !!cloud.automatic?.(app) && !row.release
@@ -286,7 +297,8 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
     requireThat(state.targetId === targetId && validId(state.generation) && concrete(state.snapshot) &&
       state.operation === operation && !state.committing &&
       ['queued', 'building', 'deploying', 'verifying', 'linking'].includes(status), 'REMOTE_INDETERMINATE')
-    const { delta, traffic } = planRelease(record, row, { ...state, id: targetId, traffic: state.original }, revision)
+    const plan = () => planRelease(record, row, { ...state, id: targetId, traffic: state.original }, revision)
+    let { delta, traffic } = plan()
     requireThat(sameTraffic(state.traffic, traffic), 'REMOTE_INDETERMINATE')
     if (state.pending === 'restore' || state.restore) {
       requireThat(state.switch && status === 'linking', 'REMOTE_INDETERMINATE')
@@ -297,7 +309,6 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
       await persist({}, { status: 'failed', errorCode: 'ROUTE_PROBE_FAILED' })
       return
     }
-    const next = delta.release
     if (deploy) {
       if (!state.submitted) {
         requireThat(status === 'queued' && !await cloud.findRun(record, { preflight: true }), 'RUN_COLLISION')
@@ -310,7 +321,10 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
       if (!state.runId) {
         const runId = await poll(() => cloud.findRun(record))
         requireThat(typeof runId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/.test(runId), 'RUN_MISMATCH')
-        await persist({ runId }, { runId })
+        // Checkpoint the final STAGE target together with the assigned Run ID.
+        revision = deploymentRevision(record, runId)
+        ;({ delta, traffic } = plan())
+        await persist({ runId, traffic }, { runId })
       }
       if (!state.digest) {
         const result = await poll(async () => {
@@ -321,8 +335,9 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
           requireThat(run.status === 'Succeeded', 'REMOTE_INDETERMINATE')
           return run
         })
-        const digest = resultDigest(result, { run: state.runId, app, registry: cloud.registry,
-          published: await cloud.publishedDigest(app, state.runId) })
+        const tag = (record.tagPrefix ?? '') + state.runId
+        const digest = resultDigest(result, { run: state.runId, tag, app, registry: cloud.registry,
+          published: await cloud.publishedDigest(app, tag) })
         await persist({ digest }, { status: 'deploying', digest })
       }
       requireThat(validDigest(state.digest), 'IMAGE_MISMATCH')
@@ -331,8 +346,9 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
         await mutate('revision', () => cloud.createRevision(record, state.digest, revision, state.snapshot),
           aca => aca.revision === revision && sameTraffic(aca.traffic, state.original))
       }
-      next.stageDigest = state.digest
+      delta.release.stageDigest = state.digest
     }
+    const next = delta.release
     const target = deploy ? revision : record.targetRevision
     const expected = deploy ? state.digest : rollback ? row.release.previousDigest : row.release.stageDigest
     requireThat(validDigest(expected), 'IMAGE_MISMATCH')

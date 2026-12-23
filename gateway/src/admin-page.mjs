@@ -5,7 +5,7 @@ export function adminPage(user) {
 <main class="shell admin-page">
 <div class="admin-heading">
   <div><h1>게이트웨이 관리</h1><p>앱의 정보와 접근 권한, 연결할 API를 관리합니다.</p></div>
-  <button class="button primary" type="button" id="add-record" aria-controls="editor-panel" aria-expanded="false" disabled>운영 앱 추가</button>
+  <button class="button primary" type="button" id="add-record" aria-controls="editor-panel" aria-expanded="false" hidden disabled>API 추가</button>
 </div>
 <div class="section-tabs" aria-label="관리 항목">
   <button type="button" id="apps-tab" aria-controls="apps-list" aria-pressed="true">앱</button>
@@ -104,7 +104,7 @@ export function adminPage(user) {
       <label><input type="checkbox" id="promote-enabled" checked> 운영 앱 활성화</label>
     </div>
     <p class="notice error" id="promote-error" role="alert" hidden></p>
-    <div class="editor-actions"><button class="button" type="button" id="promote-cancel">취소</button><button class="button primary icon-button" type="submit" id="promote-submit" aria-label="등록" title="등록">${icon('promote')}</button></div>
+    <div class="editor-actions"><button class="button" type="button" id="promote-cancel">취소</button><button class="button primary icon-button" type="submit" id="promote-submit" aria-label="등록" title="등록">${icon('register')}</button></div>
   </form>
 </dialog>
 </main>` })

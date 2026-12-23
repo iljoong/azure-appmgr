@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { submitGatewayBuild } from './build-requests.mjs'
+import { createDeployments } from './deployments.mjs'
 
 const app = 'test-starter', oid = '11111111-1111-4111-8111-111111111111', id = `${app}.${oid}`
 const row = { partitionKey: app, rowKey: id, app, deploymentId: id, status: 'building', gatewayBuildRequested: true, operation: 'deploy', appEtag: '"app"',
@@ -15,6 +16,16 @@ function setup() {
       requests.push({ url, opts }); return new Response(null, { status: 201 })
     } }
 }
+test('new Git uploads bind the Task tag prefix to the first seven HEAD digits', async () => {
+  const f = setup(), commit = '85391e0' + 'a'.repeat(33)
+  let saved
+  const service = createDeployments({ table: { createEntity: async data => { saved = data } } })
+  await service.start(app, oid, false, commit, 'gateway')
+  await submitGatewayBuild({ ...f, row: { ...row, commit: saved.commit, tagPrefix: saved.tagPrefix } })
+  const values = JSON.parse(f.requests[0].opts.body).properties.runRequest.overrideTaskStepProperties.values
+  assert.equal(values.find(v => v.name === 'tag_prefix')?.value, 'git-85391e0-')
+})
+
 test('automatic builds distinguish first admission from a released app and recheck target eligibility', async () => {
   for (const [first, current, alias, count] of [
     [true, {}, false, 1], [false, { stage: 'live', release: { development: { members: [oid] } } }, false, 1],

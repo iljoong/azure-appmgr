@@ -89,9 +89,47 @@ test('admin combines stages, filters locally and keeps unsaved edits on cancella
   assert.equal(document.getElementById('editor-panel').hidden, false)
 })
 
+test('only the developer app list creates apps; the admin catalog still creates APIs', async t => {
+  const { document } = await setup(t)
+  const add = document.getElementById('add-record')
+  assert.equal(add.hidden, true)
+  add.click()
+  assert.equal(document.getElementById('editor-panel').hidden, true)
+  document.getElementById('apis-tab').click()
+  assert.equal(add.hidden, false)
+  add.click()
+  assert.equal(document.getElementById('editor-title').textContent, 'API 추가')
+  document.getElementById('apps-tab').click()
+  assert.equal(add.hidden, true)
+  const dev = (await setup(t, { developer: true })).document
+  dev.getElementById('add-record').click()
+  assert.equal(dev.getElementById('editor-title').textContent, '앱 추가')
+  assert.match(dev.querySelector('#apps tbody').textContent, /직접 배포/)
+})
+
+test('admin distinguishes registration from approval in the list and dialog', async t => {
+  const { document } = await setup(t, { managed: true, extraApps: [
+    { app: 'direct', displayName: 'Direct', managed: false, revisions: undefined },
+  ] })
+  const dialog = document.getElementById('promote-dialog')
+  dialog.showModal = () => {}
+  const register = document.querySelector('[aria-label="Direct 등록"]')
+  const approve = document.querySelector('[aria-label="Sample 승인"]')
+  assert.notEqual(register.innerHTML, approve.innerHTML)
+  for (const [button, action] of [[approve, '승인'], [register, '등록']]) {
+    button.click()
+    const submit = document.getElementById('promote-submit')
+    assert.equal(submit.title, action)
+    assert.equal(submit.innerHTML, button.innerHTML)
+  }
+})
+
 test('developer inventory expands with stale rows and keeps the preview after saving', async t => {
   const { document, window, requests } = await setup(t, { managed: true, developer: true })
-  const button = [...document.querySelectorAll('#apps button')].find(b => b.textContent === '리비전')
+  assert.deepEqual([...document.querySelectorAll('#apps th')].slice(-2).map(th => th.textContent), ['배포 방식', '작업'])
+  assert.match(document.querySelector('#apps tbody').textContent, /자동 배포/)
+  const button = document.querySelector('#apps [aria-label="Sample 리비전"]')
+  assert.ok(button?.querySelector('svg'))
   button.click()
   await settle()
   assert.match(document.querySelector('#apps').textContent, /이전 목록.*sample--a.*STAGE.*0%.*Failed/s)
@@ -139,7 +177,7 @@ async function openInventory(t, developer = false) {
   const result = await setup(t, { managed: true, developer, snapshot })
   const { document } = result
   const list = document.getElementById('apps')
-  const toggle = developer ? [...list.querySelectorAll('button')].find(b => b.textContent === '리비전') : list.querySelector('[title="리비전"]')
+  const toggle = list.querySelector('[title="리비전"]')
   toggle.click()
   await settle()
   return { ...result, snapshot, panel: toggle.closest('tr').nextElementSibling }

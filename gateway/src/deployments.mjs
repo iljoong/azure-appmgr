@@ -247,7 +247,8 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
     const blobName = `${deploymentId}.tar.gz`
     const created = now(), expiresAt = iso(created + 10 * minute)
     const row = { app, deploymentId, operation: 'deploy', appEtag, blobName, requesterOid, requesterAdmin, createdAt: iso(created), expiresAt,
-      ...eventPatch({ eventsJson: '[]' }, 'awaitingUpload', iso(created)), ...(commit && { commit }), ...(cleanup && { cleanupPending: true }) }
+      ...eventPatch({ eventsJson: '[]' }, 'awaitingUpload', iso(created)),
+      ...(commit && { commit, tagPrefix: `git-${commit.slice(0, 7)}-` }), ...(cleanup && { cleanupPending: true }) }
     const ticket = uploadMode === 'gateway' ? { uploadMode } : { uploadUrl: await blobs.uploadUrl(blobName, created, Date.parse(expiresAt)) }
     if (uploadMode === 'gateway') row.uploadMode = uploadMode
     if (automatic(app)) await withReservation({ ...row, ...(firstDeployment && { autoPrepare: true }) })

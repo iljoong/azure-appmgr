@@ -134,6 +134,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     check(/^"0x[a-f0-9]+"$/i.test(r.sourceEtag) && r.blobName === `${r.deploymentId}.tar.gz`, 'INVALID_SOURCE')
     return { type: 'TaskRunRequest', taskId: task, overrideTaskStepProperties: { values: Object.entries({
       blob_name: r.blobName, source_etag: r.sourceEtag.slice(1, -1), image_name: r.app,
+      ...(r.tagPrefix && { tag_prefix: r.tagPrefix }),
     }).map(([name, value]) => ({ name, value, isSecret: false })) } }
   }
   async function arm(id, version, { method = 'GET', body, optional = false } = {}) {
@@ -257,8 +258,9 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       if (!taskRun) return null
       if (preflight) return true
       const req = taskRun.properties?.runRequest, values = req?.overrideTaskStepProperties?.values
+      const expected = request(r).overrideTaskStepProperties.values
       check(sameId(taskRun.id, id) && req?.type === 'TaskRunRequest' && sameId(req.taskId, task) &&
-        values?.length === 3 && request(r).overrideTaskStepProperties.values.every(x =>
+        values?.length === expected.length && expected.every(x =>
           values.some(v => v.name === x.name && v.value === x.value)), 'RUN_MISMATCH')
       return taskRun.properties.runResult?.properties?.runId ?? null
     },

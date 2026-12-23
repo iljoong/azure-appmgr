@@ -259,6 +259,19 @@ test('a traffic PATCH requires a prior snapshot', async () => {
   assert.equal(calls, 0)
 })
 
+test('Git TaskRun must include the exact requested tag prefix', async () => {
+  const values = [{ name: 'image_name', value: 'demo' }, { name: 'blob_name', value: record.blobName },
+    { name: 'source_etag', value: '0xABC123' }, { name: 'tag_prefix', value: 'git-85391e0-' }]
+  const cloud = client(async url => Response.json({ id: new URL(url).pathname, properties: {
+    runRequest: { type: 'TaskRunRequest', taskId: env.DEPLOYMENT_ACR_TASK_ID, overrideTaskStepProperties: { values } },
+    runResult: { properties: { runId: 'aa' } },
+  } }))
+  const request = { ...record, tagPrefix: 'git-85391e0-' }
+  assert.equal(await cloud.findRun(request), 'aa')
+  values[3].value = 'git-aaaaaaa-'
+  await assert.rejects(cloud.findRun(request), /RUN_MISMATCH/)
+})
+
 test('rejects a matching remote task run name with different source ETag', async () => {
   const cloud = client(async url => Response.json({ id: new URL(url).pathname, properties: {
     runRequest: { type: 'TaskRunRequest', taskId: env.DEPLOYMENT_ACR_TASK_ID, overrideTaskStepProperties: { values: [

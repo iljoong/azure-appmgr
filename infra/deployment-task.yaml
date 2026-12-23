@@ -7,8 +7,8 @@ steps:
     timeout: 180
   - id: build
     build: >-
-      -f context/Dockerfile -t {{.Run.Registry}}/{{.Values.image_name}}:{{.Run.ID}} context
+      -f context/Dockerfile -t {{.Run.Registry}}/{{.Values.image_name}}:{{.Values.tag_prefix}}{{.Run.ID}} context
     timeout: 1200
     when: ["prepare"]
-  - push: ["{{.Run.Registry}}/{{.Values.image_name}}:{{.Run.ID}}"]
+  - push: ["{{.Run.Registry}}/{{.Values.image_name}}:{{.Values.tag_prefix}}{{.Run.ID}}"]
     when: ["build"]

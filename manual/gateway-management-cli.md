@@ -135,6 +135,8 @@ gwctl auth logout --profile test
 
 ### 선택 기능: 클라우드 배포
 
+`gwctl apps deploy`의 새 이미지 태그와 리비전 접미사는 `git-<HEAD 앞 7자리>-<ACR Run ID>`입니다. 예를 들어 `dev-todo:git-85391e0-ca15`는 `dev-todo--git-85391e0-ca15`로 표시됩니다. 같은 커밋을 다시 배포하면 Run ID가 달라집니다. SHA는 설정 병합 전 기준 커밋이며 실제 실행 이미지는 digest로 확인합니다. Git 커밋 요구 사항과 기존 리비전은 그대로입니다.
+
 1. **배포 대상을 준비합니다.** 기본은 운영자가 [고정 ACA와 허용 목록](gateway-worker-guide.md#운영-기능-활성화와-인수-검증)을 준비합니다. [자동 모드](gateway-worker-guide.md#자동-준비-전환과-중단)에서는 등록된 신규 앱의 첫 배포가 ACA 준비까지 포함합니다. 앱 OID 멤버 계정으로 로그인합니다. 관리자도 예외가 아닙니다. 새 프로젝트라면 [`apps create`](#스타터로-새-앱-프로젝트-만들기)로 프로젝트와 개발 앱을 함께 만들고, 기존 프로젝트라면 `apps add` 또는 Web으로 등록한 뒤 `apps config`로 설정을 받습니다. 앱 ID는 영문 소문자로 시작하는 2~31자로, 숫자와 하이픈을 사용할 수 있습니다(연속·마지막 하이픈, `-stage` 접미사, `bootstrap`, `ikgw-build-input` 및 환경 예약명 제외). Azure 구독 로그인은 필요하지 않습니다.
 2. **앱 폴더에서 소스와 대상을 확인합니다.** `npm run verify`로 스타터를 검사하고 배포할 소스와 `app.config.json`을 Git에 커밋합니다. 배포는 HEAD 기준이며 아래 웹 필드와 빈 주소 보완 외의 미커밋 변경은 차단합니다.
 

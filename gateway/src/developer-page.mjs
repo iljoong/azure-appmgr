@@ -16,7 +16,7 @@ export function developerPage(user) {
 <div class="registry-list">
   <div class="table-panel" id="apps-list">
     <table id="apps">
-      <thead><tr><th scope="col">표시 이름</th><th scope="col">설명</th><th scope="col">상태</th><th scope="col" class="wide-column">접근</th><th scope="col" class="wide-column">API</th><th scope="col" class="wide-column">앱 주소</th><th scope="col">편집</th></tr></thead>
+      <thead><tr><th scope="col">표시 이름</th><th scope="col">설명</th><th scope="col">상태</th><th scope="col" class="wide-column">접근</th><th scope="col" class="wide-column">API</th><th scope="col">배포 방식</th><th scope="col">작업</th></tr></thead>
       <tbody><tr><td colspan="7">앱 목록을 불러오는 중입니다.</td></tr></tbody>
     </table>
   </div>
