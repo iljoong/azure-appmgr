@@ -41,15 +41,9 @@ CLI가 없으면 `/gw/dev`를 사용하고, 개발자 권한이 없거나 운영
 
 ## 백엔드 API 추가
 
-1. OpenAPI 문서를 기준으로 요청·응답 타입과 `src/api/<api>.ts` 클라이언트를 추가합니다. [게이트웨이 계약](.github/references/gateway-contract.md#2-앱-계약)에 따라 `apiFetch`에 `api/<api>/...` 상대 경로를 전달합니다.
-2. `app.config.json`의 `apis`에 유지할 **전체 API 목록**을 지정하고 `/gw/dev`에서 반영하거나 아래처럼 미리 봅니다. 확인 후 `--dry-run` 없이 실행해 승인하세요. 카탈로그에 없는 API는 먼저 관리자에게 등록을 요청합니다.
-
-   ```powershell
-   $config = Get-Content -Raw app.config.json | ConvertFrom-Json
-   $changes = ConvertTo-Json -Compress @{ apis = $config.apis }
-   gwctl apps set $config.app --json $changes --dry-run
-   ```
-3. 앱의 API 목록을 반영한 뒤 로컬 페어링을 통해 API 호출을 확인합니다.
+1. [연동 절차](.github/references/backend-api-guide.md)에서 카탈로그 이름과 API 명세를 확인합니다. 기존 개발 앱은 웹 설정이 우선입니다. `gwctl apps sync <app> --dry-run`으로 먼저 비교하세요. `apis` 변경은 **전체 목록 교체**입니다.
+2. [JSON REST](.github/references/rest-api-guide.md)는 `apiFetch`, [SDK·스트리밍](.github/references/openai-api-guide.md)은 `createGatewayTransport`로 연결합니다. 여러 API를 모델 도구로 결합할 때는 [도구 호출](.github/references/tool-calling-guide.md)을 참고하세요. 스타터에는 SDK나 샘플 API가 기본 설치되지 않습니다.
+3. [add-backend-api 스킬](.github/skills/add-backend-api/SKILL.md)에 따라 구현하고 `npm run verify`와 로컬 페어링으로 확인합니다. 예: “기존 todo 연결을 유지하면서 openai Responses 스트리밍을 추가해 줘.”
 
 ## 자주 쓰는 명령
 

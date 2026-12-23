@@ -32,6 +32,12 @@ test('allows OpenAPI type indexes like paths[\'/api/rows\']', () =>
 test('allows fetch inside src/gateway', () =>
   expect(rulesFor('src/gateway/session.ts', `fetch('/auth/me')`)).toEqual([]))
 
+test('SDK adapters may use the shared transport but not supply credentials', () => {
+  const path = 'src/gateway/openai.ts'
+  expect(rulesFor(path, `new OpenAI({ ...createGatewayTransport('openai'), apiKey: 'gateway-managed' })`)).toEqual([])
+  expect(rulesFor(path, `headers.set('Authorization', value)`)).toContain('no-authorization-header')
+})
+
 test('normalizes Windows separators for src/gateway', () =>
   expect(rulesFor('src\\gateway\\session.ts', `fetch('/auth/me')`)).toEqual([]))
 

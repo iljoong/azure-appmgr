@@ -26,7 +26,7 @@
 | [2026-12-07 · 앱 레지스트리·개발 페어링](superpowers/plans/2026-12-07-gateway-app-registry.md) | 구현됨 | 앱·API 카탈로그, 관리 화면, Vite 개발 페어링. 홈 카드의 [아이콘 설정](../manual/registry-app-api-registration-guide.md#62-앱-레코드)은 후속 구현입니다. 당시 Dashboard/Todos 앱은 현재 저장소에 없습니다. |
 | [2026-12-08 · 개발자 페이지·개발 앱 등록](superpowers/plans/2026-12-08-gateway-developer-apps.md) | 구현됨 | 개발 앱 관리와 `dev` → `live` 승격, ETag 동시성 제어. 외부 Bearer 등록은 계획 범위에서 제외되었습니다. |
 | [2026-12-08 · 독립 앱 스타터와 AI 코딩 지침](superpowers/plans/2026-12-08-app-template-harness.md) | 구현됨 | React/TypeScript 스타터, 계약 검사, 페어링·배포 도구. 등록 요청 스크립트는 후속 `gwctl apps add/set`(스타터 생성까지는 `apps create`)으로 대체했습니다. 당시 `pgapi` 예제는 현행 스타터에 포함되지 않습니다. |
-| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 챗봇](superpowers/plans/2026-12-10-starter-openai.md) | 구현됨 | Gateway 관리 ID 인증 모드·허용 작업 목록, OpenAI SDK 기반 Responses 스트리밍 챗봇 샘플(`apps/starter-openai`). |
+| [2026-12-10 · Azure OpenAI `openai` API와 `starter-openai` 챗봇](superpowers/plans/2026-12-10-starter-openai.md) | 구현됨 | Gateway 관리 ID 인증 모드·허용 작업 목록, OpenAI SDK 기반 Responses 스트리밍 챗봇 샘플(`apps/starter-openai`). 독립 스타터는 [백엔드 API 연동 스킬](../apps/starter-template/.github/skills/add-backend-api/SKILL.md)과 공통 클라이언트를 제공하며 SDK는 선택 설치합니다. |
 | [2026-12-11 · Gateway 사용자 위임 REST CLI](superpowers/plans/2026-12-11-gateway-delegated-rest-cli.md) | 구현됨 | [gwctl](../manual/gateway-management-cli.md)로 개발 앱 조회·설정 다운로드·승인 후 생성/부분 수정(`--no-confirm`으로 확인 생략 가능). 기존 스타터 요청서와 `diff/apply`는 `apps add/set` 및 `--dry-run`으로 대체했습니다. |
 | [2026-12-12 · 스타터 ZIP 릴리즈 배포와 `gwctl apps create`](superpowers/plans/2026-12-12-starter-template-release-distribution.md) | 구현됨 | 태그 릴리즈의 공개 스타터 ZIP 발행 워크플로, 개발자 페이지 링크, 다운로드·등록·설정 반영을 한 번에 하는 `gwctl apps create`. 2026-12-12 `v0.1.0`을 게시하고 링크가 포함된 Gateway를 배포해 다운로드 링크와 `apps create`를 운영 환경에서 확인했습니다([절차](../infra/README.md#github-release)). |
 
@@ -34,6 +34,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [2026-12-23 · 관리자 앱 목록 통합](superpowers/specs/2026-12-23-admin-apps-design.md) | 로컬 구현 · 운영 반영 전 | 개발·운영 통합 목록, 검색·필터, 배포 상태와 아이콘 작업. 관리자 개발 세션 UI 제외 |
 | [2026-12-21 · gwctl 자동 준비와 웹 우선 동기화](superpowers/specs/2026-12-21-gwctl-auto-prepare-sync-design.md) | 관리자 삭제·수동 비활성화 운영 적용 · Web 관리자 및 일부 Azure 인수 대기 | 웹 우선 설정·버전 충돌 차단, 전용 그룹의 자동 준비·관리자 삭제, 검증된 자동 준비 환경의 수동 리비전 비활성화(기본 켜짐) |
 | [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/specs/2026-12-19-gwctl-aca-revisions-design.md) | 전용 그룹 수동 정책 적용 · Web 관리자 인수 대기 | Table 잠금과 ACA 세대·변경 태그, `/app/{app}-stage/` 미리보기, 관리자 승인·롤백, 개발 앱 유지, 변경 우선 처리와 비동기 삭제 확인. |
 | [2026-12-13 · gwctl 개발 앱 클라우드 배포 명세](superpowers/specs/2026-12-13-gwctl-cloud-app-deployment-design.md) | 대체됨 | 업로드 계약은 유지하며 배포 권한과 전환은 고정 ACA 명세로 대체했습니다. |

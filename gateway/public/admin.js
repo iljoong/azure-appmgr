@@ -1,6 +1,9 @@
 const $ = id => document.getElementById(id)
 const developer = document.body.dataset.mode === 'developer'
-const groups = developer ? ['apps'] : ['apps', 'dev-apps', 'apis', 'members']
+const groups = developer ? ['apps'] : ['apps', 'apis', 'members']
+const filters = $('app-filters')
+const filterValues = { 'app-search': '', 'app-type': '', 'app-enabled': '' }
+let stage = 'all'
 const editorPanel = $('editor-panel')
 const editorHome = editorPanel.parentElement
 const editorRow = document.createElement('tr')
@@ -30,7 +33,7 @@ const memberPicker = window.createMemberPicker({
   isBusy: () => busy || Boolean(directoryManager?.isBusy()),
 })
 
-const isApp = group => group === 'apps' || group === 'dev-apps'
+const isApp = group => group === 'apps'
 const recordKey = (group, record) => isApp(group) ? record.app : record.name
 const recordTitle = (group, record) => isApp(group) ? record.displayName : record.name
 const apiPath = (group, key) => `${developer ? 'dev/apps' : group === 'apis' ? 'apis' : 'apps'}/${encodeURIComponent(key)}`
@@ -98,7 +101,8 @@ function emptyRow(cols, text) {
 
 function emptyText(group) {
   if (group === 'apis') return '등록된 API가 없습니다.'
-  return developer || group === 'dev-apps' ? '개발 중인 앱이 없습니다.' : '등록된 앱이 없습니다.'
+  if (developer) return '개발 중인 앱이 없습니다.'
+  return records.apps.length ? '조건에 맞는 앱이 없습니다.' : '등록된 앱이 없습니다.'
 }
 
 function setActionIcon(control, name, action, title) {
@@ -134,7 +138,8 @@ function revisionPanel(record, actions, group) {
   const key = record.app
   const toggle = document.createElement('button')
   toggle.type = 'button'
-  toggle.textContent = '리비전'
+  if (developer) toggle.textContent = '리비전'
+  else setActionIcon(toggle, 'revisions', '리비전', record.displayName)
   toggle.setAttribute('aria-expanded', 'false')
   actions.append(toggle)
   const row = document.createElement('tr')
@@ -231,10 +236,43 @@ function revisionPanel(record, actions, group) {
   return row
 }
 
+function filteredApps() {
+  const search = filterValues['app-search'].trim().toLowerCase()
+  const type = filterValues['app-type']
+  const enabled = filterValues['app-enabled']
+  const matches = records.apps.filter(app =>
+    (!type || (app.managed ? 'managed' : 'direct') === type) &&
+    (!enabled || String(app.enabled) === enabled) &&
+    [app.app, app.displayName, app.description].some(value => value?.toLowerCase().includes(search)))
+  const dev = matches.filter(app => app.stage === 'dev').length
+  const labels = { all: `전체 ${matches.length}`, live: `운영 ${matches.length - dev}`, dev: `개발 ${dev}` }
+  for (const button of filters.querySelectorAll('[data-stage]')) {
+    button.textContent = labels[button.dataset.stage]
+    button.setAttribute('aria-pressed', String(stage === button.dataset.stage))
+  }
+  return matches.filter(app => stage === 'all' || (app.stage ?? 'live') === stage)
+}
+
+function deploymentStatus(record) {
+  if (!record.managed) return '—'
+  const { prodRevision, stageRevision, previousRevision } = record.revisions
+  if (!prodRevision) return stageRevision ? '최초 승인 대기' : '미배포'
+  if (!stageRevision || stageRevision === prodRevision) return '운영 중'
+  return stageRevision === previousRevision ? '운영 중 · STAGE 이전 버전' : '운영 중 · STAGE 변경 있음'
+}
+
+function badgeCell(row, text, positive) {
+  const badge = document.createElement('span')
+  badge.className = positive ? 'badge positive' : 'badge'
+  badge.textContent = text
+  cell(row, '').append(badge)
+}
+
 function displayTable(group) {
   if (group === 'members') return
   const app = isApp(group)
-  const rows = records[group].flatMap(record => {
+  const visible = app && !developer ? filteredApps() : records[group]
+  const rows = visible.flatMap(record => {
     const key = recordKey(group, record)
     const title = recordTitle(group, record)
     const row = document.createElement('tr')
@@ -243,14 +281,17 @@ function displayTable(group) {
       const code = document.createElement('small')
       code.textContent = key
       label.append(code)
-      cell(row, record.description || '—')
-      const badge = document.createElement('span')
-      badge.className = record.enabled ? 'badge positive' : 'badge'
-      badge.textContent = record.enabled ? '활성' : '비활성'
-      cell(row, '').append(badge)
-      cell(row, record.access === 'members' ? '지정 멤버' : '모든 사용자', 'wide-column')
-      cell(row, record.apis.join(', ') || '—', 'wide-column')
-      cell(row, record.staticUpstream ?? '—', 'wide-column')
+      cell(row, record.description || '—', developer ? '' : 'wide-column')
+      if (!developer) {
+        badgeCell(row, record.stage === 'dev' ? '개발' : '운영', record.stage !== 'dev')
+        badgeCell(row, record.managed ? '자동 배포' : '직접 배포', record.managed)
+      }
+      badgeCell(row, record.enabled ? '활성' : '비활성', record.enabled)
+      if (developer) {
+        cell(row, record.access === 'members' ? '지정 멤버' : '모든 사용자', 'wide-column')
+        cell(row, record.apis.join(', ') || '—', 'wide-column')
+        cell(row, record.staticUpstream ?? '—', 'wide-column')
+      } else cell(row, deploymentStatus(record))
     } else {
       cell(row, record.upstream)
       cell(row, record.scopes.join(' '), 'wide-column')
@@ -285,10 +326,10 @@ function displayTable(group) {
       for (const [operation, text, revision] of [['promote', '승인', stageRevision], ['rollback', '롤백', previousRevision]]) {
         const button = document.createElement('button')
         button.type = 'button'
-        button.textContent = text
+        setActionIcon(button, operation, text, title)
         button.dataset.operation = operation
         button.disabled = !allowed || !revision || revision === prodRevision
-        button.title = button.disabled ? `${text} 가능한 리비전이 없습니다.` : `${prodRevision ?? '미게시'} → ${revision}`
+        button.title = button.disabled ? `${text} 가능한 리비전이 없습니다.` : `${text}: ${prodRevision ?? '미게시'} → ${revision}`
         button.addEventListener('click', () => {
           if (busy || !allowDiscard()) return
           if (!prodRevision) return openPromote(record, button)
@@ -299,7 +340,7 @@ function displayTable(group) {
         })
         actions.append(button)
       }
-    } else if (group === 'dev-apps') {
+    } else if (!developer && app && !record.managed && record.stage === 'dev') {
       const promote = document.createElement('button')
       promote.type = 'button'
       setActionIcon(promote, 'promote', '등록', title)
@@ -317,8 +358,9 @@ function showKind(group) {
     $(`${tab}-tab`).setAttribute('aria-pressed', String(kind === tab))
     $(`${tab}-list`).hidden = kind !== tab
   }
-  $('add-record').hidden = kind === 'dev-apps' || kind === 'members'
-  $('add-record').textContent = isApp(kind) ? '앱 추가' : 'API 추가'
+  filters.hidden = kind !== 'apps'
+  $('add-record').hidden = kind === 'members'
+  $('add-record').textContent = isApp(kind) ? '운영 앱 추가' : 'API 추가'
   if (kind === 'members') directoryManager.show()
 }
 
@@ -382,7 +424,7 @@ function fillForm(group, key, record) {
   $('record-name-hint').textContent = key ? '저장된 ID는 변경할 수 없습니다.' : '소문자, 숫자, 하이픈으로 입력하세요.'
   nameInput.value = key ?? ''
   nameInput.readOnly = Boolean(key)
-  $('editor-title').textContent = record ? `${recordTitle(group, record)} 편집` : app ? '앱 추가' : 'API 추가'
+  $('editor-title').textContent = record ? `${recordTitle(group, record)} 편집` : $('add-record').textContent
   appFields.hidden = appFields.disabled = !app
   appIconFields.hidden = appIconFields.disabled = !app
   if (apiFields) apiFields.hidden = apiFields.disabled = app
@@ -524,6 +566,23 @@ function finish(group, text) {
   $('add-record').focus()
 }
 
+filters?.addEventListener('input', ({ target }) => {
+  if (busy || !allowDiscard()) {
+    target.value = filterValues[target.id]
+    return
+  }
+  closeEditor()
+  filterValues[target.id] = target.value
+  displayTable('apps')
+})
+filters?.addEventListener('click', ({ target }) => {
+  const next = target.dataset.stage
+  if (!next || next === stage || busy || !allowDiscard()) return
+  closeEditor()
+  stage = next
+  displayTable('apps')
+})
+
 for (const tab of groups) $(`${tab}-tab`)?.addEventListener('click', () => {
   if (tab === kind || busy || directoryManager?.isBusy() || !allowDiscard()) return
   closeEditor()
@@ -566,7 +625,7 @@ form.addEventListener('submit', event => {
 $('delete-record').addEventListener('click', () => {
   if (!editing?.key || busy) return
   const { group, key } = editing
-  const references = group === 'apis' ? records.apps.concat(records['dev-apps']).filter(app => app.apis.includes(key)) : []
+  const references = group === 'apis' ? records.apps.filter(app => app.apis.includes(key)) : []
   const warning = references.length ? ` ${references.map(app => app.displayName).join(', ')} 앱에서 이 API를 사용합니다.` : ''
   const current = records[group].find(record => recordKey(group, record) === key)
   const managed = current?.managed
@@ -628,9 +687,7 @@ async function transition(record, operation, revision, policy = {}) {
   const { deploymentId } = await call('POST', `${path}/${operation}`, { revision, ...policy }, record.etag)
   if (!await waitOperation(path, deploymentId)) return
   const saved = await call('GET', path)
-  removeRecord('dev-apps', record.app)
   replaceRecord('apps', saved)
-  displayTable('dev-apps')
   displayTable('apps')
   message('message', `${record.app} 운영 전환 완료: ${revision}`)
 }
@@ -688,10 +745,8 @@ if (promoteDialog) {
         await transition(record, 'promote', record.revisions.stageRevision, { access, members, enabled: $('promote-enabled').checked })
         return
       }
-      const saved = await call('POST', `${apiPath('dev-apps', key)}/promote`, { access: $('promote-access').value }, record.etag)
-      removeRecord('dev-apps', key)
+      const saved = await call('POST', `${apiPath('apps', key)}/promote`, { access: $('promote-access').value }, record.etag)
       replaceRecord('apps', saved)
-      displayTable('dev-apps')
       displayTable('apps')
       promoting = undefined
       promoteDialog.close()
@@ -706,7 +761,7 @@ if (promoteDialog) {
     if (stale) {
       promoteDialog.close()
       promoting = undefined
-      await reload('dev-apps', key, false)
+      await reload('apps', key, false)
     }
   })
 }
@@ -750,10 +805,9 @@ if (sessionPanel) {
 }
 
 Promise.all([call('GET', developer ? 'dev/apps' : 'apps'), call('GET', developer ? 'dev/apis' : 'apis')]).then(([apps, apis]) => {
-  records = developer
-    ? { apps, apis }
-    : { apps: apps.filter(app => app.stage !== 'dev'), 'dev-apps': apps.filter(app => app.stage === 'dev'), apis }
+  records = { apps, apis }
   for (const group of groups) displayTable(group)
+  if (filters) filters.disabled = false
   $('add-record').disabled = false
 }).catch(error => {
   message('message', error.message, true)

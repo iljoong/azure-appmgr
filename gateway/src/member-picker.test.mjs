@@ -9,7 +9,7 @@ const ann = { username: 'ann@example.org', oid: '11111111-1111-1111-1111-1111111
 const bob = { upn: 'bob@example.org', oid: '22222222-2222-2222-2222-222222222222' }
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)) }
 
-async function setup(t, { developer = false, failOptions = false, optionsResponse, managed = false, deleteAllowed, snapshot } = {}) {
+async function setup(t, { developer = false, failOptions = false, optionsResponse, managed = false, deleteAllowed, snapshot, extraApps = [] } = {}) {
   const user = { ...ann, roles: developer ? ann.roles : ['Gateway.Admin'] }
   const html = developer ? developerPage(user) : adminPage(user)
   const dom = new JSDOM(html, { url: 'http://localhost:8080/gw/admin', runScripts: 'outside-only' })
@@ -35,7 +35,7 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
       return Response.json(directory, { status: method === 'POST' ? 201 : 200 })
     }
     if (path.endsWith('/apis')) return Response.json([])
-    if (path.endsWith('/apps')) return Response.json([app])
+    if (path.endsWith('/apps')) return Response.json([app, ...extraApps.map(item => ({ ...app, ...item }))])
     if (path.endsWith('/deactivate')) return Response.json({ deploymentId: 'sample.job' }, { status: 202 })
     if (path.endsWith('/operations/sample.job')) return Response.json({ operation: 'deactivate', status: 'succeeded' })
     if (path.endsWith('/revisions')) return Response.json(snapshot ?? { status: 'stale', observedAt: '2026-12-19', items: [
@@ -50,6 +50,44 @@ async function setup(t, { developer = false, failOptions = false, optionsRespons
   await settle()
   return { window, document: window.document, requests, app }
 }
+
+test('admin combines stages, filters locally and keeps unsaved edits on cancellation', async t => {
+  const { document, window, requests } = await setup(t, { extraApps: [
+    { app: 'beta', displayName: 'Beta', description: 'Demo', stage: 'dev', enabled: false },
+    { app: 'auto', displayName: 'Auto', managed: true, revisions: { allowed: true, prodRevision: 'b', previousRevision: 'a', stageRevision: 'a' } },
+  ] })
+  const keys = () => [...document.querySelectorAll('#apps button[data-key]')].map(b => b.dataset.key)
+  assert.deepEqual(keys(), ['sample', 'beta', 'auto'])
+  assert.ok(document.querySelector('[aria-label="Beta 등록"]'))
+  assert.ok(!document.querySelector('[aria-label="Sample 등록"]'))
+  assert.match(document.getElementById('apps').textContent, /이전 버전/)
+  assert.ok(document.querySelector('[aria-label="Auto 롤백"] svg'))
+  const dev = document.querySelector('[data-stage="dev"]')
+  assert.match(dev.textContent, /개발 1/)
+  dev.click()
+  assert.deepEqual(keys(), ['beta'])
+  document.querySelector('[data-stage="all"]').click()
+  const filter = (id, value) => {
+    const control = document.getElementById(id)
+    control.value = value
+    control.dispatchEvent(new window.Event('input', { bubbles: true }))
+  }
+  filter('app-type', 'direct')
+  assert.deepEqual(keys(), ['sample', 'beta'])
+  filter('app-enabled', 'false')
+  assert.deepEqual(keys(), ['beta'])
+  filter('app-search', 'sample')
+  assert.deepEqual(keys(), [])
+  filter('app-search', 'demo')
+  assert.deepEqual(keys(), ['beta'])
+  assert.equal(requests.filter(r => r.path === '/gw/api/apps').length, 1)
+  document.querySelector('#apps button[data-key]').click()
+  document.querySelector('[name="displayName"]').dispatchEvent(new window.Event('input', { bubbles: true }))
+  window.confirm = () => false
+  filter('app-search', 'sample')
+  assert.equal(document.getElementById('app-search').value, 'demo')
+  assert.equal(document.getElementById('editor-panel').hidden, false)
+})
 
 test('developer inventory expands with stale rows and keeps the preview after saving', async t => {
   const { document, window, requests } = await setup(t, { managed: true, developer: true })
@@ -71,8 +109,7 @@ test('developer inventory expands with stale rows and keeps the preview after sa
 test('managed delete button requires explicit admin delete permission, not revision permission', async t => {
   for (const [developer, deleteAllowed, hidden] of [[false, false, true], [false, true, false], [true, true, true]]) {
     const { document, requests } = await setup(t, { managed: true, developer, deleteAllowed })
-    if (!developer) document.getElementById('dev-apps-tab').click()
-    document.querySelector(`${developer ? '#apps' : '#dev-apps'} button[data-key]`).click()
+    document.querySelector('#apps button[data-key]').click()
     const button = document.getElementById('delete-record')
     assert.equal(button.hidden, hidden)
     button.click()
@@ -83,12 +120,11 @@ test('managed delete button requires explicit admin delete permission, not revis
 
 test('admin opens the shared revision snapshot without scheduling a refresh', async t => {
   const { document, requests } = await setup(t, { managed: true })
-  document.getElementById('dev-apps-tab').click()
-  const button = [...document.querySelectorAll('#dev-apps button')].find(b => b.textContent === '리비전')
-  assert.ok(button)
+  const button = document.querySelector('#apps button[aria-label="Sample 리비전"]')
+  assert.ok(button?.querySelector('svg'))
   button.click()
   await settle()
-  assert.match(document.querySelector('#dev-apps').textContent, /sample--a/)
+  assert.match(document.querySelector('#apps').textContent, /sample--a/)
   assert.deepEqual(requests.filter(r => r.path.includes('/revisions')).map(r => [r.method, r.path]),
     [['GET', '/gw/api/dev/apps/sample/revisions']])
 })
@@ -102,9 +138,8 @@ async function openInventory(t, developer = false) {
   ] }
   const result = await setup(t, { managed: true, developer, snapshot })
   const { document } = result
-  if (!developer) document.getElementById('dev-apps-tab').click()
-  const list = document.getElementById(developer ? 'apps' : 'dev-apps')
-  const toggle = [...list.querySelectorAll('button')].find(b => b.textContent === '리비전')
+  const list = document.getElementById('apps')
+  const toggle = developer ? [...list.querySelectorAll('button')].find(b => b.textContent === '리비전') : list.querySelector('[title="리비전"]')
   toggle.click()
   await settle()
   return { ...result, snapshot, panel: toggle.closest('tr').nextElementSibling }
@@ -200,8 +235,8 @@ test('first approval selects production members independently and supports disab
   const dialog = document.getElementById('promote-dialog')
   dialog.showModal = () => { dialog.open = true }
   dialog.close = () => { dialog.open = false }
-  document.getElementById('dev-apps-tab').click()
-  const approve = [...document.querySelectorAll('#dev-apps button')].find(b => b.textContent === '승인')
+  const approve = document.querySelector('#apps [aria-label="Sample 승인"]')
+  assert.ok(approve?.querySelector('svg'))
   approve.click()
   await settle()
   document.getElementById('promote-access').value = 'members'

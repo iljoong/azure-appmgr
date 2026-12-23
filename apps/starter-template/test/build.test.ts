@@ -64,7 +64,9 @@ test('production build succeeds without gateway-dev', async () => {
     cpSync(join(appDir, name), join(dir, name), { recursive: true })
   }
   mkdirSync(join(dir, 'node_modules', '@vitejs'), { recursive: true })
-  for (const name of ['vite', 'react', 'react-dom', 'scheduler']) {
+  const { dependencies } = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8'))
+  for (const name of new Set(['vite', 'scheduler', ...Object.keys(dependencies)])) {
+    if (name.startsWith('@')) mkdirSync(join(dir, 'node_modules', name.split('/')[0]), { recursive: true })
     symlinkSync(join(appDir, 'node_modules', name), join(dir, 'node_modules', name), 'junction')
   }
   symlinkSync(join(appDir, 'node_modules', '@vitejs', 'plugin-react'), join(dir, 'node_modules', '@vitejs', 'plugin-react'), 'junction')

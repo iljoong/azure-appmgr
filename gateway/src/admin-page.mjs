@@ -5,25 +5,26 @@ export function adminPage(user) {
 <main class="shell admin-page">
 <div class="admin-heading">
   <div><h1>게이트웨이 관리</h1><p>앱의 정보와 접근 권한, 연결할 API를 관리합니다.</p></div>
-  <button class="button primary" type="button" id="add-record" aria-controls="editor-panel" aria-expanded="false" disabled>앱 추가</button>
+  <button class="button primary" type="button" id="add-record" aria-controls="editor-panel" aria-expanded="false" disabled>운영 앱 추가</button>
 </div>
 <div class="section-tabs" aria-label="관리 항목">
   <button type="button" id="apps-tab" aria-controls="apps-list" aria-pressed="true">앱</button>
-  <button type="button" id="dev-apps-tab" aria-controls="dev-apps-list" aria-pressed="false">앱(개발)</button>
   <button type="button" id="apis-tab" aria-controls="apis-list" aria-pressed="false">API 카탈로그</button>
   <button type="button" id="members-tab" aria-controls="members-list" aria-pressed="false">멤버 디렉터리</button>
 </div>
+<fieldset id="app-filters" aria-label="앱 필터" disabled>
+  <button type="button" class="button compact" data-stage="all" aria-pressed="true">전체</button>
+  <button type="button" class="button compact" data-stage="live" aria-pressed="false">운영</button>
+  <button type="button" class="button compact" data-stage="dev" aria-pressed="false">개발</button>
+  <input type="search" id="app-search" aria-label="앱 검색" placeholder="표시 이름, 앱 ID, 설명 검색">
+  <select id="app-type" aria-label="배포 방식"><option value="">모든 배포 방식</option><option value="managed">자동 배포</option><option value="direct">직접 배포</option></select>
+  <select id="app-enabled" aria-label="활성 상태"><option value="">모든 활성 상태</option><option value="true">활성</option><option value="false">비활성</option></select>
+</fieldset>
 <p id="message" role="status" class="notice" hidden></p>
 <div class="registry-list">
   <div class="table-panel" id="apps-list">
     <table id="apps">
-      <thead><tr><th scope="col">표시 이름</th><th scope="col">설명</th><th scope="col">상태</th><th scope="col" class="wide-column">접근</th><th scope="col" class="wide-column">API</th><th scope="col" class="wide-column">앱 주소</th><th scope="col">편집</th></tr></thead>
-      <tbody><tr><td colspan="7">앱 목록을 불러오는 중입니다.</td></tr></tbody>
-    </table>
-  </div>
-  <div class="table-panel" id="dev-apps-list" hidden>
-    <table id="dev-apps">
-      <thead><tr><th scope="col">표시 이름</th><th scope="col">설명</th><th scope="col">상태</th><th scope="col" class="wide-column">접근</th><th scope="col" class="wide-column">API</th><th scope="col" class="wide-column">앱 주소</th><th scope="col">편집</th></tr></thead>
+      <thead><tr><th scope="col">표시 이름</th><th scope="col" class="wide-column">설명</th><th scope="col">단계</th><th scope="col">배포 방식</th><th scope="col">사용 상태</th><th scope="col">배포 상태</th><th scope="col">작업</th></tr></thead>
       <tbody><tr><td colspan="7">앱 목록을 불러오는 중입니다.</td></tr></tbody>
     </table>
   </div>

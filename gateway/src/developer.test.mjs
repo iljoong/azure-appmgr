@@ -505,10 +505,11 @@ test('developer page renders developer mode without admin controls', async t => 
   assert.match(script.headers.get('content-type'), /^text\/javascript/)
 })
 
-test('admin page has dev apps tab and promote dialog', async t => {
+test('admin page has unified app filters and promote dialog without developer sessions', async t => {
   const { call, cookieFor } = await setup(t)
   const html = await (await call('/gw/admin', { cookie: cookieFor(['Gateway.Admin']) })).text()
-  for (const text of ['id="dev-apps-tab"', '앱(개발)', 'id="promote-dialog"', 'data-mode="admin"']) assert.ok(html.includes(text), text)
+  for (const text of ['id="app-filters"', 'id="promote-dialog"', 'data-mode="admin"']) assert.ok(html.includes(text), text)
+  assert.doesNotMatch(html, /dev-apps-tab|앱\(개발\)|id="dev-sessions"/)
 })
 
 test('both app editors place named icon and color selects before basic information', async t => {

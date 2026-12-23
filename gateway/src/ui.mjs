@@ -13,6 +13,8 @@ const icons = {
   collapse: '<path d="m6 15 6-6 6 6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   promote: '<path d="m5 12 4 4L19 6"/>',
+  rollback: '<path d="M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v4"/>',
+  revisions: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M18 7v1c0 6-12 2-12 9"/>',
   play: '<path d="m7 4 13 8-13 8Z"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -62,7 +64,7 @@ ${page ? '<script src="/member-picker.js" defer></script>' : ''}
 ${page === 'admin' ? '<script src="/member-directory.js" defer></script>' : ''}
 ${page ? `<script src="/gw/${page === 'admin' ? 'admin' : 'dev'}.js" defer></script>\n` : ''}</head>
 <body${page ? ` data-mode="${page}"` : ''}>${header(user, page)}
-${page ? ['edit', 'collapse', ...(page === 'admin' ? ['promote'] : ['play', 'download'])].map(name => `<template id="icon-${name}">${icon(name)}</template>`).join('') : ''}
+${page ? ['edit', 'collapse', ...(page === 'admin' ? ['promote', 'rollback', 'revisions'] : ['play', 'download'])].map(name => `<template id="icon-${name}">${icon(name)}</template>`).join('') : ''}
 ${body}
 </body></html>`
 }

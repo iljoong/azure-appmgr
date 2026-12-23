@@ -19,7 +19,12 @@
 | callback에서 "페어링 실패"(400) | code 만료(60초)·재사용, plugin 대기(10분) 초과, 또는 개발 서버 재시작. 앱 주소를 다시 열어 페어링 |
 | API 401 `DEV_SESSION_INVALID` 후 다시 페어링 화면 | 세션 만료·취소(유휴 2시간, 절대 12시간 등). 다시 **연결** |
 | API 403 `DEV_SESSION_NOT_ALLOWED` | 개발 자격증명으로 허용되지 않는 경로 호출. 앱 경로의 `api/<api>/...`와 `/auth/me`만 사용 |
-| API 403 `API_NOT_ALLOWED` | 앱 레코드 `apis`에 해당 API가 없음. `app.config.json`의 `apis`에 추가하고 `/gw/dev` 또는 `gwctl apps set`으로 유지할 전체 API 목록 반영 |
+| API 403 `API_NOT_ALLOWED` | [웹의 기존 연결](backend-api-guide.md)을 먼저 확인하고 `/gw/dev` 또는 `gwctl apps set`으로 유지할 전체 목록 반영 후 sync |
+| API 403 `OPERATION_NOT_ALLOWED` | 카탈로그 `operations`와 HTTP 메서드·API 이름 뒤 경로를 대조. SDK 기본 경로도 확인 |
+| API 409 / 412 | 상태 충돌 또는 버전 불일치. 재조회하고 변경 내용을 다시 확인한 후 새 ETag 사용 |
+| API 429 | 호출 제한. `Retry-After`가 있으면 따르고 쓰기·모델 요청은 자동 재전송하지 않음 |
+| `UPSTREAM_AUTH_UNAVAILABLE` | 관리자에게 카탈로그 인증 방식·scope·관리 ID 역할 확인 요청 |
+| STAGE에서만 404 | `/app/<app>-stage/api/...`인지 확인. `BASE_URL`만 쓰지 말고 공통 클라이언트를 사용 |
 | 앱 설정 저장 시 403 `API_REQUIRES_ADMIN` | 관리 ID API의 개발 앱 연결이 허용되지 않음. 관리자에게 API 카탈로그의 허용 작업과 **개발 앱 연결 허용** 설정 확인 요청 |
 | API 403 `CONSENT_REQUIRED` | 게이트웨이 앱 등록에 API 위임 권한·관리자 동의가 필요. 관리자에게 요청 |
 | API 502 `UPSTREAM_UNAVAILABLE` | plugin이 게이트웨이에 연결하지 못함(주소·네트워크·게이트웨이 상태) 또는 게이트웨이가 API에 연결하지 못함 |

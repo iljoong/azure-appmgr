@@ -1,7 +1,7 @@
 # 스타터 앱에서 OpenAI API 사용하기
 
 - 대상: `starter-template`으로 만든 클라이언트 앱에 게이트웨이의 `openai` API(Azure OpenAI Responses API)를 연결하는 개발자와 AI 코딩 도구
-- 완성 예시: 저장소의 [`apps/starter-openai`](../apps/starter-openai/) 챗봇. 이 문서의 코드는 이 구현에서 그대로 가져왔습니다.
+- 완성 예시: 저장소의 [`apps/starter-openai`](../apps/starter-openai/) 챗봇. 아래 어댑터는 [현재 스타터의 공통 전송기](../apps/starter-template/.github/references/openai-api-guide.md)를 사용합니다.
 - 관련 문서: [관리 ID 인증 API 등록](registry-app-api-registration-guide.md#81-관리-id-인증-api), [게이트웨이 인증과 API 토큰](gateway-authentication-guide.md), [클라이언트 앱 개발](client-app-development-guide.md)
 
 **AI 코딩 도구:** [작업 절차](#3-작업-절차)를 순서대로 진행하고, 각 단계의 **완료 조건**을 확인한 다음 단계로 넘어갑니다. 코드를 바꾸기 전에 [2장](#2-사전-조건-관리자-영역)과 [4장](#4-규칙)을 읽으세요. 앱의 `AGENTS.md` 필수 규칙도 그대로 적용됩니다.
@@ -52,47 +52,17 @@ npm install openai
 
 ### 단계 2. 앱 설정에 API 추가
 
-`app.config.json`의 `apis`에 카탈로그 이름을 추가합니다. 다른 필드는 바꾸지 않습니다.
-
-```json
-"apis": ["openai"]
-```
+기존 앱은 [웹 설정 동기화 절차](../apps/starter-template/.github/references/backend-api-guide.md)에 따라 기존 API를 유지하고 `openai`를 추가합니다. 예: `["todo", "openai"]`. 로컬 `app.config.json`만 바꿔서는 연결되지 않습니다.
 
 **완료 조건:** `npm run check`가 통과합니다.
 
-### 단계 3. 빌드 테스트가 SDK를 링크하도록 수정
+### 단계 3. 빌드 테스트 확인
 
-`test/build.test.ts`의 "production build succeeds without gateway-dev" 테스트는 임시 디렉터리에 `react`, `react-dom`만 링크합니다. 이 상태로 `openai`를 import하면 빌드 테스트가 실패하므로, 링크 목록을 `package.json`의 `dependencies`에서 읽도록 바꿉니다.
+현재 스타터의 `test/build.test.ts`는 `dependencies`를 자동으로 링크합니다. 이전 앱에서 목록이 고정돼 있다면 [현재 테스트](../apps/starter-template/test/build.test.ts)를 참고해 갱신합니다.
 
-```ts
-// 변경 전
-for (const name of ['vite', 'react', 'react-dom', 'scheduler']) {
-// 변경 후
-const { dependencies } = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
-for (const name of ['vite', 'scheduler', ...Object.keys(dependencies)]) {
-```
+### 단계 4. 공통 클라이언트 확인
 
-`readFileSync`가 import되어 있지 않으면 `node:fs` import에 추가합니다.
-
-**완료 조건:** 루프가 `dependencies` 전체를 링크합니다.
-
-### 단계 4. 게이트웨이 오류 문구 추가
-
-`src/gateway/client.ts`의 `CODE_COPY`에 두 코드를 추가하고, 코드별 문구 조회 함수를 export합니다. 게이트웨이 계약이 바뀌는 변경이므로 `src/gateway` 수정이 허용됩니다.
-
-```ts
-const CODE_COPY: Record<string, string> = {
-  // ...기존 항목 유지
-  OPERATION_NOT_ALLOWED: '이 API에서 허용되지 않은 작업입니다. 레지스트리의 API operations 설정을 확인하세요.',
-  UPSTREAM_AUTH_UNAVAILABLE: '게이트웨이가 API 호출용 토큰을 받지 못했습니다. 게이트웨이 관리자에게 문의하세요.',
-}
-
-export function codeCopy(code: string): string | undefined {
-  return Object.hasOwn(CODE_COPY, code) ? CODE_COPY[code] : undefined
-}
-```
-
-**완료 조건:** `codeCopy`가 export되고, 기존 `describeError` 동작은 그대로입니다.
+`src/gateway/client.ts`에서 `createGatewayTransport`와 `codeCopy`를 내보내는지 확인합니다. 이전 앱에는 [현재 클라이언트](../apps/starter-template/src/gateway/client.ts)의 공통 처리와 테스트를 기존 기능을 유지하며 반영합니다. `gwctl apps sync`는 소스를 변경하지 않습니다.
 
 ### 단계 5. SDK 클라이언트 팩토리 추가
 
@@ -100,33 +70,18 @@ export function codeCopy(code: string): string | undefined {
 
 ```ts
 import OpenAI, { APIConnectionError, APIError, APIUserAbortError } from 'openai'
-import { ApiError, codeCopy, describeError, loginFallback, readJson, resolveDeps, safeLoginUrl, type GatewayDeps } from './client'
+import { ApiError, codeCopy, createGatewayTransport, describeError, type GatewayDeps } from './client'
 
 // 게이트웨이가 사용자 세션을 확인하고 관리 ID 토큰으로 바꿔 전달하므로 브라우저에는 비밀 값이 없다.
 // SDK가 요구하는 apiKey 자리 값은 게이트웨이와 gateway-dev가 업스트림 전달 전에 제거한다.
 const PLACEHOLDER_KEY = 'gateway-managed'
 
-export function createOpenAIClient(deps: GatewayDeps & { origin?: string } = {}): OpenAI {
-  const { fetchImpl, navigate, location } = resolveDeps(deps)
-  const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`
-  const origin = deps.origin ?? window.location.origin
-
-  const gatewayFetch: typeof fetch = async (input, init) => {
-    const response = await fetchImpl(input, { ...init, credentials: 'same-origin' })
-    if (response.status === 401) {
-      const body = await readJson(response.clone())
-      const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
-      if (record.code === 'AUTH_REQUIRED') navigate(safeLoginUrl(record.loginUrl) ?? loginFallback(location))
-    }
-    return response
-  }
-
+export function createOpenAIClient(deps?: GatewayDeps): OpenAI {
   return new OpenAI({
-    baseURL: new URL(`${base}api/openai`, origin).href,
+    ...createGatewayTransport('openai', deps),
     apiKey: PLACEHOLDER_KEY,
     dangerouslyAllowBrowser: true,
     maxRetries: 0,
-    fetch: gatewayFetch,
   })
 }
 
@@ -159,8 +114,8 @@ export function describeChatError(error: unknown): string {
 
 | 옵션 | 이유 |
 | --- | --- |
-| `baseURL` = 앱 base + `api/openai` | 앱은 `/app/<app>/` 아래에서 실행되므로 base 경로를 하드코딩하지 않고 `import.meta.env.BASE_URL`에서 만듭니다. SDK가 뒤에 `/responses`를 붙입니다. |
-| `fetch: gatewayFetch` | 세션 쿠키를 보내고(`same-origin`), 401 `AUTH_REQUIRED`이면 검증한 `loginUrl`로 이동합니다. `apiFetch`와 같은 계약입니다. |
+| `baseURL` | `createGatewayTransport`가 STAGE·PROD에 맞는 앱 경로에 `api/openai`를 붙입니다. SDK가 뒤에 `/responses`를 붙입니다. |
+| `fetch` | 지정한 API에만 세션 쿠키를 보내고(`same-origin`), 401 `AUTH_REQUIRED`이면 검증한 `loginUrl`로 이동합니다. |
 | `apiKey` 자리 값 | SDK 필수 값일 뿐이며 업스트림에 전달되지 않습니다. 실제 키를 넣으면 안 됩니다. |
 | `dangerouslyAllowBrowser: true` | 브라우저 실행에 필요합니다. 브라우저에 비밀 값이 없으므로 안전합니다. |
 | `maxRetries: 0` | 게이트웨이 거부(403·429)를 SDK가 조용히 반복하지 않게 하고, 사용자가 다시 시도하게 합니다. |
@@ -286,7 +241,7 @@ npm run dev                             # 앱에 연결한 뒤 페어링해 실�
 | `no-bearer` | `Bearer ` 문자열 | 위와 같습니다. |
 | `no-direct-fetch` | `src/gateway` 밖의 `fetch(` | SDK 호출은 `createOpenAIClient()`를 통해서만 합니다. |
 | `relative-api-path` | `'/api/openai'`처럼 `/`로 시작하는 API 경로 | 앱 base에서 만든 `baseURL`을 씁니다. |
-| `no-app-base-path` | `'/app/<app>/'` 하드코딩 | `import.meta.env.BASE_URL` |
+| `no-app-base-path` | `'/app/<app>/'` 하드코딩 | `createGatewayTransport('openai')` |
 | 토큰 저장·MSAL·`@azure/identity` | 브라우저 토큰 취득·저장 | 사용하지 않습니다. |
 
 추가 규칙:

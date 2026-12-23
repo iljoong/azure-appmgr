@@ -23,7 +23,7 @@
 ## 2. 앱 계약
 
 1. `/app/<app>/` base로 빌드합니다(`vite.config.ts`와 gateway-dev가 설정).
-2. API는 `api/<api>/...` **상대 경로**로 `src/gateway/client.ts`의 `apiFetch`에 넘깁니다. 선행 `/`는 허용하지 않습니다. `appBase(location.pathname)`은 STAGE 딥링크에서도 `/app/<app>-stage/`를 유지하고, 그 외에는 빌드 시 지정한 `/app/<app>/`을 사용합니다. `import.meta.env.BASE_URL`만 사용하면 STAGE에서 PROD API 경로를 호출합니다. 호출 함수는 `src/api/<api>.ts`에 `const BASE = 'api/<api>'` 패턴으로 추가하고, 응답 형식이 잘못되면 `ApiError` 502로 처리합니다.
+2. JSON은 `src/api/<api>.ts`에서 `apiFetch`에 `api/<api>/...` 상대 경로를 넘깁니다. SDK·스트림·파일은 `src/gateway/<api>.ts`에서 `createGatewayTransport('<api>')`의 `baseURL`과 `fetch`를 함께 사용합니다. 두 방식 모두 `appBase(location.pathname)`으로 STAGE 딥링크에서도 `/app/<app>-stage/`를 유지합니다. `import.meta.env.BASE_URL`만 사용하면 STAGE에서 PROD API 경로를 호출합니다. [유형별 연동 절차](backend-api-guide.md)를 따르세요.
 3. 사용자 표시는 `GET /auth/me`(`getSession`), 로그아웃은 `POST /auth/logout` form입니다. 게이트웨이 자체 경로(`/auth/...`)만 절대 경로로 씁니다.
 4. 401 `AUTH_REQUIRED`(응답의 `loginUrl`)를 받으면 최상위 창을 `loginUrl`로 이동합니다. `loginUrl`은 `/`로 시작하는 상대 경로만 허용하고 아니면 `/auth/login?returnTo=...`로 대체합니다. 403 `CONSENT_REQUIRED`는 메시지로 표시합니다.
 5. 앱에는 token, secret, Azure CLI 의존성이 없고 쿠키도 쓰지 않습니다.
@@ -79,7 +79,7 @@
 
 ## 6. 로그인 scope와 동의
 
-게이트웨이 로그인 scope는 `openid profile offline_access`뿐입니다. API 토큰은 로그인 후 API 카탈로그의 `scopes`로 조용히 취득하므로, 해당 API에 대한 **게이트웨이 앱 등록의 위임 권한과 관리자(또는 사용자) 동의**가 필요합니다. 없으면 API 요청이 403 `CONSENT_REQUIRED`(`AADSTS65001`)를 받습니다. 동의는 앱 개발자가 아니라 게이트웨이 관리자가 부여합니다. 새 API를 쓰려면 그 API가 카탈로그에 있고 동의가 끝나 있어야 하므로, 관리자에게 먼저 확인하세요.
+게이트웨이 로그인 scope는 `openid profile offline_access`입니다. 사용자 위임 API는 게이트웨이 앱 등록의 위임 권한과 동의가 필요합니다. 누락 시 403 `CONSENT_REQUIRED`가 발생할 수 있습니다. `auth: managed-identity`는 사용자 대신 Gateway 관리 ID에 부여한 대상 역할로 호출하며 사용자 위임 동의가 필요하지 않습니다. 양쪽 모두 사용자 로그인·앱 접근·API 연결과 허용 작업을 검사합니다. 브라우저에서 인증 방식을 구현하지 않습니다.
 
 ## 7. 앱 이름과 배포 연결
 

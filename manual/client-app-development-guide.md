@@ -7,7 +7,7 @@ ACA 앱 매니저에서 실행할 정적 앱의 계약과 로컬 개발 절차�
 ## 앱 계약
 
 - `app.config.json`의 `app` 값으로 `/app/{app}/` 경로에 빌드합니다. 게이트웨이는 정적 파일을 프록시할 때 이 접두사를 유지합니다. 앱 이미지는 nginx 포트 `8080`을 사용하고 `/healthz`에서 200을 반환합니다.
-- 앱의 API 호출은 `apiFetch('api/{api}/...')`를 사용합니다. 클라이언트가 Vite의 `BASE_URL`을 붙이므로 선행 `/`나 앱 접두사를 직접 넣지 않습니다. 사용할 API는 앱 설정과 게이트웨이 레지스트리에 등록해야 합니다.
+- JSON은 `apiFetch('api/{api}/...')`, SDK·스트림·파일은 `createGatewayTransport`를 사용합니다. 두 방식 모두 현재 STAGE·PROD 경로를 계산하므로 선행 `/`나 앱 접두사를 직접 넣지 않습니다. [백엔드 연동 스킬](../apps/starter-template/.github/skills/add-backend-api/SKILL.md)에 따라 기존 웹 연결을 보존하고 API 명세를 확인하세요.
 - 프로필은 `GET /auth/me`, 로그아웃은 `POST /auth/logout` form을 사용합니다. 401 `AUTH_REQUIRED`를 받으면 `safeLoginUrl`로 검증한 `loginUrl`로 최상위 창을 이동하고, 403 `CONSENT_REQUIRED`는 오류 메시지로 표시합니다.
 - 브라우저 앱에는 토큰·시크릿·MSAL·Azure CLI 인증 코드나 쿠키 조작이 필요하지 않습니다. 게이트웨이가 로그인과 API 토큰을 처리합니다. 세부 흐름과 오류 분기는 [게이트웨이 인증 가이드](gateway-authentication-guide.md)를 참고하세요.
 

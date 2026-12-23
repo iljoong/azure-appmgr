@@ -155,6 +155,10 @@ input[type="checkbox"] { accent-color: var(--accent); }
 #promote-dialog h2 { margin: 0 0 .4rem; font-size: 1.1rem; }
 #promote-dialog p { margin: 0 0 1rem; color: var(--muted); font-size: .86rem; }
 .row-actions { white-space: nowrap; }
+#app-filters { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: 0 0 1rem; padding: 0; border: 0; min-width: 0; }
+#app-filters [aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-wash); font-weight: 700; }
+#app-filters input, #app-filters select { padding: .42rem .56rem; min-width: 0; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--white); font-size: .85rem; }
+#app-search { flex: 1 1 14rem; }
 .row-actions .button + .button { margin-inline-start: .3rem; }
 .session-panel { border-top: 1px solid var(--line); margin-top: 1.1rem; padding-top: .8rem; }
 .session-panel summary { cursor: pointer; font-weight: 650; font-size: .9rem; }
