@@ -1,5 +1,7 @@
 # gwctl 고정 ACA와 STAGE/PROD 리비전 교환
 
+> [무중단 전환과 원복](2026-12-24-reversible-revision-routing-design.md)은 앱별 선택 기능이다. 아래 전환 중 503 및 요청 배출 규칙은 기본 `legacy` 및 원복 시 적용된다.
+
 > 후속 설계: [최초 ACA 자동 준비와 웹 우선 동기화](2026-12-21-gwctl-auto-prepare-sync-design.md). 자동 모드의 최초 준비·배포 접수와 설정 동기화는 후속 명세를 따른다.
 
 2026-12-20 · 비운영 검증 전 활성화 금지

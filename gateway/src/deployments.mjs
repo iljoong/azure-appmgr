@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { appFromDeploymentId, canDeactivate, deploymentTargetValid, hasReleaseIdentity, manualDeactivationEnabled } from './deployment-api.mjs'
+import { validDeploymentPolicy } from './registry/validate.mjs'
+import { appFromDeploymentId, automaticCleanupEnabled, canDeactivate, canDeleteDeployment, canDeploy,
+  deploymentTargetValid, firstAutomaticDeployment, hasReleaseIdentity, manualDeactivationEnabled } from './deployment-api.mjs'
 
 const minute = 60_000
 const day = 24 * 60 * minute
@@ -17,11 +19,21 @@ const condition = row => {
   return { etag: row.etag }
 }
 
-export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings, managedApps = new Set(), autoPrepare = false,
+export function createDeployments({ table, blobs, enqueue, getApp, listApps, fenceSettings, policySource = 'env', managedApps = new Set(), autoPrepare = false,
   acaVerified = false, autoDelete = false, manualDeactivate = false, reservedApps = new Set(),
   cleanupApps = new Set(), cleanup = false, now = Date.now, log = () => {} }) {
-  const policy = { managedApps, acaVerified, autoPrepare, autoDelete, manualDeactivate, reservedApps, cleanupApps }
-  const automatic = app => autoPrepare === true && !managedApps.has(app)
+  const registryPolicy = policySource === 'registry'
+  const policy = { policySource, managedApps, acaVerified, autoPrepare, autoDelete, manualDeactivate, reservedApps, cleanupApps }
+  const reserveUpload = app => registryPolicy || (autoPrepare === true && !managedApps.has(app))
+  function checkPolicy(row, current) {
+    const { app, operation } = row
+    if (!canDeploy(policy, app, current) ||
+        (operation === 'deploy' && (row.autoPrepare === true) !== firstAutomaticDeployment(policy, current)) ||
+        (operation === 'delete' && !canDeleteDeployment(policy, current)) ||
+        (operation === 'cleanup' && !automaticCleanupEnabled(policy, current)) ||
+        (operation === 'deactivate' && !manualDeactivationEnabled(policy, app, current)))
+      throw error(403, 'DEPLOYMENT_DISABLED')
+  }
   async function get(app, id) {
     try { return await table.getEntity(app, id) } catch (e) {
       if (e.statusCode === 404 && e.code !== 'TableNotFound') return
@@ -39,11 +51,14 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
       throw e
     }
   }
-  async function enter(app, abort) {
+  async function enter(app, abort, route) {
     const id = `request.${randomUUID()}`
     const key = { partitionKey: app, rowKey: id }
     let deadline = now() + 90_000
-    await table.createEntity({ ...key, startedAt: iso(now()), leaseUntil: iso(deadline + 30_000) })
+    await table.createEntity({ ...key, startedAt: iso(now()), leaseUntil: iso(deadline + 30_000),
+      ...(route && { routingVersion: route.version, generation: route.generation }),
+      ...(route?.revision && { revision: route.revision }),
+      ...(route?.assetRevisions?.length && { assetRevisionsJson: JSON.stringify(route.assetRevisions) }) })
     let timer, renewing, stopped = false
     const renew = async () => {
       const row = await get(app, id)
@@ -59,7 +74,7 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
       if (row) await table.deleteEntity(app, id, condition(row))
     }
     try {
-      if (!await blocked(app) && now() < deadline) {
+      if (!await blocked(app, route) && now() < deadline) {
         timer = setInterval(() => {
           if (now() >= deadline) { clearInterval(timer); abort?.(); return }
           if (!renewing && now() >= deadline - 60_000) {
@@ -77,12 +92,23 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
     await leave()
     return null
   }
-  async function blocked(app) {
+  async function blocked(app, route) {
     const active = await get(app, 'active')
     if (!active) return false
     if (active.reservationUntil) return active.operation === 'delete' && Date.parse(active.reservationUntil) > now()
+    if (active.action === 'policy-import') return false
+    if (active.action === 'route-revision' || active.action === 'route-legacy') {
+      if (route && route.version === active.routingVersion && route.generation === active.generation)
+        log(`routing: ${app} ${active.deploymentId} version=${route.version} replica=${process.env.CONTAINER_APP_REPLICA_NAME ?? process.env.HOSTNAME}`)
+      return false
+    }
     const job = await get(app, active.deploymentId)
-    if (!job || job.operation === 'delete' || job.status === 'linking') return true
+    if (!job || job.operation === 'delete') return true
+    if (job.status === 'linking') {
+      const state = JSON.parse(job.workerStateJson || '{}')
+      return !route?.revision || route.mode === 'legacy' || !['deploy', 'promote', 'rollback'].includes(job.operation) ||
+        state.routingVersion !== route.version || state.generation !== route.generation
+    }
     if (job.status !== 'needsOperator') return false
     const state = JSON.parse(job.workerStateJson || '{}')
     return Boolean(state.switch || state.committing || state.pending === 'switch' || state.pending === 'restore')
@@ -142,15 +168,27 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
     try {
       const current = await getApp(app)
       const uploading = row.operation === 'deploy'
+      const needsGeneration = !run && !uploading && row.operation !== 'refresh'
+      const generationKey = ['promote', 'rollback'].includes(row.operation)
+        ? current?.release?.generation ?? current?.release?.resourceId : current?.release?.generation
       if (!current || !appEtag || appEtag === '*' || current.etag !== appEtag ||
-          (!run && !uploading && (!generation || current.release?.generation !== generation)))
+          (needsGeneration && (!generation || generationKey !== generation)))
         throw error(412, 'RECORD_MODIFIED')
-      if (uploading && (current.app !== app || (row.autoPrepare === true ? current.stage !== 'dev' || current.release : !current.release) ||
+      if (registryPolicy && run && (current.app !== app || (current.release && !validDeploymentPolicy(current.deploymentPolicy))))
+        throw error(409, 'APP_MIGRATION_REQUIRED')
+      if (registryPolicy && !run) checkPolicy(row, current)
+      if (uploading && (current.app !== app || (!registryPolicy && (row.autoPrepare === true ? current.stage !== 'dev' || current.release : !current.release)) ||
           !await deploymentTargetValid(current, getApp)))
         throw error(409, 'APP_MIGRATION_REQUIRED')
-      if (row.operation === 'deactivate' && (!hasReleaseIdentity(current.release) ||
-          !canDeactivate(await inventory(app, generation), JSON.parse(row.targetsJson))))
-        throw error(409, 'REVISION_MISMATCH')
+      if (row.operation === 'deactivate') {
+        const targets = JSON.parse(row.targetsJson)
+        const history = current.release?.assetHistory
+        if (!hasReleaseIdentity(current.release) || !canDeactivate(await inventory(app, generation), targets) ||
+            (history !== undefined && ['prod', 'stage'].some(role => !Array.isArray(history?.[role]) ||
+              history[role].some(entry => !Number.isSafeInteger(entry?.expiresAt) ||
+                (entry.expiresAt > now() && targets.includes(entry.revision))))))
+          throw error(409, 'REVISION_MISMATCH')
+      }
       if (!(Date.parse(lock.reservationUntil) > now())) throw error(409, 'DEPLOYMENT_ACTIVE')
       if (run) {
         const renew = async () => {
@@ -193,15 +231,15 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
     return withReservation({ app, appEtag, deploymentId: `${app}.${randomUUID()}`, operation: 'settings' }, { run })
   }
   async function transition({ app, requesterOid, operation, targetRevision, appEtag, promotionJson, generation, targetsJson }, schedule) {
-    if (operation === 'cleanup' && (!cleanupApps.has(app) || !schedule)) throw error(403, 'DEPLOYMENT_DISABLED')
-    if (operation === 'deactivate' && !manualDeactivationEnabled(policy, app)) throw error(403, 'DEPLOYMENT_DISABLED')
+    if (operation === 'cleanup' && ((!registryPolicy && !cleanupApps.has(app)) || !schedule)) throw error(403, 'DEPLOYMENT_DISABLED')
+    if (!registryPolicy && operation === 'deactivate' && !manualDeactivationEnabled(policy, app)) throw error(403, 'DEPLOYMENT_DISABLED')
     const deploymentId = `${app}.${randomUUID()}`
     const createdAt = iso(now())
     const row = { app, deploymentId, requesterOid, requesterAdmin: !['refresh', 'cleanup'].includes(operation), operation, targetRevision, appEtag,
       ...(operation === 'deactivate' && { targetsJson }),
       ...(generation && { generation }), ...(promotionJson && { promotionJson }), createdAt, ...eventPatch({ eventsJson: '[]' }, 'queued', createdAt) }
     try {
-      if (['cleanup', 'deactivate', 'delete'].includes(operation)) await withReservation(row, { schedule })
+      if (registryPolicy || ['cleanup', 'deactivate', 'delete'].includes(operation)) await withReservation(row, { schedule })
       else await acquire(['create', { ...keys(row), ...row }])
     } catch (e) {
       if (conflict(e)) throw error(409, 'DEPLOYMENT_ACTIVE')
@@ -251,7 +289,7 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
       ...(commit && { commit, tagPrefix: `git-${commit.slice(0, 7)}-` }), ...(cleanup && { cleanupPending: true }) }
     const ticket = uploadMode === 'gateway' ? { uploadMode } : { uploadUrl: await blobs.uploadUrl(blobName, created, Date.parse(expiresAt)) }
     if (uploadMode === 'gateway') row.uploadMode = uploadMode
-    if (automatic(app)) await withReservation({ ...row, ...(firstDeployment && { autoPrepare: true }) })
+    if (reserveUpload(app)) await withReservation({ ...row, ...(firstDeployment && { autoPrepare: true }) })
     else await table.createEntity({ ...keys(row), ...row })
     return { deploymentId, ...ticket, expiresAt }
   }
@@ -294,11 +332,16 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
     const patch = { ...keys(row), ...eventPatch(row, 'queued', iso(now())), sourceSize: props.contentLength, sourceEtag: props.etag }
     try {
       const queue = ['update', patch, 'Merge', condition(row)]
-      if (automatic(row.app)) {
+      if (reserveUpload(row.app)) {
         // Only this upload may convert the expiring reservation into a worker lock.
         const lock = await get(row.app, 'active')
         if (lock?.deploymentId !== row.deploymentId || !(Date.parse(lock.reservationUntil) > now()))
           throw error(409, 'DEPLOYMENT_ACTIVE')
+        if (registryPolicy) {
+          const current = await getApp(row.app)
+          checkPolicy(row, current)
+          if (current.etag !== row.appEtag) throw error(412, 'RECORD_MODIFIED')
+        }
         await table.submitTransaction([
           ['update', { partitionKey: row.app, rowKey: 'active', deploymentId: row.deploymentId }, 'Replace', condition(lock)],
           queue,
@@ -317,6 +360,7 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
   }
   async function reconcileCleanup(app) {
     const [current, last, active] = await Promise.all([getApp(app), get(app, 'cleanup-schedule'), get(app, 'active')])
+    if (registryPolicy && !automaticCleanupEnabled(policy, current)) return
     if (active && !(Date.parse(active.reservationUntil) <= now())) return
     const { generation, change, resourceId } = current?.release ?? {}
     if (!generation || !change || !resourceId || !current.etag || current.etag === '*') return
@@ -363,7 +407,10 @@ export function createDeployments({ table, blobs, enqueue, getApp, fenceSettings
           }
         } catch { log('deployment: reconciliation deferred') }
       }
-      for (const app of cleanupApps) {
+      const candidates = registryPolicy
+        ? (await listApps()).filter(current => automaticCleanupEnabled(policy, current)).map(current => current.app)
+        : cleanupApps
+      for (const app of candidates) {
         try { await reconcileCleanup(app) } catch (e) {
           if (e.code !== 'DEPLOYMENT_ACTIVE') log('deployment: revision cleanup deferred')
         }

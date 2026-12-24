@@ -99,7 +99,55 @@ function limitBytes(maxBodyBytes) {
   })
 }
 
-export function proxyRequest(req, res, { target, rest, search, token, forwarded, maxBodyBytes, timeoutMs = 30_000, rewriteBase, previewApp }) {
+export function isAssetRequest(req, rest) {
+  return req.method === 'GET' && !req.headers['transfer-encoding'] &&
+    (req.headers['content-length'] === undefined || req.headers['content-length'] === '0') &&
+    /^\/app\/[a-z0-9-]+\/assets\/[\w.-]+-[\w-]{8,}\.(js|css)$/.test(rest)
+}
+
+function findAsset(res, url, options, candidates, deadline) {
+  if (res.destroyed || Date.now() >= deadline) return
+  const mime = url.pathname.endsWith('.css') ? /^text\/css(?:\s*;|$)/i : /^(?:application|text)\/(?:javascript|ecmascript)(?:\s*;|$)/i
+  return new Promise(resolve => {
+    const pending = new Set()
+    const finish = result => {
+      clearTimeout(timer)
+      res.off('close', finish)
+      for (const request of pending) request.destroy()
+      pending.clear()
+      resolve(result)
+    }
+    const timer = setTimeout(finish, deadline - Date.now())
+    res.once('close', finish)
+    // The history window admits at most eight revisions. Give each the remaining primary budget.
+    for (const { target, expiresAt } of candidates.slice(0, 8)) {
+      if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) continue
+      let request
+      try {
+        const candidate = new URL(url.pathname + url.search, target)
+        const send = candidate.protocol === 'https:' ? httpsRequest : httpRequest
+        request = send(candidate, options)
+      } catch { continue }
+      pending.add(request)
+      const miss = () => {
+        if (pending.delete(request) && !pending.size) finish()
+      }
+      request.on('error', miss).once('close', miss).once('response', response => {
+        response.on('error', () => response.destroy())
+        if (pending.has(request) && response.statusCode === 200 && mime.test(response.headers['content-type'])) {
+          pending.delete(request)
+          finish(response)
+        } else {
+          response.destroy()
+          miss()
+        }
+      }).end()
+    }
+    if (!pending.size) finish()
+  })
+}
+
+export function proxyRequest(req, res, { target, rest, search, token, forwarded, maxBodyBytes, timeoutMs = 30_000, rewriteBase, previewApp, assetTargets }) {
   return new Promise(resolve => {
     if (maxBodyBytes !== undefined && Number(req.headers['content-length']) > maxBodyBytes) {
       errorResponse(res, 413, 'REQUEST_TOO_LARGE')
@@ -111,22 +159,23 @@ export function proxyRequest(req, res, { target, rest, search, token, forwarded,
     url.search = search
     const send = url.protocol === 'https:' ? httpsRequest : httpRequest
     let settled = false
-    const upstream = send(url, { method: req.method, headers: requestHeaders(req, { token, forwarded }) })
+    const options = { method: req.method, headers: requestHeaders(req, { token, forwarded }) }
+    const deadline = Date.now() + timeoutMs
+    const upstream = send(url, options)
     const timer = setTimeout(() => upstream.destroy(new Error('upstream timeout')), timeoutMs)
 
     const fail = error => {
       clearTimeout(timer)
-      if (settled) return
+      if (settled || res.destroyed) return
       settled = true
       if (error?.code === 'REQUEST_TOO_LARGE') errorResponse(res, 413, 'REQUEST_TOO_LARGE')
       else errorResponse(res, 502, 'UPSTREAM_UNAVAILABLE')
     }
 
-    upstream.on('error', fail)
-    upstream.on('response', response => {
+    const respond = response => {
       clearTimeout(timer)
-      if (settled) {
-        response.resume()
+      if (settled || res.destroyed) {
+        response.destroy()
         return
       }
       settled = true
@@ -134,6 +183,21 @@ export function proxyRequest(req, res, { target, rest, search, token, forwarded,
       // SSE upstreams may send headers long before the first event; pass them on immediately.
       if (String(response.headers['content-type'] ?? '').toLowerCase().startsWith('text/event-stream')) res.flushHeaders()
       pipeline(response, res, () => {})
+    }
+    upstream.on('error', fail)
+    upstream.on('response', async response => {
+      if (!settled && !token && rewriteBase === undefined && assetTargets?.length && isAssetRequest(req, rest) &&
+          (response.statusCode === 404 || (response.statusCode === 200 && /^text\/html/i.test(response.headers['content-type'])))) {
+        clearTimeout(timer)
+        // Keep the original response paused so failed lookups cannot replace it.
+        response.on('error', fail)
+        const asset = await findAsset(res, url, options, assetTargets, deadline)
+        if (asset) {
+          response.destroy()
+          return respond(asset)
+        }
+      }
+      respond(response)
     })
     res.on('close', () => {
       clearTimeout(timer)

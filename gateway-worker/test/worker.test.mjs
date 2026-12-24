@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runDeployment, resultDigest } from '../worker.mjs'
+import { processMessage } from '../job.mjs'
 
 const digest = `sha256:${'a'.repeat(64)}`
 const id = 'demo.12345678-0000-4000-8000-0123456789ab'
@@ -53,6 +54,140 @@ function fixture() {
   }
   return f
 }
+
+test('revision mode pins the routing version without draining live requests on promotion, deploy and rollback', async () => {
+  const f = fixture()
+  await f.execute()
+  f.dev.release.routing = { mode: 'revision', generation: id, version: 2 }
+  f.drain = async () => assert.fail('drained live requests')
+  assert.equal(await f.execute('promote', { promotionJson: JSON.stringify(policy) }), 'succeeded')
+  assert.equal(f.record.workerState.routingVersion, 2)
+  assert.equal(await f.execute(), 'succeeded')
+  assert.equal(await f.execute('promote'), 'succeeded')
+  assert.equal(await f.execute('rollback'), 'succeeded')
+  assert.equal(f.dev.release.routing.version, 2)
+})
+
+test('consecutive switches keep separate ten-minute asset windows without extending older entries', async () => {
+  const f = fixture()
+  await f.execute()
+  f.dev.release.routing = { mode: 'revision', generation: id, version: 2 }
+  await f.execute('promote', { promotionJson: JSON.stringify(policy) })
+  const a = f.dev.release.prodRevision
+  await f.execute()
+  const b = f.dev.release.stageRevision
+  const expiry = Date.parse(f.dev.updatedAt) + 600_000
+  assert.deepEqual(f.dev.release.assetHistory.stage, [{ revision: a, expiresAt: expiry }])
+  await f.execute()
+  const c = f.dev.release.stageRevision
+  assert.deepEqual(f.dev.release.assetHistory.stage.map(i => i.revision), [b, a])
+  assert.equal(f.dev.release.assetHistory.stage[1].expiresAt, expiry)
+  await f.execute('promote')
+  await f.execute()
+  await f.execute('promote')
+  assert.deepEqual(f.dev.release.assetHistory.prod.map(i => i.revision), [c, a])
+  await f.execute('rollback')
+  assert.deepEqual(f.dev.release.assetHistory.prod.map(i => i.revision), [f.dev.release.previousRevision, a])
+  assert.deepEqual(f.dev.release.assetHistory.stage.map(i => i.revision), [c, a, b])
+})
+
+test('a full compatibility window cannot evict live assets on another deployment', async () => {
+  const f = fixture()
+  await f.execute()
+  f.dev.release.routing = { mode: 'revision', generation: id, version: 2 }
+  for (let i = 0; i < 8; i++) assert.equal(await f.execute(), 'succeeded')
+  const old = f.dev.release.stageRevision
+  assert.equal(await f.execute(), 'failed')
+  assert.equal(f.dev.release.stageRevision, old)
+  f.dev.release.assetHistory.stage.at(-1).expiresAt = Date.now()
+  assert.equal(await f.execute(), 'succeeded')
+})
+
+async function interruptedCommit(operation, lostResponse = false, legacy = false) {
+  const f = fixture()
+  const requesterOid = id.slice(5)
+  f.dev.members = [requesterOid]
+  await f.execute()
+  if (!legacy) f.dev.release.routing = { mode: 'revision', generation: id, version: 2 }
+  const history = new Map()
+  f.cloud.automatic = () => false
+  const apps = {
+    getEntity: async (_, key) => {
+      if (key !== app) throw Object.assign(Error(), { statusCode: 404 })
+      const { etag, ...data } = f.dev
+      return { etag, data: JSON.stringify(data) }
+    },
+    updateEntity: async ({ data }, _, { etag }) => {
+      assert.equal(etag, f.dev.etag)
+      f.calls.push('write')
+      Object.assign(f.dev, JSON.parse(data), { etag: etag + 'r' })
+      if (lostResponse) throw Error('response lost')
+      return { etag: f.dev.etag }
+    },
+  }
+  const row = { app, deploymentId: id, status: 'queued', etag: 'v0' }
+  const deployments = {
+    getEntity: async (_, key) => key.startsWith('history.') ? history.get(key) : row,
+    updateEntity: async patch => Object.assign(row, patch, { etag: 'v1' }),
+    createEntity: async entity => { f.calls.push('history'); history.set(entity.rowKey, entity) },
+  }
+  await processMessage({ message: { messageText: id }, apps, deployments, cloud: f.cloud,
+    run: async ({ record, save, drain, ...dependencies }) => Object.assign(f, dependencies) })
+  if (operation === 'rollback') {
+    await f.execute('promote', { requesterOid, promotionJson: JSON.stringify(policy) })
+    await f.execute('deploy', { requesterOid })
+    await f.execute('promote', { requesterOid })
+  }
+  f.calls.length = 0
+  const extra = { requesterOid, ...(operation === 'promote' && { promotionJson: JSON.stringify(policy) }) }
+  if (lostResponse) await f.execute(operation, extra)
+  else {
+    const save = f.save
+    f.save = patch => patch.status === 'succeeded' ? Promise.reject(Error('restart')) : save(patch)
+    await assert.rejects(f.execute(operation, extra), /LEASE_LOST/)
+    f.save = save
+    f.record = JSON.parse(JSON.stringify(f.record))
+  }
+  return { f, history }
+}
+
+test('revision commits recover a lost response or restart without repeating app, history or ACA writes', async () => {
+  for (const operation of ['promote', 'deploy', 'rollback']) {
+    for (const lostResponse of [true, false]) {
+      const { f } = await interruptedCommit(operation, lostResponse)
+      if (!lostResponse) await runDeployment(f)
+      assert.equal(f.record.status, 'succeeded', `${operation}, lostResponse=${lostResponse}`)
+      assert.equal(f.record.workerState.committedEtag, f.dev.etag)
+      assert.equal(f.record.previewUrl, '/app/demo-stage/')
+      if (operation !== 'deploy') assert.equal(f.record.appPath, '/app/demo/')
+      assert.deepEqual(f.calls.filter(c => ['switch', 'restore', 'write', 'history'].includes(c)),
+        operation === 'deploy' ? ['switch', 'write'] : ['switch', 'history', 'write'])
+    }
+  }
+})
+
+test('commit recovery keeps ambiguous evidence and legacy commits on operator hold', async () => {
+  for (const change of [
+    ({ history }) => history.clear(),
+    ({ history }) => { const item = [...history.values()][0]; item.data = JSON.stringify({ ...JSON.parse(item.data), operation: 'rollback' }) },
+    ({ f }) => { f.dev.apis = [] },
+    ({ f }) => { f.dev.release.routing.version++ },
+    ({ f }) => { f.record.workerState.switch = false },
+    ({ f }) => { f.record.workerState.originalChange = 'unrelated' },
+    ({ f }) => { f.aca.marker = 'other' },
+    ({ f }) => { f.aca.traffic[0].weight = 0 },
+    ({ f }) => { f.cloud.revision = async () => ({ ready: true, image: 'other' }) },
+    null,
+  ]) {
+    const context = await interruptedCommit('promote', false, !change)
+    const { f } = context
+    change?.(context)
+    f.calls.length = 0
+    await runDeployment(f)
+    assert.equal(f.record.status, 'needsOperator')
+    assert.deepEqual(f.calls, [])
+  }
+})
 
 test('Git builds pin the matching artifact and publish the same suffix to STAGE', async () => {
   const f = fixture(), tag = `git-85391e0-${run}`
@@ -112,6 +247,15 @@ function automaticFixture() {
   f.first = () => f.execute('deploy', { autoPrepare: true })
   return f
 }
+
+test('first registry release persists the default policy outside the developer draft', async () => {
+  const f = automaticFixture()
+  f.cloud.registryPolicy = true
+  assert.equal(await f.first(), 'succeeded')
+  assert.deepEqual(f.dev.deploymentPolicy, { provisioning: 'automatic', autoCleanup: false })
+  assert.equal(await f.execute(), 'succeeded')
+  assert.equal(f.dev.release.development.deploymentPolicy, undefined)
+})
 
 test('lost PUT response reconciles before build, then same-generation retry, approval and redeployment never recreate', async () => {
   const f = automaticFixture(), build = f.cloud.getRun

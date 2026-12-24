@@ -56,7 +56,8 @@ if (!releaseId) {
 
 const devSessions = createDevSessionStore()
 const deployments = config.deployments
-  ? (await import('./src/deployment-azure.mjs')).createAzureDeployments(config.deployments, log, registry.authoritative.getApp, store.fenceSettings)
+  ? (await import('./src/deployment-azure.mjs')).createAzureDeployments(config.deployments, log,
+    registry.authoritative.getApp, store.fenceSettings, registry.authoritative.listApps)
   : undefined
 // Reuse the durable outbox sweep for post-switch and daily revision cleanup.
 const reconcile = () => deployments?.reconcile().catch(() => log('deployment: reconciliation unavailable'))

@@ -14,6 +14,8 @@ param registryPermissionMode string
 param gatewayPrincipalId string
 param gatewayAppName string
 param appsResourceGroupName string = ''
+@allowed(['env', 'registry'])
+param deploymentPolicySource string = 'env'
 param deploymentManagedApps string = ''
 param deploymentAutoPrepare bool = false
 param deploymentAutoDelete bool = false
@@ -130,6 +132,7 @@ module platform 'deployment-platform.bicep' = {
     workerImage: workerImage
     gatewayAppName: gatewayAppName
     appsResourceGroupName: appsResourceGroupName
+    deploymentPolicySource: deploymentPolicySource
     deploymentManagedApps: deploymentManagedApps
     deploymentAutoPrepare: deploymentAutoPrepare
     deploymentAutoDelete: deploymentAutoDelete

@@ -39,13 +39,16 @@ export function projectDevelopment(app) {
   }
 }
 
-export const isManagedApp = (app, deployments) => Boolean(app?.release || deployments?.managedApps?.has(app?.app))
+export const isManagedApp = (app, deployments) => Boolean(app?.release || (deployments?.policySource === 'registry'
+  ? app?.stage === 'dev' && !app.staticUpstream && app.deploymentPolicy
+  : deployments?.managedApps?.has(app?.app)))
 
 const unavailable = () => Object.assign(new Error('registry unavailable'), { code: 'REGISTRY_UNAVAILABLE' })
 export const serializeStoredApp = app => ({ ...app, staticUpstream: app.staticUpstream?.href ?? null })
 export function serializeApp(app) {
   const result = serializeStoredApp(app)
   delete result.release
+  delete result.deploymentPolicy
   result.members = app.members.map(memberLabel).filter(Boolean)
   return result
 }

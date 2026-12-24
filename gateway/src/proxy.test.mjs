@@ -13,7 +13,7 @@ async function listen(server) {
 const publicOrigin = new URL('https://gw.example.io')
 
 // The front server dispatches like the gateway: parseAppPath, then static or api proxying.
-async function withServers(upstreamHandler, run, { timeoutMs, maxBodyBytes, basePath = '', previewApp } = {}) {
+async function withServers(upstreamHandler, run, { timeoutMs, maxBodyBytes, basePath = '', previewApp, assetTargets } = {}) {
   const upstream = createServer(upstreamHandler)
   const upstreamUrl = await listen(upstream)
   const target = new URL(upstreamUrl + basePath)
@@ -23,7 +23,7 @@ async function withServers(upstreamHandler, run, { timeoutMs, maxBodyBytes, base
     if (parsed.kind === 'api') {
       await proxyRequest(req, res, { target, rest: parsed.rest, search: url.search, token: 'tok', maxBodyBytes, timeoutMs, rewriteBase: `/app/${parsed.app}/api/${parsed.api}` })
     } else {
-      await proxyRequest(req, res, { target, rest: parsed.rest, search: url.search, forwarded: { prefix: `/app/${parsed.app}`, publicOrigin }, maxBodyBytes, timeoutMs, previewApp })
+      await proxyRequest(req, res, { target, rest: parsed.rest, search: url.search, forwarded: { prefix: `/app/${parsed.app}`, publicOrigin }, maxBodyBytes, timeoutMs, previewApp, assetTargets })
     }
   })
   const frontUrl = await listen(front)
@@ -36,6 +36,96 @@ async function withServers(upstreamHandler, run, { timeoutMs, maxBodyBytes, base
     upstream.close()
   }
 }
+
+test('only a missing hashed GET asset can use the previous bundle, never an API or POST', async () => {
+  const paths = []
+  const old = createServer((req, res) => { paths.push(req.url); res.writeHead(200, { 'content-type': 'text/javascript' }); res.end('bundle') })
+  const assetTarget = new URL(await listen(old))
+  try {
+    await withServers((req, res) => { res.writeHead(404); res.end() }, async front => {
+      const path = '/app/demo/assets/index-A1234bcD.js'
+      assert.equal(await (await fetch(front + path)).text(), 'bundle')
+      for (const [url, method] of [[path, 'POST'], ['/app/demo/main.js', 'GET'], ['/app/demo/api/a/assets/index-A1234bcD.js', 'GET']])
+        assert.equal((await fetch(front + url, { method })).status, 404)
+      assert.deepEqual(paths, [path])
+    }, { assetTargets: [{ target: assetTarget, expiresAt: Date.now() + 60_000 }] })
+  } finally { old.close() }
+})
+
+test('asset search skips HTML and failed candidates, preserving the current response on exhaustion', async t => {
+  const paths = []
+  const servers = [
+    createServer((req, res) => res.destroy()),
+    createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('old page') }),
+    createServer((req, res) => {
+      paths.push(req.url)
+      res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' })
+      res.end('old css')
+    }),
+  ]
+  t.after(() => servers.forEach(server => server.close()))
+  const assetTargets = await Promise.all(servers.map(async server => ({ target: new URL(await listen(server)), expiresAt: Date.now() + 60_000 })))
+  await withServers((req, res) => { res.writeHead(404); res.end('missing') }, async front => {
+    const base = '/app/demo-stage/assets/app-12345678'
+    assert.equal(await (await fetch(front + base + '.css?v=1')).text(), 'old css')
+    const miss = await fetch(front + base + '.js')
+    assert.equal(miss.status, 404)
+    assert.equal(await miss.text(), 'missing')
+    assetTargets.at(-1).expiresAt = Date.now()
+    assert.equal((await fetch(front + base + '.css')).status, 404)
+    assert.deepEqual(paths, [base + '.css?v=1', base + '.js'])
+  }, { assetTargets })
+})
+
+test('a cold eighth candidate wins concurrently and cancels stalled lookups', async t => {
+  let stalled = 0
+  const slow = createServer((req, res) => { stalled++; res.on('close', () => stalled--) })
+  const old = createServer((req, res) => setTimeout(() => {
+    res.writeHead(200, { 'content-type': 'text/javascript' })
+    res.end('cold bundle')
+  }, 650))
+  t.after(() => { slow.closeAllConnections(); slow.close(); old.close() })
+  const expiresAt = Date.now() + 60_000
+  const assetTargets = Array(7).fill({ target: new URL(await listen(slow)), expiresAt })
+  assetTargets.push({ target: new URL(await listen(old)), expiresAt })
+  await withServers((req, res) => { res.writeHead(404); res.end('primary') }, async front => {
+    const response = await fetch(front + '/app/demo/assets/main-12345678.js')
+    assert.equal(await response.text(), 'cold bundle')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(stalled, 0)
+  }, { assetTargets, timeoutMs: 1600 })
+})
+
+test('client disconnect cancels all outstanding asset requests', { timeout: 3000 }, async t => {
+  const closed = []
+  const started = Promise.withResolvers()
+  const old = createServer((req, res) => {
+    closed.push(once(res, 'close'))
+    if (closed.length === 2) started.resolve()
+  })
+  t.after(() => { old.closeAllConnections(); old.close() })
+  const candidate = { target: new URL(await listen(old)), expiresAt: Date.now() + 60_000 }
+  await withServers((req, res) => { res.writeHead(404); res.end('missing') }, async front => {
+    const client = request(front + '/app/demo/assets/main-12345678.js')
+    client.on('error', () => {}).end()
+    await started.promise
+    client.destroy()
+    await Promise.all(closed)
+  }, { assetTargets: [candidate, candidate] })
+})
+
+test('a stalled fallback cannot replace or indefinitely delay the primary miss', async t => {
+  let attempts = 0
+  const stale = createServer(() => { attempts++ })
+  const target = new URL(await listen(stale))
+  t.after(() => { stale.closeAllConnections(); stale.close() })
+  await withServers((req, res) => { res.writeHead(404); res.end('primary') }, async front => {
+    const response = await fetch(front + '/app/demo/assets/main-12345678.js', { signal: AbortSignal.timeout(3000) })
+    assert.equal(response.status, 404)
+    assert.equal(await response.text(), 'primary')
+    assert.equal(attempts, 1)
+  }, { assetTargets: [{ target, expiresAt: Date.now() + 60_000 }], timeoutMs: 150 })
+})
 
 test('parses app paths', () => {
   assert.deepEqual(parseAppPath('/app/todos'), { app: 'todos', redirect: '/app/todos/' })

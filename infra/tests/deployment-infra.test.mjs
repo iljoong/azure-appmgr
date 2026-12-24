@@ -27,6 +27,18 @@ test('new installs opt no apps into deployment or unverified ACA writes', () => 
   }
 })
 
+test('registry mode removes both runtime app lists without changing scoped RBAC inputs', { skip }, () => {
+  const platform = module(build('deployment'), 'deployment-platform').properties
+  assert.equal(platform.parameters.deploymentPolicySource.value, "[parameters('deploymentPolicySource')]")
+  for (const template of [build('gateway'), platform.template]) {
+    assert.equal(template.parameters.deploymentPolicySource.defaultValue, 'env')
+    assert.deepEqual(template.parameters.deploymentPolicySource.allowedValues, ['env', 'registry'])
+    const env = JSON.stringify(resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env)
+    assert.match(env, /DEPLOYMENT_POLICY_SOURCE/)
+    assert.match(env, /deploymentPolicySource.*'env'.*DEPLOYMENT_MANAGED_APPS.*DEPLOYMENT_CLEANUP_APPS/)
+  }
+})
+
 test('automatic mode requires isolated verified targets and a Worker-only bootstrap digest', { skip }, () => {
   const deployment = build('deployment')
   const platform = module(deployment, 'deployment-platform').properties
@@ -214,8 +226,7 @@ test('worker ARM target and ACA role use the same selected resource group', { sk
   assert.match(group.parameters.appsResourceGroupName.value, /appsGroupName/)
   assert.match(JSON.stringify(group.template.variables), /appsResourceGroupName.*fail\(/)
   const worker = resource(platform, r => r.type === 'Microsoft.App/jobs')
-  const target = worker.properties.template.containers[0].env.find(item => item.name === 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID')
-  assert.match(target.value, /outputs.groupId.value/)
+  assert.match(worker.properties.template.containers[0].env, /'DEPLOYMENT_APPS_RESOURCE_GROUP_ID', 'value', reference\([^}]+appmgr-group-[^']*'.*?\.outputs\.groupId\.value\)/)
   const writer = resource(group.template, r => r.type === 'Microsoft.Authorization/roleDefinitions')
   assert.deepEqual(writer.properties.assignableScopes, [group.template.outputs.groupId.value])
   assert.deepEqual(writer.properties.permissions[0].actions.sort(), [

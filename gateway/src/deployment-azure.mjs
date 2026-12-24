@@ -50,17 +50,17 @@ export function createDeploymentBlobs(service, containerName) {
   }
 }
 
-export function createAzureDeployments(config, log, getApp, fenceSettings) {
+export function createAzureDeployments(config, log, getApp, fenceSettings, listApps) {
   const credential = new ManagedIdentityCredential({ clientId: config.clientId })
   const endpoint = new URL(config.containerUrl)
   const blobs = createDeploymentBlobs(new BlobServiceClient(endpoint.origin, credential), endpoint.pathname.slice(1))
   const table = new TableClient(config.tableEndpoint, config.tableName, credential)
   const queue = new QueueClient(config.queueUrl, credential)
-  const { managedApps, acaVerified, autoPrepare, autoDelete, manualDeactivate, reservedApps } = config
-  const service = createDeployments({ table, blobs, getApp, fenceSettings, enqueue: id => queue.sendMessage(id), cleanup: true, log,
-    managedApps, acaVerified, autoPrepare, autoDelete, manualDeactivate, reservedApps,
+  const { managedApps, acaVerified, autoPrepare, autoDelete, manualDeactivate, reservedApps, policySource } = config
+  const service = createDeployments({ table, blobs, getApp, listApps, fenceSettings, enqueue: id => queue.sendMessage(id), cleanup: true, log,
+    policySource, managedApps, acaVerified, autoPrepare, autoDelete, manualDeactivate, reservedApps,
     cleanupApps: acaVerified === true ? config.cleanupApps : undefined })
-  if (acaVerified === true && (managedApps.size || autoPrepare)) {
+  if (acaVerified === true && (policySource === 'registry' || managedApps.size || autoPrepare)) {
     let running = false
     service.submitPendingBuild = async () => {
       if (running) return

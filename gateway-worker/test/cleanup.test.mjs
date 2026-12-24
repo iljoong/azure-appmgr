@@ -34,6 +34,19 @@ function setup() {
   return { options, observe, release, remote, revisions, writes, record }
 }
 
+test('asset windows override stale manual eligibility and postpone the cleanup clock', async () => {
+  const { observe, options, writes, release } = setup()
+  await observe()
+  release.assetHistory = { prod: [{ revision: 'demo--old', expiresAt: start + 600_000 }],
+    stage: [{ revision: 'demo--extra', expiresAt: start + 600_000 }] }
+  await job.deactivateRevisions({ ...options, now: () => start })
+  assert.deepEqual(writes, [])
+  const items = await observe()
+  assert.equal(items['demo--old'].canDeactivate, false)
+  assert.equal(items['demo--extra'].eligibleAt, null)
+  assert.equal((await observe(start + 600_000))['demo--old'].eligibleAt, '2026-12-21T12:10:00.000Z')
+})
+
 test('inventory starts a generation-specific 24h clock only while unprotected; bootstrap needs no delay after approval', async () => {
   const { observe, remote, release } = setup()
   let items = await observe()

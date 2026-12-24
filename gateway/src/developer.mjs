@@ -66,7 +66,10 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
   const { id, name, allow } = route
   const policy = developerPolicy(caller)
   const { actor, user, delegated } = policy
-  const reads = delegated || deployments?.managedApps?.size || deployments?.autoPrepare ? registry.authoritative : registry
+  const registryPolicy = deployments?.policySource === 'registry'
+  const deploymentInfo = row => !delegated && registryPolicy && row.deploymentPolicy && isManagedApp(row, deployments)
+    ? { deploymentInfo: { ...row.deploymentPolicy, routing: row.release?.routing?.mode ?? 'legacy' } } : {}
+  const reads = delegated || registryPolicy || deployments?.managedApps?.size || deployments?.autoPrepare ? registry.authoritative : registry
   const self = memberForUser(user)
   if (!delegated && !isDeveloper(user)) return fail(res, 403, 'DEVELOPER_REQUIRED')
   if (route.deployment) return handleDeployment(req, res, route, { user, registry, deployments })
@@ -96,7 +99,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
         const alias = `${row.app}-stage`
         const available = managed ? row.release?.stageUpstream && !names.has(alias) : row.staticUpstream
         const previewPath = available && dev.enabled ? `/app/${managed ? alias : row.app}/` : null
-        result.push({ ...serializeDevelopment(dev, managed), previewPath })
+        result.push({ ...serializeDevelopment(dev, managed), ...deploymentInfo(row), previewPath })
       }
       return json(res, 200, result)
     }
@@ -107,7 +110,8 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
         setTarget(body.app)
       }
       if (Object.hasOwn(body, 'release')) return fail(res, 400, 'INVALID_APP', { field: 'release' })
-      if (deployments?.managedApps?.has(body.app)) {
+      if (Object.hasOwn(body, 'deploymentPolicy')) return fail(res, 400, 'INVALID_APP', { field: 'deploymentPolicy' })
+      if (!registryPolicy && deployments?.managedApps?.has(body.app)) {
         if (await deployments.blocked?.(body.app)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
         if (body.staticUpstream != null) return fail(res, 400, 'INVALID_APP', { field: 'staticUpstream' })
         if (await registry.authoritative.getApp(`${body.app}-stage`)) return fail(res, 409, 'APP_EXISTS')
@@ -126,9 +130,9 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
     if (name && (!existing || !policy.canManage(existing))) return fail(res, 404, 'NOT_FOUND')
     const managed = isManagedApp(row, deployments)
     if (id === 'list-revisions' || id === 'refresh-revisions') {
-      if (!managed || !canDeploy(deployments, name)) return fail(res, 404, 'NOT_FOUND')
+      if (!managed || !canDeploy(deployments, name, row)) return fail(res, 404, 'NOT_FOUND')
       const cleanupEnabled = !delegated && isAdmin(user) && guid.test(user.oid) &&
-        hasReleaseIdentity(row.release) && manualDeactivationEnabled(deployments, name)
+        hasReleaseIdentity(row.release) && manualDeactivationEnabled(deployments, name, row)
       if (!row.release) return json(res, id === 'list-revisions' ? 200 : 202, { status: 'empty', observedAt: null, items: [], cleanupEnabled })
       if (id === 'list-revisions') {
         const snapshot = await deployments.revisions(name, row.release.generation ?? row.release.resourceId)
@@ -147,6 +151,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
         input.staticUpstream = row.staticUpstream?.href ?? null
         input.release = row.release
       }
+      if (row.deploymentPolicy) input.deploymentPolicy = row.deploymentPolicy
       const write = () => registry.updateApp(input, actor, row.etag)
       return projectDevelopment(await saveAppSettings(deployments, row, row.etag, write))
     }
@@ -169,7 +174,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
       audit(name)
       return send(res, 204)
     }
-    if (id === 'get-app') return json(res, 200, serializeDevelopment(existing, managed), { ETag: existing.etag })
+    if (id === 'get-app') return json(res, 200, { ...serializeDevelopment(existing, managed), ...deploymentInfo(row) }, { ETag: existing.etag })
 
     if (id === 'patch-dev-app') {
       const etag = ifMatch(req)
@@ -189,6 +194,7 @@ export async function handleDeveloper(req, res, route, { caller, registry, devSe
     }
     if (id === 'put-dev-app') {
       const body = await readJson(req)
+      if (Object.hasOwn(body, 'deploymentPolicy')) return fail(res, 400, 'INVALID_APP', { field: 'deploymentPolicy' })
       if (Object.hasOwn(body, 'release')) return fail(res, 400, 'INVALID_APP', { field: 'release' })
       if (managed && body.staticUpstream != null) return fail(res, 400, 'INVALID_APP', { field: 'staticUpstream' })
       if (body.app !== undefined && body.app !== name) return fail(res, 400, 'NAME_MISMATCH', { field: 'app' })

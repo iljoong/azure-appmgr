@@ -42,6 +42,7 @@ export function developerPage(user) {
           <section class="form-group">
             <h3>연결 설정</h3>
             <label class="field"><span>앱 주소 (static upstream)</span><input type="url" name="staticUpstream" placeholder="https://app.internal.example.com"><small>앱 배포 전에는 비워둘 수 있습니다.</small></label>
+            <p id="deployment-info" hidden></p>
             <fieldset><legend>연결할 API</legend><div class="api-options" id="api-options"></div></fieldset>
           </section>
         </fieldset>

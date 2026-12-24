@@ -109,6 +109,8 @@ function parseManagement(env) {
 }
 
 function parseDeployments(env, registry) {
+  const policySource = env.DEPLOYMENT_POLICY_SOURCE?.trim() || 'env'
+  if (!['env', 'registry'].includes(policySource)) fail('Invalid DEPLOYMENT_POLICY_SOURCE.')
   const flag = env.DEPLOYMENTS_ENABLED?.trim() || 'false'
   if (flag === 'false') return
   if (flag !== 'true') fail('DEPLOYMENTS_ENABLED must be true or false.')
@@ -132,7 +134,7 @@ function parseDeployments(env, registry) {
   const task = env.DEPLOYMENT_ACR_TASK_ID, location = env.DEPLOYMENT_ACR_LOCATION
   if ((task || location) && (!/^\/subscriptions\/[a-f0-9-]{36}\/resourceGroups\/[\w().-]+\/providers\/Microsoft\.ContainerRegistry\/registries\/[a-z0-9]{5,50}\/tasks\/[\w-]+$/i.test(task) ||
     !location || !/^[a-z0-9]+$/.test(location))) fail('Invalid Gateway build Task or location.')
-  const managed = env.DEPLOYMENT_MANAGED_APPS?.trim()
+  const managed = policySource === 'env' && env.DEPLOYMENT_MANAGED_APPS?.trim()
   const names = managed ? managed.split(',').map(name => name.trim()) : []
   if (names.some(name => !/^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) ||
     name.endsWith('-stage') || name === 'ikgw-build-input')) fail('Invalid DEPLOYMENT_MANAGED_APPS.')
@@ -157,11 +159,11 @@ function parseDeployments(env, registry) {
   for (const name of reservedApps) {
     if (!/^[a-z0-9][a-z0-9._/-]*$/.test(name) || managedApps.has(name)) fail('Invalid DEPLOYMENT_RESERVED_APPS.')
   }
-  const cleanup = env.DEPLOYMENT_CLEANUP_APPS?.trim()
+  const cleanup = policySource === 'env' && env.DEPLOYMENT_CLEANUP_APPS?.trim()
   const cleanupApps = new Set(cleanup ? cleanup.split(',').map(name => name.trim()) : [])
   for (const name of cleanupApps) if (!managedApps.has(name)) fail('Invalid DEPLOYMENT_CLEANUP_APPS.')
-  if (acaVerified && (managedApps.size || autoPrepare) && !task) fail('Managed deployments require a fixed Gateway build Task.')
-  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, managedApps, cleanupApps, acaVerified, autoPrepare, autoDelete, reservedApps,
+  if (acaVerified && (policySource === 'registry' || managedApps.size || autoPrepare) && !task) fail('Managed deployments require a fixed Gateway build Task.')
+  return { tableEndpoint: registry.tableEndpoint, tableName, clientId, queueUrl, task, location, policySource, managedApps, cleanupApps, acaVerified, autoPrepare, autoDelete, reservedApps,
     manualDeactivate, containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
 }
 

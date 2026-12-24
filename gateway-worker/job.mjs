@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { TableClient } from '@azure/data-tables'
 import { ManagedIdentityCredential } from '@azure/identity'
 import { QueueClient } from '@azure/storage-queue'
 import { createAzureCloud } from './azure.mjs'
-import { drain, restorePrevious } from './maintenance.mjs'
+import { drain, protectedAssets, restorePrevious } from './maintenance.mjs'
 import { fail, matchesRelease, runDeployment, terminal, validDigest, validId } from './worker.mjs'
 
 const seconds = 120
@@ -17,6 +18,24 @@ async function optional(table, pk, rk) {
     if (e.statusCode === 404 && e.code !== 'TableNotFound') return null
     throw e
   }
+}
+
+export async function readPolicy(apps, record) {
+  const { app, operation, workerState } = record
+  const entity = await optional(apps, 'v1', app)
+  if (!entity && operation === 'delete' && workerState?.removed && workerState.deploymentPolicy)
+    return { ...workerState.deploymentPolicy, app }
+  const row = entity && JSON.parse(entity.data)
+  if (row?.app !== app || !concrete(entity.etag) ||
+      (entity.etag !== record.appEtag && !(workerState?.committing && workerState.routingVersion))) throw fail('TARGET_CHANGED')
+  const policy = row.deploymentPolicy
+  if (!row.release && (operation !== 'deploy' || row.stage !== 'dev' || row.staticUpstream != null))
+    throw fail('APP_NOT_AUTHORIZED')
+  if (policy === undefined && !row.release && record.autoPrepare === true)
+    return { app, provisioning: 'automatic', autoCleanup: false }
+  if (!policy || Object.keys(policy).length !== 2 || !['automatic', 'manual'].includes(policy.provisioning) ||
+      typeof policy.autoCleanup !== 'boolean') throw fail('APP_NOT_AUTHORIZED')
+  return { ...policy, app, ...(policy.provisioning === 'manual' && row.release?.cleanupAuthorized === true && { cleanupAuthorized: true }) }
 }
 
 export function bootstrapStore(deployments, record, guard) {
@@ -46,13 +65,18 @@ export function bootstrapStore(deployments, record, guard) {
 
 export async function currentApp(apps, r, cloud) {
   const entity = await optional(apps, 'v1', r.app)
+  if (entity?.etag !== r.appEtag) throw fail('APP_NOT_AUTHORIZED')
+  return authorizedApp(apps, r, cloud, entity)
+}
+
+async function authorizedApp(apps, r, cloud, entity) {
   const app = entity && JSON.parse(entity.data)
   const members = app?.stage === 'dev' ? app.members : app?.release?.development?.members
   if (typeof r.requesterOid !== 'string') throw fail('APP_NOT_AUTHORIZED')
   const authorized = r.operation === 'deploy'
     ? Array.isArray(members) && members.some(m => (typeof m === 'string' ? m : m?.oid)?.toLowerCase() === r.requesterOid.toLowerCase())
     : ['promote', 'rollback'].includes(r.operation) && r.requesterAdmin === true && typeof r.targetRevision === 'string' && r.targetRevision
-  if (!app || !['dev', 'live'].includes(app.stage) || app.app !== r.app || !concrete(entity.etag) || entity.etag !== r.appEtag ||
+  if (!app || !['dev', 'live'].includes(app.stage) || app.app !== r.app || !concrete(entity.etag) ||
     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(r.requesterOid) || !authorized)
     throw fail('APP_NOT_AUTHORIZED')
   if (cloud) {
@@ -64,6 +88,12 @@ export async function currentApp(apps, r, cloud) {
       throw fail('APP_NOT_AUTHORIZED')
   }
   return { ...app, etag: entity.etag }
+}
+
+function transitionHistory(r, release, at) {
+  const { historyId, generation, resourceId, prodRevision, prodDigest, previousRevision, previousDigest, previousSettings } = release
+  return { historyId, generation, resourceId, prodRevision, prodDigest, previousRevision,
+    previousDigest, previousSettings, operation: r.operation, requesterOid: r.requesterOid, at }
 }
 
 async function discardInventory(deployments, app, inventory) {
@@ -143,10 +173,12 @@ async function observeRevisions({ record, cloud, release, prior, previous, etag,
       (i.active && (!i.createdAt || !['Provisioned', 'Failed', 'ProvisioningFailed'].includes(i.provisioningState) ||
         (!wakingRoute(i) && !['Running', 'RunningAtMaxScale', 'ScaledToZero', 'Failed', 'ActivationFailed'].includes(i.runningState)))) ||
       (!i.active && before.traffic.some(t => t.revisionName === i.name)))
-  const observedAt = new Date(now()).toISOString()
+  const observed = now()
+  const observedAt = new Date(observed).toISOString()
+  const assets = protectedAssets(release, observed)
   const reuse = previous?.status !== 'stale' || previous.protectionKey === key
   for (const item of items) {
-    item.protectedReason = protection(item, release, before, unsafe)
+    item.protectedReason = assets.has(item.name) ? '이전 번들 자산 호환 기간' : protection(item, release, before, unsafe)
     item.canDeactivate = !item.protectedReason
     const old = reuse && prior.get(item.name)
     const since = old?.canDeactivate && old.createdAt === item.createdAt && old.digest === item.digest &&
@@ -282,7 +314,8 @@ export async function deleteManagedApp({ record, apps, deployments, cloud, guard
       await read()
     }
     await guard()
-    await save({ status: 'deploying', workerState: { removed: true, ...bootstrap } })
+    await save({ status: 'deploying', workerState: { removed: true, ...bootstrap,
+      ...(cloud.registryPolicy && { deploymentPolicy: { provisioning: automatic ? 'automatic' : 'manual', autoCleanup: false } }) } })
   }
   if (release) {
     await read()
@@ -365,6 +398,7 @@ export async function deactivateRevisions({ record, apps, deployments, cloud, gu
       current = name
       if (state.pending && state.pending !== name) throw fail('TARGET_CHANGED')
       if (!state.pending && active(name, initial)) {
+        if ((await read()).routing) await drain(deployments, app, guard, 1, { revision: name })
         state.pending = name
         await checkpoint()
         if (active(name, await observe())) {
@@ -395,7 +429,7 @@ export async function deactivateRevisions({ record, apps, deployments, cloud, gu
   await save({ status, ...(errorCode && { errorCode }), workerState: state })
 }
 
-export async function processMessage({ queue, message, deployments, apps, cloud, credential, endpoint, run = runDeployment }) {
+export async function processMessage({ queue, message, deployments, apps, cloud, cloudForRecord, credential, endpoint, run = runDeployment }) {
   const id = message.messageText, app = id?.split('.')[0]
   let receipt = message.popReceipt
   const ack = () => queue.deleteMessage(message.messageId, receipt)
@@ -474,6 +508,14 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
     }
   }
   try {
+    if (cloudForRecord) {
+      try { cloud = await cloudForRecord(record) } catch (error) {
+        if (!error.safeCode) throw error
+        await save({ status: record.status === 'queued' ? 'failed' : 'needsOperator',
+          errorCode: error.safeCode, workerState: record.workerState })
+        return ack()
+      }
+    }
     if (record.operation === 'delete') {
       await drain(deployments, app, guard)
       await deleteManagedApp({ record, apps, deployments, cloud, guard, save })
@@ -487,20 +529,29 @@ export async function processMessage({ queue, message, deployments, apps, cloud,
         const current = await currentApp(apps, r, cloud)
         return r.operation === 'rollback' ? restorePrevious(deployments, current) : current
       },
+      readCommitted: async r => {
+        const entity = await optional(apps, 'v1', app)
+        const current = await authorizedApp(apps, r, cloud, entity)
+        if (r.operation !== 'deploy') {
+          const history = await deployments.getEntity(app, `history.${r.deploymentId}`)
+          if (current.release?.historyId !== r.deploymentId ||
+            !isDeepStrictEqual(JSON.parse(history.data), transitionHistory(r, current.release, current.updatedAt)))
+            throw fail('HISTORY_MISMATCH')
+        }
+        return current
+      },
       commit: async (r, delta) => {
         const { etag, ...current } = await currentApp(apps, r, cloud)
         await guard()
         if (r.operation === 'promote' || r.operation === 'rollback') {
           const release = delta.release
           release.historyId = r.deploymentId
-          const { historyId, generation, resourceId, prodRevision, prodDigest, previousRevision, previousDigest, previousSettings } = release
-          await deployments.createEntity({ partitionKey: app, rowKey: `history.${historyId}`,
-            data: JSON.stringify({ historyId, generation, resourceId, prodRevision, prodDigest, previousRevision,
-              previousDigest, previousSettings, operation: r.operation, requesterOid: r.requesterOid, at: new Date().toISOString() }) })
+          await deployments.createEntity({ partitionKey: app, rowKey: `history.${release.historyId}`,
+            data: JSON.stringify(transitionHistory(r, release, delta.updatedAt ?? new Date().toISOString())) })
           await guard()
         }
         const changed = await apps.updateEntity({ partitionKey: 'v1', rowKey: app, data: JSON.stringify({
-          ...current, ...delta, updatedAt: new Date().toISOString(), updatedBy: r.requesterOid,
+          ...current, ...delta, updatedAt: delta.updatedAt ?? new Date().toISOString(), updatedBy: r.requesterOid,
         }) }, 'Merge', { etag })
         return changed.etag
       },
@@ -543,9 +594,14 @@ export async function main(env = process.env) {
   const tableOptions = { retryOptions: { maxRetries: 0 } }
   const deployments = new TableClient(endpoint, tableName, credential, tableOptions)
   const apps = new TableClient(endpoint, 'apps', credential, tableOptions)
-  const cloud = createAzureCloud({ env, credential })
+  const registry = env.DEPLOYMENT_POLICY_SOURCE === 'registry'
+  const cloud = registry ? undefined : createAzureCloud({ env, credential })
+  const cloudForRecord = registry ? async record => createAzureCloud({
+    env, credential, policy: await readPolicy(apps, record),
+    verifyPolicy: async policy => isDeepStrictEqual(policy, await readPolicy(apps, record)),
+  }) : undefined
   const [message] = (await queue.receiveMessages({ numberOfMessages: 1, visibilityTimeout: seconds })).receivedMessageItems
-  if (message) await processMessage({ queue, message, deployments, apps, cloud, credential, endpoint })
+  if (message) await processMessage({ queue, message, deployments, apps, cloud, cloudForRecord, credential, endpoint })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

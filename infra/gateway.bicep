@@ -23,6 +23,8 @@ param managementCliClientId string = ''
 param deploymentEndpoints { queueUrl: string, uploadContainerUrl: string }?
 @description('Fixed Task for Gateway-submitted builds. Required to enable deployment endpoints.')
 param gatewayBuild { taskId: string, location: string }?
+@allowed(['env', 'registry'])
+param deploymentPolicySource string = 'env'
 param deploymentManagedApps string = ''
 param deploymentAutoPrepare bool = false
 param deploymentAutoDelete bool = false
@@ -145,12 +147,15 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
               { name: 'DEPLOYMENT_UPLOAD_CONTAINER_URL', value: deploymentEndpoints!.uploadContainerUrl }
               { name: 'DEPLOYMENT_ACR_TASK_ID', value: gatewayBuild!.taskId }
               { name: 'DEPLOYMENT_ACR_LOCATION', value: gatewayBuild!.location }
-              { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+              { name: 'DEPLOYMENT_POLICY_SOURCE', value: deploymentPolicySource }
+              ...(deploymentPolicySource == 'env' ? [
+                { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+                { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
+              ] : [])
               { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
               { name: 'DEPLOYMENT_AUTO_DELETE', value: deploymentAutoDelete ? 'true' : 'false' }
               { name: 'DEPLOYMENT_MANUAL_DEACTIVATE', value: deploymentManualDeactivate ? 'true' : 'false' }
               { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
-              { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
               { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
               { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
             ] : [])

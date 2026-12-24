@@ -7,6 +7,18 @@ const app = 'demo', requesterOid = '12345678-0000-4000-8000-0123456789ab'
 const record = { app, requesterOid, deploymentId: `${app}.${requesterOid}`, requesterAdmin: true, operation: 'deploy', appEtag: 'etag' }
 const registry = obj => ({ getEntity: async () => ({ etag: 'etag', data: JSON.stringify({ app, stage: 'dev', ...obj }) }) })
 
+test('registry policy defaults only for a first automatic deploy and rejects stale or unmigrated releases', async () => {
+  const first = { ...record, autoPrepare: true }
+  const policy = { provisioning: 'automatic', autoCleanup: false }
+  assert.deepEqual(await job.readPolicy(registry({}), first), { app, ...policy })
+  await assert.rejects(job.readPolicy(registry({ staticUpstream: 'https://direct' }), first))
+  await assert.rejects(job.readPolicy(registry({ release: {} }), record))
+  const rows = registry({ release: { generation: 'g' }, deploymentPolicy: policy })
+  assert.deepEqual(await job.readPolicy(rows, record), { app, ...policy })
+  await assert.rejects(job.readPolicy(rows, { ...record, appEtag: 'changed' }))
+  await assert.rejects(job.readPolicy(registry({ deploymentPolicy: { ...policy, app: 'other' } }), first))
+})
+
 test('automatic reauthorization checks marker, alias, direct upstream and release before allowing live promotion', async () => {
   const cloud = { automatic: () => true, targetId: () => 'resource' }
   const row = { members: [requesterOid] }

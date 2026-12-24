@@ -7,13 +7,47 @@ import { developerRoute, handleDeveloper } from './developer.mjs'
 import { permitsDelegated } from './management-policy.mjs'
 import { safeReturnTo } from './auth.mjs'
 import { handlePairing } from './pairing.mjs'
-import { parseAppPath, proxyRequest } from './proxy.mjs'
+import { isAssetRequest, parseAppPath, proxyRequest } from './proxy.mjs'
 import { canAccess, canDevelop, canManageDevApp, isManagedApp, projectDevelopment } from './registry/registry.mjs'
 import { isRegistryName } from './registry/validate.mjs'
 import { clearCookie, cookieName, loginBindingCookie, readCookie, sessionCookie } from './sessions.mjs'
 import { homePage } from './ui.mjs'
 
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function revisionRoute(app, preview, suffix, assets = false) {
+  const release = app.release
+  const routing = release?.routing
+  if (routing === undefined) return
+  if (!routing || !Number.isSafeInteger(routing.version) || routing.version < 1 ||
+      !release.generation || routing.generation !== release.generation) return null
+  const revision = preview ? release.stageRevision : release.prodRevision
+  if (!['legacy', 'revision'].includes(routing.mode) || typeof revision !== 'string' ||
+      !revision.startsWith(`${app.app}--`) || !/^[a-z0-9-]+$/.test(revision) || revision.length > 64) return null
+  const route = { revision, mode: routing.mode, generation: routing.generation, version: routing.version }
+  const host = app.staticUpstream?.hostname
+  const domain = host?.slice(host.indexOf('.'))
+  if (!suffix || !domain?.startsWith('.internal.') ||
+      !host.endsWith(`.${suffix.replace(/^\./, '')}`) ||
+      !(host === app.app + domain || (preview && host === `${app.app}---stage${domain}`)))
+    return routing.mode === 'legacy' ? route : null
+  if (routing.mode === 'revision') route.target = new URL(`https://${revision}${domain}`)
+  const history = release.assetHistory?.[preview ? 'stage' : 'prod']
+  if (assets && Array.isArray(history) && history.length <= 8) {
+    const now = Date.now()
+    const candidates = new Map()
+    for (const entry of history) {
+      const name = entry?.revision
+      if (typeof name !== 'string' || !name.startsWith(`${app.app}--`) || name.length > 64 ||
+          !/^[a-z0-9][a-z0-9-]*$/.test(name.slice(app.app.length + 2)) || name === revision ||
+          !Number.isSafeInteger(entry.expiresAt) || entry.expiresAt <= now || entry.expiresAt > now + 600_000) continue
+      candidates.set(name, { target: new URL(`https://${name}${domain}`), expiresAt: entry.expiresAt })
+    }
+    route.assetRevisions = [...candidates.keys()]
+    route.assetTargets = [...candidates.values()]
+  }
+  return route
+}
 const uiAssets = new Map([
   ['/member-picker.js', { file: new URL('../public/member-picker.js', import.meta.url), type: 'text/javascript' }],
   ['/member-directory.js', { file: new URL('../public/member-directory.js', import.meta.url), type: 'text/javascript' }],
@@ -78,7 +112,8 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
   const caller = req => resolveCaller(req, { sessions, devSessions, cookieName: cookie })
 
   async function readApp(name) {
-    if (deployments?.autoPrepare || deployments?.managedApps?.has(name) || (name.endsWith('-stage') && deployments?.managedApps?.has(name.slice(0, -6)))) {
+    if (deployments?.policySource === 'registry' || deployments?.autoPrepare || deployments?.managedApps?.has(name) ||
+        (name.endsWith('-stage') && deployments?.managedApps?.has(name.slice(0, -6)))) {
       return registry.authoritative.getApp(name)
     }
     const app = await registry.getApp(name)
@@ -89,9 +124,12 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
     const app = await readApp(name)
     if (!isManagedApp(app, deployments)) return app
     // A delete reservation may still be rejected. Deny access without treating it as a missing app.
-    if (await deployments?.blocked?.(name)) return null
     const dev = projectDevelopment(app)
-    return dev && { ...dev, managed: true, generation: app.release?.generation ?? app.etag }
+    const stage = dev && { ...dev, managed: true, generation: app.release?.generation ?? app.etag,
+      release: app.release, staticUpstream: app.release?.stageUpstream ? new URL(app.release.stageUpstream) : null }
+    const route = stage && revisionRoute(stage, true, config.staticUpstreamSuffix)
+    if (route === null || await deployments?.blocked?.(name, route)) return null
+    return stage
   }
 
   // Dev sessions are re-checked on every request so registry changes take effect immediately.
@@ -111,7 +149,7 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
     return json(res, 401, { code: 'AUTH_REQUIRED', loginUrl })
   }
 
-  async function handleApp(req, res, pathname, search) {
+  async function handleApp(req, res, pathname, search, retries = 2) {
     const match = parseAppPath(pathname)
     if (!match) return json(res, 404, { code: 'NOT_FOUND' })
     if (match.redirect) return redirect(res, 301, match.redirect + search)
@@ -134,7 +172,7 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
           const dev = projectDevelopment(row)
           if (dev && row.release?.stageUpstream) {
             preview = true
-            app = { ...dev, staticUpstream: new URL(row.release.stageUpstream) }
+            app = { ...dev, release: row.release, staticUpstream: new URL(row.release.stageUpstream) }
           }
         }
       }
@@ -142,7 +180,9 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
       if (error?.code === 'REGISTRY_UNAVAILABLE') return json(res, 503, { code: 'REGISTRY_UNAVAILABLE' })
       throw error
     }
-    if (app && (preview || isManagedApp(app, deployments)) && await deployments?.blocked?.(app.app))
+    const route = app && revisionRoute(app, preview || who.kind === 'dev', config.staticUpstreamSuffix,
+      !!deployments?.enter && match.kind === 'static' && isAssetRequest(req, match.rest))
+    if (app && (preview || isManagedApp(app, deployments)) && await deployments?.blocked?.(app.app, route))
       return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
     if (who.kind === 'dev') {
       if (!stillDeveloping(who, app)) return json(res, 401, { code: 'DEV_SESSION_INVALID' })
@@ -153,14 +193,19 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
       if (!safeMethods.has(req.method) && !sameOrigin(req, config.publicOrigin)) return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED' })
     }
 
+    if (route === null) return json(res, 503, { code: 'ROUTING_UNAVAILABLE' })
     const forward = async options => {
       if (!deployments?.enter || !(preview || app.managed || isManagedApp(app, deployments))) return proxyRequest(req, res, options)
-      const leave = await deployments.enter(app.app, () => res.destroy())
+      const leave = await deployments.enter(app.app, () => res.destroy(), route)
       if (!leave) return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
       try {
         const current = await registry.authoritative.getApp(app.app)
-        if (!leave.valid() || !current || !app.etag || current.etag !== app.etag) return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
-        if (!res.destroyed) await proxyRequest(req, res, options)
+        if (!leave.valid() || !current || !app.etag) return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
+        if (current.etag !== app.etag) {
+          if (retries && (route || current.release?.routing)) return handleApp(req, res, pathname, search, retries - 1)
+          return json(res, 503, { code: 'DEPLOYMENT_ACTIVE' })
+        }
+        if (!res.destroyed) await proxyRequest(req, res, { ...options, assetTargets: route?.assetTargets })
       } finally {
         await leave().catch(() => log('deployment: request drain cleanup failed'))
       }
@@ -169,7 +214,7 @@ export function createGatewayServer({ config, auth, sessions, devSessions, regis
     if (match.kind === 'static') {
       if (!app.staticUpstream) return json(res, 503, { code: 'APP_NOT_DEPLOYED' })
       return forward({
-        target: app.staticUpstream,
+        target: route?.target ?? app.staticUpstream,
         previewApp: preview ? app.app : undefined,
         rest: match.rest,
         search,

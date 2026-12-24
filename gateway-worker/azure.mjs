@@ -69,15 +69,18 @@ export async function verifySite(origin, app, fetcher = fetch, { retryColdStart 
     check(assets.size <= 64, 'INVALID_ASSET')
   }
   check(hasScript, 'INVALID_ASSET')
+  const build = createHash('sha256').update(page)
   let budget = 32 * 1024 * 1024
   for (const [url, type] of assets) {
     const bytes = await read(url, type, Math.min(budget, 8 * 1024 * 1024))
     check(!/^\s*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)/i.test(bytes.subarray(0, 512).toString('utf8')), 'INVALID_ASSET')
     budget -= bytes.length
+    build.update(`\n${bytes.length}:`).update(bytes)
   }
+  return build.digest('hex')
 }
 
-export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }) {
+export function createAzureCloud({ env, credential, fetcher = fetch, acrClient, policy, verifyPolicy }) {
   const task = env.DEPLOYMENT_ACR_TASK_ID, environment = env.DEPLOYMENT_ACA_ENVIRONMENT_ID
   const pull = env.DEPLOYMENT_PULL_IDENTITY_ID, registry = env.DEPLOYMENT_ACR_LOGIN_SERVER, domain = env.DEPLOYMENT_ACA_DOMAIN
   const rg = '^/subscriptions/[a-f0-9-]{36}/resourceGroups/[\\w().-]+/providers/'
@@ -99,12 +102,18 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   check(manualDeactivate === 'false' || (manualDeactivate === 'true' && auto))
   const location = env.DEPLOYMENT_ACA_LOCATION, bootstrapImage = env.DEPLOYMENT_BOOTSTRAP_IMAGE
   const names = value => value?.trim() ? value.split(',').map(s => s.trim()) : []
-  const managed = new Set(names(env.DEPLOYMENT_MANAGED_APPS))
+  const source = env.DEPLOYMENT_POLICY_SOURCE ?? 'env'
+  check(['env', 'registry'].includes(source))
+  const scoped = source === 'registry'
+  if (scoped) check(policy && ['manual', 'automatic'].includes(policy.provisioning) &&
+    typeof policy.autoCleanup === 'boolean' && (auto || policy.provisioning === 'manual'))
+  const managed = new Set(scoped ? (policy.provisioning === 'manual' ? [policy.app] : []) : names(env.DEPLOYMENT_MANAGED_APPS))
   const reserved = new Set(['bootstrap', 'ikgw-build-input', ...names(env.DEPLOYMENT_RESERVED_APPS)])
   for (const name of reserved) check(/^[a-z0-9][a-z0-9._/-]*$/.test(name) && !managed.has(name))
   const eligible = name => typeof name === 'string' && /^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) &&
     !name.endsWith('-stage') && !reserved.has(name)
   for (const name of managed) check(eligible(name))
+  if (scoped) check(eligible(policy.app))
   if (auto) {
     check(env.DEPLOYMENT_RESERVED_APPS?.trim() && location && /^[a-z0-9]+$/.test(location))
     for (const resource of [environment, pull, task])
@@ -114,10 +123,12 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
       bootstrapImage?.startsWith(prefix) && validDigest(bootstrapImage.slice(prefix.length)))
   } else check(managed.size)
   // The offline maintenance CLI shares this adapter, but not the Worker's automatic scope.
-  const automatic = app => auto && !env.MAINTENANCE_CLIENT_ID && eligible(app) && !managed.has(app)
+  const automatic = app => auto && !env.MAINTENANCE_CLIENT_ID && (!scoped || policy.app === app) && eligible(app) && !managed.has(app)
   const deleteAllowed = app => managed.has(app) || (autoDelete === 'true' && automatic(app))
-  const cleanup = new Set((env.DEPLOYMENT_CLEANUP_APPS ?? '').split(',').map(s => s.trim()).filter(Boolean))
+  const cleanup = new Set(scoped ? [] : names(env.DEPLOYMENT_CLEANUP_APPS))
   for (const name of cleanup) check(managed.has(name))
+  if (scoped && policy.autoCleanup && (manualDeactivate === 'true' || (managed.has(policy.app) && policy.cleanupAuthorized === true)))
+    cleanup.add(policy.app)
   const manualDeactivateAllowed = app => cleanup.has(app) ||
     (manualDeactivate === 'true' && (managed.has(app) || automatic(app)))
   const registryId = task.slice(0, task.toLowerCase().lastIndexOf('/tasks/'))
@@ -139,6 +150,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
   }
   async function arm(id, version, { method = 'GET', body, optional = false } = {}) {
     const token = await credential.getToken('https://management.azure.com/.default')
+    if (scoped && method !== 'GET') check(await verifyPolicy?.(policy), 'TARGET_CHANGED')
     const res = await fetcher(`https://management.azure.com${id}${version ? `?api-version=${version}` : ''}`, {
       method, redirect: 'error', signal: AbortSignal.timeout(45000),
       headers: { Authorization: `Bearer ${token.token}`, 'Content-Type': 'application/json' },
@@ -191,7 +203,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     await arm(cur.id, acaApi, { method: 'PATCH', body: { tags, properties: properties(cur) } })
   }
   return {
-    registry, targetId, automatic, deleteAllowed, bootstrapImage, app: readApp,
+    registry, targetId, automatic, deleteAllowed, bootstrapImage, app: readApp, registryPolicy: scoped,
     manualDeactivateAllowed, cleanupAllowed: app => cleanup.has(app),
     async createApp(r, generation) {
       const { app } = r
@@ -297,8 +309,9 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient }
     },
     async probe(r, revision) {
       const origin = `https://${host(revision)}`
-      await verifySite(origin, r.app, fetcher, { retryColdStart: true })
-      await verifySite(origin, `${r.app}-stage`, fetcher)
+      const prod = await verifySite(origin, r.app, fetcher, { retryColdStart: true })
+      const stage = await verifySite(origin, `${r.app}-stage`, fetcher)
+      return { prod, stage }
     },
     // A promotion warms the candidate, but the former PROD may still be scaled to zero.
     probeRoute: (r, { label, preview }) => verifySite(`https://${host(label ? `${r.app}---stage` : r.app)}`,

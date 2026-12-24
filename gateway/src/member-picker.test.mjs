@@ -144,6 +144,34 @@ test('developer inventory expands with stale rows and keeps the preview after sa
   assert.equal(document.querySelector('#apps a[title="미리보기"]').getAttribute('href'), '/app/sample-stage/')
 })
 
+test('only the admin managed-app editor submits a cleanup choice, never provisioning', async t => {
+  const policy = { provisioning: 'automatic', autoCleanup: false }
+  const { document, requests } = await setup(t, { extraApps: [
+    { app: 'orders', managed: true, revisions: {}, deploymentPolicy: policy, canEnableCleanup: true },
+    { app: 'blocked', managed: true, revisions: {}, deploymentPolicy: policy, canEnableCleanup: false },
+  ] })
+  const open = name => document.querySelector(`#apps button[data-key="${name}"]`).click()
+  open('sample')
+  const input = document.querySelector('input[name="autoCleanup"]')
+  assert.ok(input?.closest('label').hidden)
+  open('blocked')
+  assert.equal(input.disabled, true)
+  open('orders')
+  assert.equal(input.closest('label').hidden, false)
+  input.click()
+  document.getElementById('save-record').click()
+  await settle()
+  const saved = requests.find(r => r.method === 'PUT')
+  assert.equal(saved.headers['If-Match'], '"app-1"')
+  assert.deepEqual(saved.body.deploymentPolicy, { autoCleanup: true })
+  const dev = await setup(t, { developer: true, managed: true, extraApps: [
+    { app: 'orders', managed: true, stage: 'dev', deploymentInfo: { ...policy, routing: 'revision' } },
+  ] })
+  assert.equal(dev.document.querySelector('input[name="autoCleanup"]'), null)
+  dev.document.querySelector('#apps button[data-key="orders"]').click()
+  assert.match(dev.document.getElementById('deployment-info').textContent, /자동 준비.*자동 정리 꺼짐.*리비전 직접/)
+})
+
 test('managed delete button requires explicit admin delete permission, not revision permission', async t => {
   for (const [developer, deleteAllowed, hidden] of [[false, false, true], [false, true, false], [true, true, true]]) {
     const { document, requests } = await setup(t, { managed: true, developer, deleteAllowed })

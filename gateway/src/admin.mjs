@@ -3,7 +3,7 @@ import { adminPage } from './admin-page.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { canDevelop, isAdmin, isManagedApp, serializeApi, serializeApp, serializeStoredApp } from './registry/registry.mjs'
 import { guid } from './registry/members.mjs'
-import { appFromDeploymentId, canDeactivate, canDeploy, hasReleaseIdentity, manualDeactivationEnabled, saveAppSettings } from './deployment-api.mjs'
+import { appFromDeploymentId, canDeactivate, canDeleteDeployment, canDeploy, hasReleaseIdentity, manualDeactivationEnabled, saveAppSettings } from './deployment-api.mjs'
 
 const adminScript = new URL('../public/admin.js', import.meta.url)
 const operationErrors = new Set([
@@ -16,7 +16,7 @@ const apiPattern = /^\/gw\/api\/(apps|apis)(?:\/([^/]+))?(\/dev-sessions|\/promo
 export async function handleAdmin(req, res, pathname, { caller, registry, deployments, devSessions, formAction, log }) {
   if (!isAdmin(caller.session.user)) return fail(res, 403, 'ADMIN_REQUIRED')
   const actor = caller.session.user.username
-  const audit = (action, target) => log(JSON.stringify({ audit: 'registry', actor, action, target }))
+  const audit = (action, target, details) => log(JSON.stringify({ audit: 'registry', actor, action, target, ...details }))
   const membersFor = (input, existing) => registry.reconcileMembers(input, existing, caller.session.user)
 
   if (pathname === '/gw/admin' || pathname === '/gw/admin.js') {
@@ -38,18 +38,23 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
   } catch {
     return fail(res, 404, 'NOT_FOUND')
   }
-  const canDeleteManaged = app => {
-    if (!app.release || !guid.test(caller.session.user.oid) || !canDeploy(deployments, app.app)) return false
-    if (!deployments.managedApps?.has(app.app) && deployments.autoDelete !== true) return false
-    return hasReleaseIdentity(app.release)
-  }
+  const registryPolicy = deployments?.policySource === 'registry'
+  const canDeleteManaged = app => guid.test(caller.session.user.oid) && canDeleteDeployment(deployments, app)
+  const canEnableCleanup = app => canDeploy(deployments, app.app, app) &&
+    (deployments.manualDeactivate === true ||
+      (app.deploymentPolicy.provisioning === 'manual' && app.release?.cleanupAuthorized === true))
   const serialize = isApps ? app => {
     const result = serializeApp(app)
     if (isManagedApp(app, deployments)) {
       const { prodRevision, stageRevision, previousRevision } = app.release ?? {}
       result.managed = true
+      if (registryPolicy && app.deploymentPolicy) {
+        result.deploymentPolicy = app.deploymentPolicy
+        result.routingMode = app.release?.routing?.mode ?? 'legacy'
+        result.canEnableCleanup = canEnableCleanup(app)
+      }
       result.revisions = { prodRevision, stageRevision, previousRevision: app.release?.historyId ? previousRevision : null,
-        allowed: canDeploy(deployments, app.app), deleteAllowed: canDeleteManaged(app) }
+        allowed: canDeploy(deployments, app.app, app), deleteAllowed: canDeleteManaged(app) }
     }
     return result
   } : serializeApi
@@ -90,10 +95,10 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       if (managed) {
         const operation = match[3].slice(1)
         const requesterOid = caller.session.user.oid
-        if (!canDeploy(deployments, name) || !guid.test(requesterOid)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
+        if (!canDeploy(deployments, name, existing) || !guid.test(requesterOid)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
         const release = existing.release
         if (operation === 'deactivate') {
-          if (!manualDeactivationEnabled(deployments, name)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
+          if (!manualDeactivationEnabled(deployments, name, existing)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
           const { revisions } = body
           if (Object.keys(body).length !== 1 || !Array.isArray(revisions) || !revisions.length ||
               new Set(revisions).size !== revisions.length || revisions.some(target => typeof target !== 'string' ||
@@ -163,20 +168,32 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
       if (existing && etag !== existing.etag) return fail(res, 412, 'RECORD_MODIFIED')
       if (Object.hasOwn(body, 'release')) return fail(res, 400, 'INVALID_APP', { field: 'release' })
       if (!existing && name.endsWith('-stage')) return fail(res, 409, 'APP_EXISTS')
-      const managed = isManagedApp(existing, deployments) || deployments?.managedApps?.has(name)
+      const managed = isManagedApp(existing, deployments) || (!registryPolicy && deployments?.managedApps?.has(name))
+      const previous = existing?.deploymentPolicy
+      const editingPolicy = Object.hasOwn(body, 'deploymentPolicy')
+      const policyOnly = editingPolicy && Object.keys(body).every(field => ['app', 'deploymentPolicy'].includes(field))
+      if (editingPolicy) {
+        const patch = body.deploymentPolicy
+        if (!registryPolicy || !managed || !previous || typeof patch?.autoCleanup !== 'boolean' || Object.keys(patch).length !== 1)
+          return fail(res, 400, 'INVALID_APP', { field: 'deploymentPolicy' })
+        if (patch.autoCleanup && !previous.autoCleanup && !canEnableCleanup(existing)) return fail(res, 403, 'DEPLOYMENT_DISABLED')
+        if (policyOnly) Object.assign(input, serializeStoredApp(existing))
+        input.deploymentPolicy = { ...previous, autoCleanup: patch.autoCleanup }
+      } else if (previous) input.deploymentPolicy = previous
       if (managed) {
         if (await deployments?.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
-        if (!existing || (body.staticUpstream ?? null) !== (existing.staticUpstream?.href ?? null)) return fail(res, 409, 'MANAGED_APP')
+        if (!existing || (input.staticUpstream ?? null) !== (existing.staticUpstream?.href ?? null)) return fail(res, 409, 'MANAGED_APP')
         input.release = existing.release
       }
-      input.members = await membersFor(body.members, existing?.members)
+      if (!policyOnly) input.members = await membersFor(body.members, existing?.members)
       const { icon = existing?.icon, iconColor = existing?.iconColor } = input
       input.icon = icon
       input.iconColor = iconColor
       input.stage = existing?.stage ?? 'live'
       const save = () => existing ? registry.updateApp(input, actor, etag) : registry.createApp(input, actor)
       const record = await saveAppSettings(deployments, existing, etag, save)
-      audit('put-app', name)
+      audit('put-app', name, editingPolicy && previous.autoCleanup !== input.deploymentPolicy.autoCleanup
+        ? { previousAutoCleanup: previous.autoCleanup, autoCleanup: input.deploymentPolicy.autoCleanup } : undefined)
       await devSessions?.revokeWhere(name, user => !canDevelop(record, user))
       return json(res, 200, serialize(record), { ETag: record.etag })
     }

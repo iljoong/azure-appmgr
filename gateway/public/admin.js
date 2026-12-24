@@ -63,6 +63,8 @@ function message(id, text, error = false) {
 }
 
 function failureText(error) {
+  if (error.code === 'APP_MIGRATION_REQUIRED') return '운영자가 이 앱의 배포 정책을 이관한 뒤 다시 저장하세요.'
+  if (error.code === 'DEPLOYMENT_DISABLED') return '플랫폼 배포 정책에서 허용하지 않는 작업입니다. 운영자에게 확인하세요.'
   if (error.code === 'DEPLOYMENT_ACTIVE') return '이 앱의 다른 변경 작업이 진행 중이거나 운영자 확인이 필요합니다. 작업 상태를 확인한 뒤 다시 시도하세요. (DEPLOYMENT_ACTIVE)'
   if (error.code === 'REVISION_MISMATCH') return '등록 정보와 실제 트래픽이 다릅니다. 리비전을 새로고침하고 운영자에게 확인하세요. (REVISION_MISMATCH)'
   if (error.status === 409 && error.code === 'APP_EXISTS') return '이미 사용 중인 앱 ID입니다.'
@@ -432,9 +434,25 @@ function fillForm(group, key, record) {
     showAppIconPreview()
     field('displayName').value = record?.displayName ?? ''
     field('description').value = record?.description ?? ''
-    if (!developer) {
+    if (developer) {
+      const info = record?.deploymentInfo
+      $('deployment-info').hidden = !info
+      $('deployment-info').textContent = info
+        ? `${info.provisioning === 'manual' ? '수동 준비' : '자동 준비'} · 자동 정리 ${info.autoCleanup ? '켜짐' : '꺼짐'} · ${info.routing === 'revision' ? '리비전 직접 연결' : '기본 주소 연결'}`
+        : ''
+    } else {
       field('enabled').checked = record?.enabled ?? true
       field('access').value = record?.access ?? 'all'
+      const policy = record?.managed && record.deploymentPolicy
+      $('cleanup-option').hidden = !policy
+      field('autoCleanup').checked = policy?.autoCleanup === true
+      field('autoCleanup').disabled = !policy || (!record.canEnableCleanup && !policy.autoCleanup)
+      if (policy) {
+        const mode = policy.provisioning === 'manual' ? '수동 준비' : '자동 준비'
+        const routing = record.routingMode === 'revision' ? '리비전 직접 연결' : '기본 주소 연결'
+        $('cleanup-hint').textContent = `${mode} · ${routing} · ${record.canEnableCleanup
+          ? '보호 기간이 지난 미사용 리비전을 비활성화합니다.' : '플랫폼 정책으로 자동 정리가 중지되어 있습니다.'}`
+      }
     }
     memberPicker.setMembers(record?.members ?? (developer ? [$('app-members').dataset.selfUpn].filter(Boolean) : []))
     field('staticUpstream').value = record?.staticUpstream ?? ''
@@ -615,6 +633,10 @@ form.addEventListener('submit', event => {
   }
   const body = formRecord(group, key)
   const current = original && records[group].find(record => recordKey(group, record) === original)
+  if (!developer && isApp(group) && current?.managed && current.deploymentPolicy &&
+      field('autoCleanup').checked !== current.deploymentPolicy.autoCleanup) {
+    body.deploymentPolicy = { autoCleanup: field('autoCleanup').checked }
+  }
   mutate(async () => {
     const saved = original || !developer
       ? await call('PUT', apiPath(group, key), body, current?.etag)

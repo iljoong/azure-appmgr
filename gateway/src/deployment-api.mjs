@@ -1,20 +1,30 @@
 import { fail, handleError, json, methodNotAllowed, readJson } from './http.mjs'
 import { guid, matchesOid } from './registry/members.mjs'
 import { canManageDevApp, isAdmin, isManagedApp, projectDevelopment } from './registry/registry.mjs'
-import { isRegistryName } from './registry/validate.mjs'
+import { isRegistryName, validDeploymentPolicy } from './registry/validate.mjs'
 
 const knownStates = new Set(['awaitingUpload', 'expired', 'queued', 'building', 'deploying', 'verifying', 'linking', 'succeeded', 'failed', 'needsOperator'])
 const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
 
-export function canDeploy(deployments, name) {
+export function manuallyProvisioned(deployments, name, current) {
+  return deployments.policySource === 'registry'
+    ? current?.deploymentPolicy?.provisioning === 'manual'
+    : deployments.managedApps?.has(name) === true
+}
+
+export function canDeploy(deployments, name, current) {
+  if (deployments?.policySource === 'registry') {
+    if (!current || current.app !== name || (!current.release && (current.stage !== 'dev' || current.staticUpstream))) return false
+    if ((current.release || current.deploymentPolicy !== undefined) && !validDeploymentPolicy(current.deploymentPolicy)) return false
+  }
   return deployments?.acaVerified === true && isRegistryName(name) && /^[a-z]/.test(name) &&
     !name.includes('--') && !name.endsWith('-') && !name.endsWith('-stage') &&
     name !== 'ikgw-build-input' && name !== 'bootstrap' && !deployments.reservedApps?.has(name) &&
-    (deployments.managedApps?.has(name) === true || deployments.autoPrepare === true)
+    (manuallyProvisioned(deployments, name, current) || deployments.autoPrepare === true)
 }
 
 export function firstAutomaticDeployment(deployments, current) {
-  return deployments.autoPrepare === true && !deployments.managedApps?.has(current.app) && !current.release
+  return deployments.autoPrepare === true && !manuallyProvisioned(deployments, current.app, current) && !current.release
 }
 
 export async function deploymentTargetValid(current, getApp) {
@@ -24,14 +34,33 @@ export async function deploymentTargetValid(current, getApp) {
 
 export async function saveAppSettings(deployments, current, etag, write) {
   const protect = current && (isManagedApp(current, deployments) ||
-    (current.stage === 'dev' && canDeploy(deployments, current.app)))
+    (current.stage === 'dev' && canDeploy(deployments, current.app, current)))
+  if (protect && deployments?.policySource === 'registry') {
+    if (current.release && !validDeploymentPolicy(current.deploymentPolicy))
+      throw Object.assign(Error(), { expose: true, status: 409, code: 'APP_MIGRATION_REQUIRED' })
+    if (!deployments.saveSettings) throw Object.assign(Error(), { expose: true, status: 503, code: 'DEPLOYMENT_UNAVAILABLE' })
+  }
   if (!protect || !deployments?.saveSettings) return write()
   return deployments.saveSettings(current.app, etag, write)
 }
 
-export function manualDeactivationEnabled(deployments, name) {
-  return canDeploy(deployments, name) && (deployments.cleanupApps?.has(name) === true ||
+export function canDeleteDeployment(deployments, current) {
+  return canDeploy(deployments, current.app, current) && hasReleaseIdentity(current.release) &&
+    (manuallyProvisioned(deployments, current.app, current) || deployments.autoDelete === true)
+}
+
+export function manualDeactivationEnabled(deployments, name, current) {
+  const listed = deployments?.policySource === 'registry'
+    ? manuallyProvisioned(deployments, name, current) && current.release?.cleanupAuthorized === true &&
+      current.deploymentPolicy.autoCleanup === true
+    : deployments?.cleanupApps?.has(name) === true
+  return canDeploy(deployments, name, current) && (listed ||
     (deployments.autoPrepare === true && deployments.manualDeactivate === true))
+}
+
+export function automaticCleanupEnabled(deployments, current) {
+  return current?.deploymentPolicy?.autoCleanup === true && hasReleaseIdentity(current.release) &&
+    manualDeactivationEnabled(deployments, current.app, current)
 }
 
 export function hasReleaseIdentity(release) {
@@ -80,10 +109,10 @@ function publicStatus(row) {
 export async function handleDeployment(req, res, route, { user, registry, deployments }) {
   const { name, id, deploymentId } = route
   if (!deployments || !name || !guid.test(user.oid)) return fail(res, 404, 'NOT_FOUND')
-  const allowed = canDeploy(deployments, name)
-  if (!allowed && id !== 'start-deployment') return fail(res, 404, 'NOT_FOUND')
   try {
     const current = await registry.authoritative.getApp(name)
+    const allowed = canDeploy(deployments, name, current)
+    if (!allowed && id !== 'start-deployment') return fail(res, 404, 'NOT_FOUND')
     const app = current && projectDevelopment(current)
     if (!app || !canManageDevApp(app, user, { oidOnly: true }) || !matchesOid(app.members, user.oid)) return fail(res, 404, 'NOT_FOUND')
     if (id === 'method-not-allowed') return methodNotAllowed(res, route.allow)

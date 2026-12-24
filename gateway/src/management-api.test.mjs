@@ -45,6 +45,110 @@ async function setup(t, enabled = true, suppliedStore, deployments) {
   return { call, cookie, store, logs, registry, devSessions }
 }
 
+test('registry deployment authorization ignores lists and refuses unmigrated releases', async t => {
+  const deployments = { policySource: 'registry', managedApps: new Set(['own']), acaVerified: true, autoPrepare: true,
+    start: async (...args) => ({ first: args[6] }) }
+  const { call, store } = await setup(t, true, undefined, deployments)
+  const start = () => call(`${apps}/own/deployments`, 'POST', headers, {})
+  const released = { ...app, release: { generation: 'g' } }
+  await store.putApp(released)
+  assert.equal((await start()).status, 409)
+  await store.putApp({ ...app, staticUpstream: null })
+  assert.deepEqual(await (await start()).json(), { first: true })
+  deployments.autoPrepare = false
+  await store.putApp({ ...released, deploymentPolicy: { provisioning: 'automatic', autoCleanup: false } })
+  assert.equal((await start()).status, 409)
+  deployments.managedApps.clear()
+  await store.putApp({ ...released, deploymentPolicy: { provisioning: 'manual', autoCleanup: false } })
+  assert.equal((await start()).status, 201)
+  deployments.acaVerified = false
+  assert.equal((await start()).status, 503)
+})
+
+test('only Web admins can edit registry cleanup with a reviewed ETag, settings lock and audit', async t => {
+  const locks = []
+  const deployments = { policySource: 'registry', acaVerified: true, autoPrepare: true, manualDeactivate: true,
+    saveSettings: async (name, etag, write) => { locks.push([name, etag]); return write() } }
+  const { call, cookie, store, logs } = await setup(t, true, undefined, deployments)
+  const path = '/gw/api/apps/own'
+  const policy = { provisioning: 'automatic', autoCleanup: false }
+  const release = { generation: 'g', resourceId: 'r', change: 'c', routingVersion: 'v' }
+  const base = { ...app, release, staticUpstream: null }
+  const etag = await store.putApp({ ...base, deploymentPolicy: policy })
+  const auth = { cookie, origin, 'if-match': etag }
+  const edit = { deploymentPolicy: { autoCleanup: true } }
+  const put = (body, authz = auth) => call(path, 'PUT', authz, { members: [], ...body })
+  assert.deepEqual((await (await call(path, 'GET', { cookie })).json()).deploymentPolicy, policy)
+  assert.equal((await (await call(`${apps}/own`)).json()).deploymentPolicy, undefined)
+  assert.deepEqual((await (await call(`${apps}/own`, 'GET', { cookie })).json()).deploymentInfo, { ...policy, routing: 'legacy' })
+  assert.equal((await (await call(`${apps}/own`, 'GET', headers)).json()).deploymentInfo, undefined)
+  assert.equal((await put(edit, { cookie, origin })).status, 428)
+  assert.equal((await put(edit, { ...auth, 'if-match': '"old"' })).status, 412)
+  assert.equal((await put({ deploymentPolicy: { provisioning: 'manual', autoCleanup: true } })).status, 400)
+  assert.equal((await put({ deploymentPolicy: { autoCleanup: 'true' } })).status, 400)
+  for (const method of ['PATCH', 'PUT']) assert.equal((await call(`${apps}/own`, method, auth, edit)).status, 400)
+  assert.equal((await call(`${apps}/own`, 'PATCH', { ...headers, 'if-match': etag }, edit)).status, 400)
+  assert.equal((await call(apps, 'POST', { cookie, origin }, { app: 'new', ...edit })).status, 400)
+  assert.equal((await put(edit)).status, 200)
+  assert.deepEqual(locks, [['own', etag]])
+  assert.ok(logs.some(entry => entry.target === 'own' && entry.actor === 'user@example.org' && entry.autoCleanup === true && entry.previousAutoCleanup === false))
+  const saved = await store.getApp('own')
+  assert.deepEqual(saved.release, release)
+  assert.deepEqual(saved.deploymentPolicy, { ...policy, autoCleanup: true })
+  assert.equal((await call(`${apps}/own`, 'PUT', { ...auth, 'if-match': saved.etag }, { displayName: 'New' })).status, 200)
+  assert.deepEqual((await store.getApp('own')).deploymentPolicy, saved.deploymentPolicy)
+  auth['if-match'] = await store.putApp(base)
+  assert.equal((await put({})).status, 409)
+  assert.equal((await call(`${apps}/own`, 'PATCH', { ...headers, 'if-match': auth['if-match'] }, { description: 'no' })).status, 409)
+  auth['if-match'] = await store.putApp(app)
+  assert.equal((await put(edit)).status, 400)
+})
+
+test('manual policy needs confirmed scoped cleanup rights without the global role', async t => {
+  const deployments = { policySource: 'registry', acaVerified: true, manualDeactivate: false,
+    saveSettings: async (_app, _etag, write) => write() }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const current = { ...app, release: { generation: 'g' }, deploymentPolicy: { provisioning: 'manual', autoCleanup: false } }
+  for (const granted of [false, true]) {
+    const etag = await store.putApp({ ...current, release: { ...current.release, cleanupAuthorized: granted } })
+    const response = await call('/gw/api/apps/own', 'PUT', { cookie, origin, 'if-match': etag }, { deploymentPolicy: { autoCleanup: true } })
+    assert.equal(response.status, granted ? 200 : 403)
+  }
+})
+
+test('cleanup-only edits keep live and development settings; a disabled global permission cannot be bypassed', async t => {
+  const deployments = { policySource: 'registry', acaVerified: true, autoPrepare: true, manualDeactivate: false,
+    saveSettings: async (_app, _etag, write) => write() }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  const release = { generation: 'g', development: { ...app, staticUpstream: null } }
+  const live = { ...app, stage: 'live', release, deploymentPolicy: { provisioning: 'automatic', autoCleanup: false } }
+  const etag = await store.putApp(live)
+  const request = () => call('/gw/api/apps/own', 'PUT', { cookie, origin, 'if-match': etag }, { deploymentPolicy: { autoCleanup: true } })
+  assert.equal((await request()).status, 403)
+  deployments.manualDeactivate = true
+  assert.equal((await request()).status, 200)
+  const saved = await store.getApp('own')
+  assert.equal(saved.staticUpstream, live.staticUpstream)
+  assert.equal(saved.description, live.description)
+  assert.deepEqual(saved.members, app.members)
+  assert.deepEqual(saved.release.development.members, app.members)
+  assert.equal(saved.release.development.deploymentPolicy, undefined)
+})
+
+test('registry manual apps retain explicit delete and cleanup rights without granting them to automatic apps', async t => {
+  const deployments = { policySource: 'registry', acaVerified: true, autoPrepare: true, manualDeactivate: false,
+    managedApps: new Set(['own']), cleanupApps: new Set(['own']), revisions: async () => ({ items: [] }) }
+  const { call, cookie, store } = await setup(t, true, undefined, deployments)
+  for (const [provisioning, autoCleanup, canDelete, canDeactivate] of [
+    ['automatic', true, false, false], ['manual', true, true, true], ['manual', false, true, false],
+  ]) {
+    await store.putApp({ ...app, release: { generation: 'g', resourceId: 'r', change: 'c', cleanupAuthorized: true }, deploymentPolicy: { provisioning, autoCleanup } })
+    const result = await (await call('/gw/api/apps/own', 'GET', { cookie })).json()
+    assert.equal(result.revisions.deleteAllowed, canDelete)
+    assert.equal((await (await call(`${apps}/own/revisions`, 'GET', { cookie })).json()).cleanupEnabled, canDeactivate)
+  }
+})
+
 test('automatic admission is limited to unconnected registered OID members and rechecks aliases', async t => {
   const deploymentId = `own.${randomUUID()}`
   const row = { app: 'own', deploymentId, operation: 'deploy', requesterOid: oid, status: 'awaitingUpload' }

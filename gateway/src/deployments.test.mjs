@@ -157,6 +157,34 @@ test('an abandoned delete admission cannot keep refresh blocked after the reserv
   assert.equal(rows.get('active').deploymentId, messages[0])
 })
 
+test('only the pinned routing version admits requests during linking and records their target', async () => {
+  const { rows, service } = fixture()
+  const route = { version: 2, revision: 'demo--a', generation: 'g' }
+  rows.set('active', { partitionKey: 'demo', deploymentId: 'switch' })
+  const job = { partitionKey: 'demo', operation: 'promote', status: 'linking',
+    workerStateJson: JSON.stringify({ routingVersion: 2, generation: 'g' }) }
+  rows.set('switch', job)
+  assert.equal(await service.blocked('demo'), true)
+  assert.equal(await service.enter('demo', null, { ...route, mode: 'legacy' }), null)
+  assert.equal(await service.enter('demo', null, { ...route, version: 1 }), null)
+  const leave = await service.enter('demo', null, route)
+  assert.equal(typeof leave, 'function')
+  assert.equal([...rows.values()].find(r => r.rowKey?.startsWith('request.')).revision, 'demo--a')
+  await leave()
+  job.status = 'needsOperator'
+  job.workerStateJson = JSON.stringify({ switch: true, routingVersion: 2, generation: 'g' })
+  assert.equal(await service.enter('demo', null, route), null)
+})
+
+test('asset leases pin every candidate until the proxy finishes', async () => {
+  const { rows, service } = fixture()
+  const leave = await service.enter('demo', null, { version: 1, generation: 'g', revision: 'demo--c',
+    assetRevisions: ['demo--b', 'demo--a'] })
+  try {
+    assert.equal([...rows.values()][0].assetRevisionsJson, '["demo--b","demo--a"]')
+  } finally { await leave() }
+})
+
 test('request registrations span proxy work and reject racing switches without leaking rows', async () => {
   const { rows, service } = fixture()
   const finish = await service.enter('demo')
@@ -260,8 +288,9 @@ test('all instances see deletion and the traffic switch window but a build does 
 
 test('deactivation shares the lock, rejects a concurrent refresh and persists exact targets', async () => {
   const app = 'orders', generation = 'g'
+  const release = { generation, resourceId: 'r', change: 'c' }
   const { rows, service } = fixture(false, { acaVerified: true, managedApps: new Set([app]), cleanupApps: new Set([app]),
-    getApp: async () => ({ app, etag: 'v1', release: { generation, resourceId: 'r', change: 'c' } }) })
+    getApp: async () => ({ app, etag: 'v1', release }) })
   const command = { app, generation, operation: 'deactivate', appEtag: 'v1', requesterOid: 'admin', targetsJson: '["orders--a"]' }
   await service.refresh({ app })
   await assert.rejects(service.transition(command), { code: 'DEPLOYMENT_ACTIVE' })
@@ -270,6 +299,9 @@ test('deactivation shares the lock, rejects a concurrent refresh and persists ex
   await assert.rejects(service.transition(command), { code: 'REVISION_MISMATCH' })
   rows.set('revisions', { partitionKey: app, rowKey: 'revisions', generation, status: 'ready', prefix: 'rev.1.', count: 1 })
   rows.set('rev.1.0', { partitionKey: app, rowKey: 'rev.1.0', data: '{"name":"orders--a","active":true,"canDeactivate":true}' })
+  release.assetHistory = { prod: [], stage: [{ revision: 'orders--a', expiresAt: Date.UTC(2026, 11, 13) + 60_000 }] }
+  await assert.rejects(service.transition(command), { code: 'REVISION_MISMATCH' })
+  delete release.assetHistory
   const { deploymentId } = await service.transition(command)
   assert.equal(rows.get(deploymentId).targetsJson, command.targetsJson)
   assert.equal(rows.get(deploymentId).requesterAdmin, true)
@@ -393,6 +425,56 @@ test('relay ticket skips SAS; old and expired tickets cannot upload through Gate
   await assert.rejects(service.upload(await service.get('own', sas.deploymentId), []), { status: 409 })
   tick(600_001)
   await assert.rejects(service.upload(await service.get('own', relay.deploymentId), []), { status: 410 })
+})
+
+test('registry cleanup discovers opted-in releases and rechecks policy under the app lock', async () => {
+  const app = 'orders', release = { generation: 'g', resourceId: 'aca', change: 'c' }
+  const current = { app, etag: 'v1', release, deploymentPolicy: { provisioning: 'automatic', autoCleanup: true } }
+  const options = { policySource: 'registry', acaVerified: true, autoPrepare: true, manualDeactivate: true,
+    listApps: async () => [current], getApp: async () => current }
+  for (const override of [{}, { manualDeactivate: false }, { autoPrepare: false }, { acaVerified: false },
+    { reservedApps: new Set([app]) }, { getApp: async () => ({ ...current, deploymentPolicy: undefined }) }]) {
+    const { service, rows } = fixture(false, { ...options, ...override })
+    await service.reconcile()
+    assert.equal(rows.has('cleanup-schedule'), !Object.keys(override).length)
+  }
+  const manual = { ...current, deploymentPolicy: { provisioning: 'manual', autoCleanup: true } }
+  const denied = fixture(false, { ...options, autoPrepare: false, manualDeactivate: false,
+    listApps: async () => [manual], getApp: async () => manual })
+  await denied.service.reconcile()
+  assert.equal(denied.rows.size, 0)
+  manual.release = { ...release, cleanupAuthorized: true }
+  const { service, rows } = fixture(false, { ...options, autoPrepare: false, manualDeactivate: false,
+    listApps: async () => [manual], getApp: async () => manual })
+  await service.reconcile()
+  assert.equal(rows.get(rows.get('active').deploymentId).operation, 'cleanup')
+  const revoked = fixture(false, { ...options, getApp: async () => revoked.rows.has('active')
+    ? { ...current, deploymentPolicy: { provisioning: 'automatic', autoCleanup: false } } : current })
+  await revoked.service.reconcile()
+  assert.equal(revoked.rows.size, 0)
+})
+
+test('a locked settings write fails closed when the registry policy is missing or unreadable', async () => {
+  const app = 'orders'
+  const unavailable = new Error('unavailable')
+  for (const getApp of [async () => ({ app, etag: 'v1', release: {} }), async () => { throw unavailable }]) {
+    const { service, rows } = fixture(false, { policySource: 'registry', getApp })
+    await assert.rejects(service.saveSettings(app, 'v1', () => 'saved'), e => e === unavailable || e.code === 'APP_MIGRATION_REQUIRED')
+    assert.equal(rows.has('active'), false)
+  }
+})
+
+test('registry operations cannot hand off a stale upload or bypass automatic delete permission', async () => {
+  const app = 'orders', generation = 'g'
+  const record = { app, stage: 'dev', etag: 'v1', release: { generation, resourceId: 'aca', change: 'c' },
+    deploymentPolicy: { provisioning: 'automatic', autoCleanup: false } }
+  const { service, rows } = fixture(false, { policySource: 'registry', acaVerified: true, autoPrepare: true,
+    getApp: async name => name === app ? record : undefined })
+  await assert.rejects(service.transition({ app, operation: 'delete', generation, appEtag: 'v1' }), { code: 'DEPLOYMENT_DISABLED' })
+  const { deploymentId } = await service.start(app, 'developer', false, undefined, 'gateway', 'v1')
+  delete record.deploymentPolicy
+  await assert.rejects(service.complete(await service.get(app, deploymentId)), { code: 'DEPLOYMENT_DISABLED' })
+  assert.equal(rows.get(deploymentId).status, 'awaitingUpload')
 })
 
 test('reconcile queues separate system cleanup after successful switches and once daily across replicas', async () => {

@@ -6,13 +6,13 @@ export async function submitGatewayBuild(options) {
   const { app, deploymentId: id } = row
   if (row.tagPrefix !== undefined && (!/^git-[0-9a-f]{7}-$/.test(row.tagPrefix) ||
     row.tagPrefix !== `git-${row.commit?.slice(0, 7)}-`)) return
-  if (!canDeploy(options, app) || row.operation !== 'deploy' || app === 'ikgw-build-input' || row.partitionKey !== app || row.rowKey !== id || appFromDeploymentId(id) !== app ||
+  if (!options.acaVerified || row.operation !== 'deploy' || app === 'ikgw-build-input' || row.partitionKey !== app || row.rowKey !== id || appFromDeploymentId(id) !== app ||
     row.status !== 'building' || !row.gatewayBuildRequested || row.runId || !guid.test(row.requesterOid) ||
     !(Date.parse(row.leaseUntil) > Date.now()) || row.blobName !== `${id}.tar.gz` || !/^"0x[0-9a-f]+"$/i.test(row.sourceEtag)) return
   const lock = await table.getEntity(app, 'active')
   if (lock.deploymentId !== id || lock.gatewayBuildId || !lock.etag || lock.etag === '*') return
   const current = await getApp(app)
-  if (current?.app !== app || !row.appEtag || current.etag !== row.appEtag) return
+  if (current?.app !== app || !row.appEtag || current.etag !== row.appEtag || !canDeploy(options, app, current)) return
   if ((row.autoPrepare === true) !== firstAutomaticDeployment(options, current) || !await deploymentTargetValid(current, getApp)) return
   const development = current.stage === 'dev' ? current : current.stage === 'live' && current.release?.development
   if (!development || !matchesOid(development.members, row.requesterOid)) return

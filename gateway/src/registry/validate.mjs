@@ -50,6 +50,11 @@ function validateStaticUpstream(value, suffix) {
   return url
 }
 
+export function validDeploymentPolicy(policy) {
+  return policy != null && Object.keys(policy).length === 2 &&
+    ['automatic', 'manual'].includes(policy.provisioning) && typeof policy.autoCleanup === 'boolean'
+}
+
 export function validateApp(input, { staticUpstreamSuffix, now = () => new Date() } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('INVALID_APP', 'app', 'must be an object')
   const app = validateName(input.app, 'app', 'INVALID_APP', true)
@@ -73,6 +78,10 @@ export function validateApp(input, { staticUpstreamSuffix, now = () => new Date(
   const updatedBy = input.updatedBy ?? ''
   if (typeof updatedAt !== 'string' || typeof updatedBy !== 'string') throw fail('INVALID_APP', 'updatedAt', 'must be a string')
   const record = { app, displayName, description, icon, iconColor, enabled, access, stage, members, apis, staticUpstream, updatedAt, updatedBy }
+  if (input.deploymentPolicy !== undefined) {
+    if (!validDeploymentPolicy(input.deploymentPolicy)) throw fail('INVALID_APP', 'deploymentPolicy', 'invalid deployment policy')
+    record.deploymentPolicy = { ...input.deploymentPolicy }
+  }
   if (input.release != null) {
     const release = input.release
     const invalid = field => fail('INVALID_APP', `release.${field}`, 'invalid release')
@@ -92,7 +101,7 @@ export function validateApp(input, { staticUpstreamSuffix, now = () => new Date(
       const dev = release.development
       if (!dev || typeof dev !== 'object' || Array.isArray(dev) || (dev.app && dev.app !== app)) throw invalid('development')
       record.release.development = validateApp({
-        ...dev, app, stage: 'dev', access: 'members', staticUpstream: null, release: undefined,
+        ...dev, app, stage: 'dev', access: 'members', staticUpstream: null, release: undefined, deploymentPolicy: undefined,
         updatedAt: dev.updatedAt ?? updatedAt, updatedBy: dev.updatedBy ?? updatedBy,
       }, { staticUpstreamSuffix, now })
     }

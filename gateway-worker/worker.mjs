@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 export const terminal = new Set(['succeeded', 'failed', 'needsOperator', 'expired'])
 export const fail = code => Object.assign(new Error(code), { safeCode: code })
@@ -44,9 +44,40 @@ export function publication({ app, displayName = app, description = '', icon = '
   return { displayName, description, icon, iconColor, apis: [...apis] }
 }
 
+const assetWindow = 600_000
+const assetLimit = 8
+
+export function liveAssetHistory(release, now) {
+  const history = { prod: [], stage: [] }
+  if (release.assetHistory === undefined) return history
+  const app = (release.stageRevision ?? release.prodRevision)?.split('--')[0]
+  for (const role of Object.keys(history)) {
+    const entries = release.assetHistory?.[role]
+    requireThat(Array.isArray(entries) && entries.length <= assetLimit, 'INVALID_ASSET_HISTORY')
+    for (const entry of entries) {
+      requireThat(app && revisionFor(app, entry?.revision) && entry.revision.length <= 64 &&
+        Number.isSafeInteger(entry.expiresAt) && entry.expiresAt <= now + assetWindow, 'INVALID_ASSET_HISTORY')
+      if (entry.expiresAt > now) history[role].push(entry)
+    }
+  }
+  return history
+}
+
+function nextAssetHistory(release, next, now) {
+  const history = liveAssetHistory(release, now)
+  for (const role of Object.keys(history)) {
+    const from = release[`${role}Revision`], to = next[`${role}Revision`]
+    history[role] = history[role].filter(({ revision }) => revision !== to && revision !== from)
+    if (from && from !== to) history[role].unshift({ revision: from, expiresAt: now + assetWindow })
+    // Never silently evict an unexpired bundle during rapid switches.
+    requireThat(history[role].length <= assetLimit, 'ASSET_HISTORY_FULL')
+  }
+  return history
+}
+
 function planRelease(record, row, aca, revision) {
   const { app, operation, targetRevision } = record
-  const { etag, release = {}, ...development } = row
+  const { etag, release = {}, deploymentPolicy, ...development } = row
   const { prodRevision: prod, stageRevision: stage, previousRevision: previous } = release
   const base = aca.traffic?.find(t => t.weight === 100)?.revisionName
   requireThat(!release.resourceId || release.resourceId === aca.id, 'TARGET_CHANGED')
@@ -86,6 +117,7 @@ function planRelease(record, row, aca, revision) {
     next.stageRevision = stage === targetRevision && prod ? prod : stage
   }
   next.stageUpstream = next.stageRevision === next.prodRevision ? aca.upstream : aca.stageUpstream
+  if (release.routing?.mode === 'revision') nextAssetHistory(release, next, Date.now())
   return { delta, traffic: trafficFor(base, next.prodRevision, next.stageRevision), base }
 }
 
@@ -176,7 +208,15 @@ async function prepareApp({ record, targetId, state, cloud, bootstrap, permitted
   return aca
 }
 
-export async function runDeployment({ record, save, guard, authorize, commit, cloud, bootstrap, drain, pause = () => sleep(5000), polls = 240 }) {
+// Bind the pre-commit checkpoint to the exact serialized app without duplicating it in Table storage.
+function commitHash(record, { committing, commitHash, ...checkpoint }, { etag, ...app }) {
+  const { deploymentId, appEtag, operation, targetRevision, promotionJson, requesterOid } = record
+  return createHash('sha256').update(JSON.stringify([
+    deploymentId, appEtag, operation, targetRevision, promotionJson, requesterOid, checkpoint, app,
+  ])).digest('hex')
+}
+
+export async function runDeployment({ record, save, guard, authorize, commit, readCommitted, cloud, bootstrap, drain, pause = () => sleep(5000), polls = 240 }) {
   if (terminal.has(record.status) || record.status === 'awaitingUpload') return
   const { deploymentId: id, app, operation, status } = record
   const state = structuredClone(record.workerState ?? {})
@@ -259,12 +299,47 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
     const aca = await current()
     requireThat(aca.ready && aca.snapshot === state.snapshot && aca.change === `${id}/switch` &&
       sameTraffic(aca.traffic, state.traffic), 'TARGET_CHANGED')
+    return aca
+  }
+  const succeed = (etag, release) => persist({ committedEtag: etag }, { status: 'succeeded', previewUrl: `/app/${app}-stage/`,
+    ...(release.prodRevision && { appPath: `/app/${app}/` }) })
+  const recoverCommit = async () => {
+    requireThat(state.committing === true && state.switch === true && !state.pending && !state.restore && !state.committedEtag &&
+      state.operation === operation && state.targetId === cloud.targetId(app) && validId(state.generation) &&
+      Number.isSafeInteger(state.routingVersion) && state.routingVersion > 0 && concrete(record.appEtag) &&
+      state.commitHash, 'REMOTE_INDETERMINATE')
+    await guard()
+    const row = await readCommitted(record)
+    const { release, etag } = row
+    requireThat(concrete(etag) && etag !== record.appEtag && commitHash(record, state, row) === state.commitHash &&
+      release.routing?.mode === 'revision' && release.routing.version === state.routingVersion &&
+      release.routing.generation === state.generation && release.change === `${id}/switch`, 'TARGET_CHANGED')
+    if (deploy) requireThat(state.revision === true && state.submitted === true && state.runId &&
+      release.stageRevision === deploymentRevision(record, state.runId) && release.stageDigest === state.digest, 'TARGET_CHANGED')
+    else requireThat(release.transitionId === id && release.historyId === id && release.prodRevision === record.targetRevision, 'TARGET_CHANGED')
+    const target = deploy ? release.stageRevision : release.prodRevision
+    const digest = deploy ? release.stageDigest : release.prodDigest
+    requireThat(validDigest(digest), 'IMAGE_MISMATCH')
+    await verifyRevision(target, digest)
+    const aca = await checkSwitch()
+    requireThat(aca.marker === `${id}/switch` && aca.templateHash === state.templateHash && matchesRelease(aca, release), 'TARGET_CHANGED')
+    await succeed(etag, release)
   }
   try {
     requireThat(validId(id) && id.split('.')[0] === app && ['deploy', 'promote', 'rollback'].includes(operation), 'INVALID_DEPLOYMENT')
     let revision = deploymentRevision(record, state.runId)
     const targetId = cloud.targetId(app)
+    if (state.committing && state.routingVersion) {
+      requireThat(status === 'linking' && (!deploy || (record.gatewayBuildRequested === true &&
+        record.runId === state.runId && record.digest === state.digest)), 'REMOTE_INDETERMINATE')
+      await recoverCommit()
+      return
+    }
     const row = await permitted()
+    const routing = row.release?.routing
+    if (routing !== undefined) requireThat(routing && ['revision', 'legacy'].includes(routing.mode) &&
+      routing.generation === row.release.generation && Number.isSafeInteger(routing.version) && routing.version > 0, 'TARGET_CHANGED')
+    const routingVersion = routing?.mode === 'revision' ? routing.version : undefined
     const first = !!cloud.automatic?.(app) && !row.release
     requireThat(first === (record.autoPrepare === true) &&
       (!first || (deploy && row.stage === 'dev' && row.staticUpstream == null)), 'APP_NOT_AUTHORIZED')
@@ -290,12 +365,12 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
         if (row.release?.prodRevision) requireThat(validDigest(row.release.prodDigest) &&
           pinned.image === `${cloud.registry}/${app}@${row.release.prodDigest}`, 'TARGET_CHANGED')
       }
-      await persist({ targetId, operation, original: aca.traffic, traffic, snapshot: aca.snapshot,
+      await persist({ targetId, operation, original: aca.traffic, traffic, snapshot: aca.snapshot, ...(routingVersion && { routingVersion }),
         generation: aca.generation, originalChange: aca.change, templateHash: aca.templateHash,
         upstream: aca.upstream, stageUpstream: aca.stageUpstream })
     }
     requireThat(state.targetId === targetId && validId(state.generation) && concrete(state.snapshot) &&
-      state.operation === operation && !state.committing &&
+      state.operation === operation && state.routingVersion === routingVersion && !state.committing &&
       ['queued', 'building', 'deploying', 'verifying', 'linking'].includes(status), 'REMOTE_INDETERMINATE')
     const plan = () => planRelease(record, row, { ...state, id: targetId, traffic: state.original }, revision)
     let { delta, traffic } = plan()
@@ -379,7 +454,7 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
         requireThat(before.ready && before.snapshot === state.snapshot && sameTraffic(before.traffic, state.original), 'TARGET_CHANGED')
         await permitted()
         await persist({}, { status: 'linking' })
-        await drain?.()
+        if (!routingVersion) await drain?.()
       }
       await mutate('switch', () => cloud.traffic(record, traffic, state.snapshot, 'switch'), aca => sameTraffic(aca.traffic, traffic))
     }
@@ -391,11 +466,24 @@ export async function runDeployment({ record, save, guard, authorize, commit, cl
     await verifyRevision(target, digest)
     await checkSwitch()
     await permitted()
-    await persist({ committing: true })
-    const etag = await commit(record, delta)
-    requireThat(concrete(etag), 'REMOTE_INDETERMINATE')
-    await persist({ committedEtag: etag }, { status: 'succeeded', previewUrl: `/app/${app}-stage/`,
-      ...(next.prodRevision && { appPath: `/app/${app}/` }) })
+    if (first && cloud.registryPolicy) delta.deploymentPolicy = row.deploymentPolicy ?? { provisioning: 'automatic', autoCleanup: false }
+    if (routingVersion) {
+      if (!deploy) next.historyId = id
+      const now = Date.now()
+      next.assetHistory = nextAssetHistory(row.release, next, now)
+      Object.assign(delta, { updatedAt: new Date(now).toISOString(), updatedBy: record.requesterOid })
+    }
+    await persist({ committing: true, ...(routingVersion && { commitHash: commitHash(record, state, { ...row, ...delta }) }) })
+    let etag
+    try {
+      etag = await commit(record, delta)
+      requireThat(concrete(etag), 'REMOTE_INDETERMINATE')
+    } catch (error) {
+      if (!routingVersion || error.safeCode === 'LEASE_LOST') throw error
+      await recoverCommit()
+      return
+    }
+    await succeed(etag, next)
   } catch (error) {
     if (error.safeCode === 'LEASE_LOST') throw error
     const code = error.safeCode ?? 'REMOTE_INDETERMINATE'

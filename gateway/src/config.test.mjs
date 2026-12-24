@@ -51,6 +51,13 @@ test('cloud deployments are opt-in and require a managed identity and private cr
   assert.throws(() => loadConfig(enabled), /Task/)
   enabled.DEPLOYMENT_ACR_TASK_ID = `/subscriptions/${env.AZURE_CLIENT_ID}/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/buildacr/tasks/build`
   enabled.DEPLOYMENT_ACR_LOCATION = 'koreacentral'
+  assert.equal(loadConfig(enabled).deployments.policySource, 'env')
+  assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_POLICY_SOURCE: 'other' }), /POLICY_SOURCE/)
+  const registry = { ...enabled, DEPLOYMENT_POLICY_SOURCE: 'registry', DEPLOYMENT_MANAGED_APPS: '*', DEPLOYMENT_CLEANUP_APPS: '*' }
+  assert.equal(loadConfig(registry).deployments.policySource, 'registry')
+  assert.equal(loadConfig(registry).deployments.managedApps.size, 0)
+  assert.equal(loadConfig(registry).deployments.cleanupApps.size, 0)
+  assert.throws(() => loadConfig({ ...registry, DEPLOYMENT_ACR_TASK_ID: '', DEPLOYMENT_ACR_LOCATION: '' }), /Task/)
   const automatic = { ...enabled, DEPLOYMENT_MANAGED_APPS: ' ', DEPLOYMENT_AUTO_PREPARE: 'true',
     DEPLOYMENT_RESERVED_APPS: 'gateway, bootstrap,worker-image' }
   assert.equal(loadConfig(env).deployments.autoPrepare, false)

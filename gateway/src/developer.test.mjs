@@ -50,7 +50,7 @@ async function setup(t, { seed = {}, env = {}, deploymentEnv, deployments } = {}
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const etagFor = async (path, cookie = dev) => (await call(path, { cookie })).headers.get('etag')
-  return { call, cookieFor, dev, logs, revoked, revokedWhere, etagFor, registry }
+  return { call, cookieFor, dev, logs, revoked, revokedWhere, etagFor, registry, devSessions }
 }
 
 const create = (call, cookie, app = 'beta') => call('/gw/api/dev/apps', { cookie, method: 'POST', body: { app, displayName: 'B', access: 'all', enabled: false, stage: 'live' } })
@@ -131,6 +131,86 @@ test('reserved aliases and injected release data cannot be registered; real lega
   assert.equal((await call('/gw/api/dev/apps', { method: 'POST', body: { app: 'new', release: orders.release } })).status, 400)
   assert.equal((await call('/app/orders-stage/api/pgapi/')).status, 403)
   assert.equal((await (await call('/gw/api/dev/apps')).json())[0].previewPath, null)
+})
+
+test('a developer session uses the STAGE target during first approval before PROD exists', async t => {
+  const release = { ...orders.release, prodRevision: null, generation: 'g', routing: { mode: 'revision', generation: 'g', version: 1 } }
+  const { call, devSessions, dev } = await setup(t, { ...managed,
+    seed: { apps: [{ ...orders, stage: 'dev', members: [ann.username], staticUpstream: null, release }] },
+    deployments: { ...managed.deployments, blocked: async (name, route) => route?.revision !== 'orders--b' } })
+  devSessions.get = () => ({ sessionId: dev.split('=')[1], user: { ...ann, roles: ['Gateway.Developer'] }, generation: 'g', app: 'orders' })
+  assert.equal((await call('/auth/me', { headers: { 'x-gateway-dev-session': 'test' } })).status, 200)
+})
+
+test('revision routing pins the selected role and rechecks authorization on an ETag race', async t => {
+  const routing = { mode: 'revision', generation: 'g', version: 1 }
+  const release = { ...orders.release, generation: 'g', routing }
+  const routes = []
+  const { call, registry } = await setup(t, { ...managed, seed: { apps: [{ ...orders, release }] },
+    deployments: { ...managed.deployments, enter: async (name, abort, route) => {
+      routes.push(route)
+      if (routes.length === 1) {
+        const original = registry.authoritative.getApp
+        registry.authoritative.getApp = async app => ({ ...await original(app), etag: 'changed', enabled: false })
+      }
+      return Object.assign(async () => {}, { valid: () => true })
+    } } })
+  assert.equal((await call('/app/orders/')).status, 404)
+  assert.equal(routes[0].revision, 'orders--a')
+  assert.equal(routes[0].target.hostname, 'orders--a.internal.example.com')
+})
+
+test('only hashed asset GET leases include live candidates for the requested role', async t => {
+  const entry = revision => ({ revision, expiresAt: Date.now() + 60_000 })
+  const release = { ...orders.release, generation: 'g', routing: { mode: 'revision', generation: 'g', version: 1 },
+    previousRevision: 'orders--ancient', assetHistory: {
+      stage: [entry('orders--d'), entry('orders--c'), entry('other--e'), { revision: 'orders--old', expiresAt: Date.now() }],
+      prod: [entry('orders--f')],
+    } }
+  const routes = []
+  const { call } = await setup(t, { ...managed, seed: { apps: [{ ...orders, release }] },
+    deployments: { ...managed.deployments, enter: async (name, abort, route) => { routes.push(route); return null } } })
+  for (const path of ['/app/orders-stage/assets/main-12345678.css', '/app/orders/assets/app-12345678.js', '/app/orders/'])
+    assert.equal((await call(path)).status, 503)
+  assert.deepEqual(routes.map(r => r.assetRevisions), [['orders--d', 'orders--c'], ['orders--f'], undefined])
+})
+
+test('legacy rollback keeps role-specific live assets and pins only the current revision for ordinary requests', async t => {
+  const release = { ...orders.release, generation: 'g', routing: { mode: 'legacy', generation: 'g', version: 2 },
+    assetHistory: { prod: [{ revision: 'orders--f', expiresAt: Date.now() + 60_000 }],
+      stage: [{ revision: 'orders--d', expiresAt: Date.now() + 600_001 + 60_000 }, { revision: 'orders--c', expiresAt: Date.now() + 60_000 }] } }
+  const routes = []
+  const { call } = await setup(t, { ...managed, seed: { apps: [{ ...orders, release }] },
+    deployments: { ...managed.deployments, enter: async (name, abort, route) => { routes.push(route); return null } } })
+  for (const path of ['/app/orders-stage/assets/main-12345678.css', '/app/orders/assets/app-12345678.js', '/app/orders/'])
+    assert.equal((await call(path)).status, 503)
+  assert.deepEqual(routes.map(r => [r.revision, r.target, r.assetTargets?.map(a => a.target.hostname)]), [
+    ['orders--b', undefined, ['orders--c.internal.example.com']],
+    ['orders--a', undefined, ['orders--f.internal.example.com']],
+    ['orders--a', undefined, undefined],
+  ])
+})
+
+test('missing lease support disables historical asset targets', async t => {
+  const release = { ...orders.release, generation: 'g', routing: { mode: 'revision', generation: 'g', version: 1 },
+    assetHistory: { prod: [{ revision: 'orders--f', expiresAt: Date.now() + 60_000 }], stage: [] } }
+  let seen
+  const { call } = await setup(t, { ...managed, seed: { apps: [{ ...orders, release }] },
+    deployments: { ...managed.deployments, blocked: async (name, route) => { seen = route; return true } } })
+  assert.equal((await call('/app/orders/assets/app-12345678.js')).status, 503)
+  assert.equal(seen.revision, 'orders--a')
+  assert.equal(seen.assetTargets, undefined)
+})
+
+test('preview pins STAGE and rejects a revision belonging to another app', async t => {
+  for (const stageRevision of ['orders--b', 'other--b']) {
+    const release = { ...orders.release, generation: 'g', stageRevision, routing: { mode: 'revision', generation: 'g', version: 1 } }
+    let seen
+    const { call } = await setup(t, { ...managed, seed: { apps: [{ ...orders, release }] },
+      deployments: { ...managed.deployments, enter: async (name, abort, route) => { seen = route; return null } } })
+    assert.equal((await call('/app/orders-stage/')).status, 503)
+    assert.equal(seen?.target.hostname, stageRevision === 'orders--b' ? 'orders--b.internal.example.com' : undefined)
+  }
 })
 
 test('STAGE checks development role, membership and API list independently of PROD', async t => {

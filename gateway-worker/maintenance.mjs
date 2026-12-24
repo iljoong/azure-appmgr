@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { fail, validDigest, validId, publication } from './worker.mjs'
+import { fail, validDigest, validId, publication, liveAssetHistory } from './worker.mjs'
 
 export function migrate(row, aca, digest, developers = []) {
   const { app, stage } = row
@@ -28,9 +28,14 @@ export function migrate(row, aca, digest, developers = []) {
   } }
 }
 
+export function protectedAssets(release, now) {
+  const { prod, stage } = liveAssetHistory(release, now)
+  return new Set([...prod, ...stage].map(entry => entry.revision))
+}
+
 export function retention(release, aca, revisions, manifests, now = Date.now()) {
   const protectedNames = new Set([release.prodRevision, release.previousRevision, release.stageRevision,
-    aca.revision, ...aca.traffic.map(t => t.revisionName)])
+    aca.revision, ...aca.traffic.map(t => t.revisionName), ...protectedAssets(release, now)])
   const used = new Set([release.prodDigest, release.stageDigest, release.previousDigest])
   const cutoff = now - 30 * 86400000
   const deactivate = []
@@ -62,13 +67,22 @@ export async function restorePrevious(table, row) {
   return { ...row, release: { ...r, previousDigest: snapshot.previousDigest, previousSettings: snapshot.previousSettings } }
 }
 
-export async function drain(table, app, guard, attempts = 60) {
+export async function drain(table, app, guard, attempts = 60, { revision, exceptVersion } = {}) {
   const filter = `PartitionKey eq '${app}' and RowKey ge 'request.' and RowKey lt 'request/'`
   for (let i = 0; i < attempts; i++) {
     await guard()
     let busy = false
     for await (const row of table.listEntities({ queryOptions: { filter } })) {
       if (!row.rowKey.startsWith('request.')) continue
+      if (exceptVersion && row.routingVersion === exceptVersion) continue
+      if (revision && row.revision && row.revision !== revision && row.assetRevision !== revision) {
+        if (row.assetRevisionsJson === undefined) continue
+        try {
+          const assets = JSON.parse(row.assetRevisionsJson)
+          if (Array.isArray(assets) && assets.every(name => typeof name === 'string' &&
+              name.startsWith(`${app}--`) && name !== revision)) continue
+        } catch { /* An unreadable lease protects all revisions until expiry. */ }
+      }
       if (row.etag && row.etag !== '*' && Date.parse(row.leaseUntil) < Date.now()) {
         try {
           await table.deleteEntity(app, row.rowKey, { etag: row.etag })

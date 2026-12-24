@@ -26,6 +26,15 @@ test('new Git uploads bind the Task tag prefix to the first seven HEAD digits', 
   assert.equal(values.find(v => v.name === 'tag_prefix')?.value, 'git-85391e0-')
 })
 
+test('registry builds check current provisioning before claiming the Task', async () => {
+  for (const [provisioning, count] of [[undefined, 0], ['automatic', 0], ['manual', 1]]) {
+    const f = setup()
+    const current = { ...await f.getApp(), release: {}, ...(provisioning && { deploymentPolicy: { provisioning, autoCleanup: false } }) }
+    await submitGatewayBuild({ ...f, policySource: 'registry', getApp: async name => name === app ? current : undefined })
+    assert.equal(f.requests.length, count)
+  }
+})
+
 test('automatic builds distinguish first admission from a released app and recheck target eligibility', async () => {
   for (const [first, current, alias, count] of [
     [true, {}, false, 1], [false, { stage: 'live', release: { development: { members: [oid] } } }, false, 1],

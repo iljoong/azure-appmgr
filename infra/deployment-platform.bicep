@@ -19,6 +19,8 @@ param taskResourceId string
 param gatewayAppName string
 @description('Same-subscription group name, not an ARM ID. Blank uses the platform group.')
 param appsResourceGroupName string = ''
+@allowed(['env', 'registry'])
+param deploymentPolicySource string = 'env'
 param deploymentManagedApps string = ''
 param deploymentAutoPrepare bool = false
 param deploymentAutoDelete bool = false
@@ -224,13 +226,16 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_PULL_IDENTITY_ID', value: pullIdentityId }
             { name: 'DEPLOYMENT_ACA_DOMAIN', value: environment.properties.defaultDomain }
             { name: 'DEPLOYMENT_APPS_RESOURCE_GROUP_ID', value: appsGroup.outputs.groupId }
-            { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+            { name: 'DEPLOYMENT_POLICY_SOURCE', value: deploymentPolicySource }
+            ...(deploymentPolicySource == 'env' ? [
+              { name: 'DEPLOYMENT_MANAGED_APPS', value: managedApps }
+              { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
+            ] : [])
             { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
             { name: 'DEPLOYMENT_AUTO_DELETE', value: deploymentAutoDelete ? 'true' : 'false' }
             { name: 'DEPLOYMENT_MANUAL_DEACTIVATE', value: deploymentManualDeactivate ? 'true' : 'false' }
             { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
             { name: 'DEPLOYMENT_BOOTSTRAP_IMAGE', value: bootstrapImage }
-            { name: 'DEPLOYMENT_CLEANUP_APPS', value: join(cleanupApps, ',') }
             { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
             { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
           ]

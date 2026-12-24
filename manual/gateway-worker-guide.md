@@ -165,7 +165,26 @@ node operator.mjs unlock orders --stopped maintenance.<UUID>
 
 삭제 요청 후 Worker는 3초 간격으로 최대 31회 ACA 부재를 확인합니다. `DELETE_PENDING` 또는 `REMOTE_INDETERMINATE`로 운영자 확인이 필요하면 작업 ID로 삭제 의도와 Azure 작업 이력을 대조합니다. 관리자 화면의 상태 조회가 끝나도 서버 작업이 취소되지는 않습니다.
 
+## 관리 앱 정책 이관과 원복
+
+1. 접수를 중지하고 작업과 잠금을 배출합니다. 기존 두 목록과 자동 준비 설정을 보관하고 실제 ACA 소유 태그·세대·앱 행과 대조합니다. 목록에만 있고 대상이 없는 앱은 자동 등록하지 않습니다.
+2. 별도 유지보수 ID와 대상 앱만 지정한 `DEPLOYMENT_MANAGED_APPS`로 `node operator.mjs policy-import <app> --provisioning automatic`을 실행합니다. 수동 준비 앱은 `manual`을 사용합니다. 기존 앱별 비활성화 역할을 확인한 수동 앱만 `--cleanup-authorized`를 추가하고 기존 정리 대상이면 `--auto-cleanup`도 추가합니다. 이 명령은 Azure 권한을 부여하지 않습니다. Bicep의 앱별 역할 입력은 런타임 목록과 별도로 유지합니다.
+3. 계획의 대상·세대·ETag와 정책을 확인하고 같은 명령에 `--apply <confirm>`을 추가합니다. 모든 관리 앱을 재조회한 뒤 Worker → Gateway 순으로 `deploymentPolicySource=registry`(`DEPLOYMENT_POLICY_SOURCE=registry`)를 적용합니다. 두 서비스가 일치할 때만 접수를 재개합니다. 기존 release에 정책이 없으면 배포가 차단됩니다.
+4. 원복 시 다시 접수를 중지하고 배출합니다. 전환 후 추가된 앱과 변경된 정리 승인까지 대조하여 양쪽 목록을 복원하고 두 서비스를 `env`로 되돌립니다. 정책 행과 배포 이력은 삭제하지 않습니다. 라우팅 방식의 원복은 별도입니다.
+
+## 관리 앱 라우팅 변경과 원복
+
+[비운영 인수 기준과 원복 판단표](../docs/superpowers/specs/2026-12-24-reversible-revision-routing-design.md#라우팅-방식-원복)를 먼저 확인하세요. Azure 비운영 왕복 시험 전 운영 활성화 금지입니다. 관리자 화면의 **롤백**은 앱 버전만 바꿉니다.
+
+1. 환경을 대조하고 기존 이미지 digest와 트래픽을 보존하세요. 변경 접수와 정리를 중지하고 작업을 배출합니다. 모든 Gateway와 Worker에 호환 이미지를 배포한 뒤 구버전 복제본·실행이 없는지 확인합니다. Gateway의 `GATEWAY_STATIC_UPSTREAM_SUFFIX`와 내부 DNS·TLS 및 리비전 직접 연결을 검증합니다.
+2. 별도 유지보수 Job에서 `MAINTENANCE_CLIENT_ID`와 해당 앱을 포함한 **명시적** `DEPLOYMENT_MANAGED_APPS`를 사용합니다. 자동 준비 권한은 상속되지 않습니다. 기존 이관용 Table 권한과 ACA 읽기 권한이 필요합니다. 운영 Worker의 목록이나 역할은 변경하지 마세요.
+3. `/worker`에서 `node operator.mjs route-revision <app>`으로 계획을 검토하고 같은 명령에 `--apply <confirm>`을 붙입니다. 원복은 `route-legacy`로 동일하게 진행합니다. 도구는 역할별 실제 ACA 트래픽·digest와 두 경로의 HTML·참조 자산 지문을 비교합니다. 동일 빌드의 재배포는 지문만으로 구별되지 않으므로 ACA 리비전 이름과 가중치도 대조합니다.
+4. `awaitingFleetVerification`은 완료가 아닙니다. 앱 행이 바뀌었지만 변경 잠금이 남아 있습니다. 각 복제본에서 인증된 페이지·API 요청을 실행해 `routing: <app> <owner> version=… replica=…` 로그, 실제 경로와 권한을 확인합니다. 이전 Worker 실행이 0개이고 트래픽을 받는 모든 복제본이 새 버전을 보고한 경우에만 `node operator.mjs route-confirm <app> --fleet-verified <owner>`로 배출과 재검사를 마치고 잠금을 해제합니다. 이 옵션은 운영자의 확인이며 Azure 복제본 목록을 자동 조회하지 않습니다.
+5. 중단 시 `deployments`의 해당 앱 `active` 행에서 `deploymentId`(owner)를 확인하세요. 이미 목표 앱 행이 저장됐으면 4단계를 재개합니다. 저장 **전**에 중단됐고 기존 실행이 종료됐을 때만 `node operator.mjs route-cancel <app> --stopped <owner>`로 검토 후 `--apply <confirm>`을 붙여 취소합니다. 취소 응답이 유실되고 잠금이 남아 있으면 계획부터 다시 조회합니다. 불일치 시 강제 해제하지 마세요. 모든 앱의 원복 확인과 이전 자산 호환 기간 종료 전에는 구버전 이미지를 투입하지 마세요.
+
 ## 운영: 상태 확인과 복구
+
+기본 `legacy`에서는 배포·승인·롤백의 `linking` 중 해당 앱의 PROD·STAGE 웹 및 API 새 요청에 `503 DEPLOYMENT_ACTIVE`를 반환합니다. `revision`에서는 정상 전환 중 같은 세대·버전의 요청을 계속 처리합니다. 삭제나 미확정 전환 등으로 차단이 지속되면 아래 작업 상태와 태그를 대조하세요.
 
 Worker는 PATCH 직전 대상을 재조회하고 결과를 실제 ingress·태그와 대조합니다. 설정이 바뀌었거나 결과를 확정할 수 없으면 덮어쓰지 말고 다음 두 태그를 Table의 세대·변경 ID 및 작업 체크포인트와 비교하세요.
 

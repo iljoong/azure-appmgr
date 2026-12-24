@@ -17,6 +17,48 @@ const client = (handler, extra = {}) => createAzureCloud({ env, credential: { ge
 const automatic = { ...env, DEPLOYMENT_MANAGED_APPS: '', DEPLOYMENT_AUTO_PREPARE: 'true',
   DEPLOYMENT_RESERVED_APPS: 'gateway,platform/image', DEPLOYMENT_BOOTSTRAP_IMAGE: `images.azurecr.io/bootstrap@sha256:${'a'.repeat(64)}` }
 
+test('site comparison includes the JS build even when HTML and paths match', async () => {
+  const site = (host, body) => verifySite(`https://${host}`, 'demo', async url => url.endsWith('.js')
+    ? new Response(body, { headers: { 'content-type': 'application/javascript' } })
+    : new Response('<script src="index.js"></script>', { headers: { 'content-type': 'text/html' } }))
+  assert.equal(await site('one.test', 'a'), await site('two.test', 'a'))
+  assert.notEqual(await site('one.test', 'a'), await site('two.test', 'b'))
+})
+
+test('registry revocation after authorization blocks the actual ACA write', async () => {
+  const writes = []
+  const cloud = client(async (_, request) => { writes.push(request.method); return new Response() }, {
+    env: { ...automatic, DEPLOYMENT_POLICY_SOURCE: 'registry' },
+    policy: { app: 'demo', provisioning: 'automatic', autoCleanup: false },
+    verifyPolicy: async () => false,
+  })
+  await assert.rejects(cloud.createApp({ ...record, operation: 'deploy', autoPrepare: true }, id), /TARGET_CHANGED/)
+  assert.deepEqual(writes, [])
+})
+
+test('registry source scopes each Worker to one authoritative policy, not the legacy lists', () => {
+  const registry = { ...automatic, DEPLOYMENT_POLICY_SOURCE: 'registry', DEPLOYMENT_MANAGED_APPS: 'demo,other', DEPLOYMENT_CLEANUP_APPS: 'demo' }
+  const scoped = (provisioning, autoCleanup, extra = {}) => client(fetch, {
+    env: { ...registry, ...extra }, policy: { app: 'demo', provisioning, autoCleanup },
+  })
+  const auto = scoped('automatic', false)
+  assert.equal(auto.automatic('demo'), true)
+  assert.equal(auto.cleanupAllowed('demo'), false)
+  assert.equal(auto.deleteAllowed('demo'), false)
+  assert.throws(() => auto.targetId('other'))
+  assert.equal(scoped('automatic', true).cleanupAllowed('demo'), true)
+  assert.equal(scoped('automatic', true, { DEPLOYMENT_MANUAL_DEACTIVATE: 'false' }).cleanupAllowed('demo'), false)
+  const isolated = { ...registry, DEPLOYMENT_AUTO_PREPARE: 'false' }
+  assert.equal(scoped('manual', true, isolated).cleanupAllowed('demo'), false)
+  const manual = client(fetch, { env: isolated, policy: { app: 'demo', provisioning: 'manual', autoCleanup: true, cleanupAuthorized: true } })
+  assert.equal(manual.automatic('demo'), false)
+  assert.equal(manual.cleanupAllowed('demo'), true)
+  assert.throws(() => client(fetch, { env: registry }))
+  assert.throws(() => scoped('automatic', true, { DEPLOYMENT_AUTO_PREPARE: 'false' }))
+  assert.throws(() => scoped('manual', 'true'))
+  assert.throws(() => scoped('manual', true, { DEPLOYMENT_POLICY_SOURCE: 'unknown' }))
+})
+
 test('automatic scope requires an isolated group, fixed bootstrap digest and reserved names, not destructive rights', async () => {
   const cloud = client(async () => assert.fail(), { env: automatic })
   assert.equal(cloud.targetId('demo'), `${group}-apps/providers/Microsoft.App/containerApps/demo`)
