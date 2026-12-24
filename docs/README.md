@@ -34,7 +34,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
-| [2026-12-24 · 관리 앱 무중단 전환과 원복](superpowers/specs/2026-12-24-reversible-revision-routing-design.md) | 구현 · 실제 왕복 인수 대기 | Registry 정책 이관, 신규 앱 직접 라우팅, [전용 Job 없는 복구](../manual/gateway-recovery-guide.md) |
+| [2026-12-24 · 관리 앱 무중단 전환과 원복](superpowers/specs/2026-12-24-reversible-revision-routing-design.md) | 운영 적용 · 승인·롤백 정상 확인, 정량 계측·원복 인수 미실시 | Registry 정책 이관, 신규 앱 직접 라우팅, [전용 Job 없는 복구](../manual/gateway-recovery-guide.md) |
 | [2026-12-23 · 관리 앱 Git 리비전과 이미지 태그](superpowers/specs/2026-12-23-git-revision-design.md) | 운영 적용 · 실제 앱 재배포 인수 대기 | `git-<SHA 7자리>-<Run ID>`, 기존 요청 복구와 digest 고정 |
 | [2026-12-23 · 관리자 앱 목록 통합](superpowers/specs/2026-12-23-admin-apps-design.md) | v0.2.1 및 후속 UI 변경 운영 반영 · Web 인수 대기 | 통합 목록·검색·필터, 웹 앱 추가는 개발자 화면에서만 제공, 배포 방식과 작업 아이콘 통일. 관리자 개발 세션 UI 제외 |
 | [2026-12-21 · gwctl 자동 준비와 웹 우선 동기화](superpowers/specs/2026-12-21-gwctl-auto-prepare-sync-design.md) | 관리자 삭제·수동 비활성화 운영 적용 · Web 관리자 및 일부 Azure 인수 대기 | 웹 우선 설정·버전 충돌 차단, 전용 그룹의 자동 준비·관리자 삭제, 검증된 자동 준비 환경의 수동 리비전 비활성화(기본 켜짐) |
