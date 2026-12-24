@@ -49,6 +49,7 @@ async function call(method, path, body, etag) {
     const error = new Error(`${response.status} ${detail.code ?? ''}${detail.field ? ` (${detail.field})` : ''}`.trim())
     error.status = response.status
     error.code = detail.code
+    error.activity = detail.activity
     error.field = detail.field
     throw error
   }
@@ -62,7 +63,17 @@ function message(id, text, error = false) {
   target.classList.toggle('error', error)
 }
 
+function activityText(activity) {
+  if (activity.kind === 'failed') return `최근 작업 실패 · ${new Date(activity.failedAt).toLocaleString('ko-KR')}`
+  const names = { routing: '라우팅 전환 검증 · 운영자 확정 필요', maintenance: '유지보수 중', deploy: '배포 중',
+    promote: '승인 중', rollback: '롤백 중', delete: '삭제 중', settings: '설정 저장 중', refresh: '리비전 조회 중',
+    cleanup: '자동 정리 중', deactivate: '비활성화 중', needsOperator: '운영자 확인 필요', unavailable: '작업 상태 조회 실패' }
+  const start = activity.startedAt ? ` · ${new Date(activity.startedAt).toLocaleString('ko-KR')} 시작` : ''
+  return `${names[activity.kind] ?? '변경 작업 중'}${activity.longRunning ? ' · 30분 이상 경과' : ''}${start}`
+}
+
 function failureText(error) {
+  if (error.code === 'DEPLOYMENT_ACTIVE' && error.activity) return `${activityText(error.activity)} (DEPLOYMENT_ACTIVE)`
   if (error.code === 'APP_MIGRATION_REQUIRED') return '운영자가 이 앱의 배포 정책을 이관한 뒤 다시 저장하세요.'
   if (error.code === 'DEPLOYMENT_DISABLED') return '플랫폼 배포 정책에서 허용하지 않는 작업입니다. 운영자에게 확인하세요.'
   if (error.code === 'DEPLOYMENT_ACTIVE') return '이 앱의 다른 변경 작업이 진행 중이거나 운영자 확인이 필요합니다. 작업 상태를 확인한 뒤 다시 시도하세요. (DEPLOYMENT_ACTIVE)'
@@ -291,7 +302,17 @@ function displayTable(group) {
       badgeCell(row, record.managed ? '자동 배포' : '직접 배포', record.managed)
       if (!developer) {
         badgeCell(row, record.enabled ? '활성' : '비활성', record.enabled)
-        cell(row, deploymentStatus(record))
+        const status = cell(row, deploymentStatus(record))
+        if (record.routingMode) {
+          const mode = document.createElement('small')
+          mode.textContent = record.routingMode === 'revision' ? '리비전 직접 연결' : '기본 주소 연결'
+          status.append(document.createElement('br'), mode)
+        }
+        if (record.activity) {
+          const notice = document.createElement('strong')
+          notice.textContent = activityText(record.activity)
+          status.append(document.createElement('br'), notice)
+        }
       }
     } else {
       cell(row, record.upstream)
@@ -706,10 +727,54 @@ async function waitOperation(path, deploymentId) {
   }
 }
 
+function measureTransition(app) {
+  const targets = ['PROD', 'STAGE'].map((role, i) => ({
+    role, path: `/app/${encodeURIComponent(app)}${i ? '-stage' : ''}/`, times: [], failed: 0, unavailable: 0, network: 0,
+  }))
+  const sample = async target => {
+    const start = performance.now()
+    try {
+      const response = await fetch(target.path, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(5000) })
+      await response.arrayBuffer()
+      if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('text/html')) target.failed++
+      if (response.status === 503) target.unavailable++
+    } catch {
+      target.network++
+      target.failed++
+    } finally {
+      target.times.push(performance.now() - start)
+    }
+  }
+  const tick = () => {
+    for (const target of targets) {
+      if (!target.pending) target.pending = sample(target).finally(() => { target.pending = null })
+    }
+  }
+  message('transition-result', `${app} 응답 측정 중…`)
+  tick()
+  const timer = setInterval(tick, 1000)
+  return async () => {
+    clearInterval(timer)
+    await Promise.all(targets.map(target => target.pending))
+    const summary = targets.map(({ role, times, failed, unavailable, network }) => {
+      times.sort((a, b) => a - b)
+      const p95 = Math.ceil(times[Math.ceil(times.length * 0.95) - 1])
+      return `${role} ${times.length}건 · 실패 ${failed}건 (${(100 * failed / times.length).toFixed(1)}%) · 503 ${unavailable}건 · 연결 오류 ${network}건 · p95 ${p95}ms`
+    })
+    message('transition-result', `${app} · ${summary.join(' / ')}`, targets.some(target => target.failed))
+  }
+}
+
 async function transition(record, operation, revision, policy = {}) {
   const path = apiPath('apps', record.app)
+  message('transition-result', '')
   const { deploymentId } = await call('POST', `${path}/${operation}`, { revision, ...policy }, record.etag)
-  if (!await waitOperation(path, deploymentId)) return
+  const stop = record.revisions?.prodRevision && $('measure-transition').checked ? measureTransition(record.app) : null
+  try {
+    if (!await waitOperation(path, deploymentId)) return
+  } finally {
+    await stop?.()
+  }
   const saved = await call('GET', path)
   replaceRecord('apps', saved)
   displayTable('apps')

@@ -144,6 +144,34 @@ test('developer inventory expands with stale rows and keeps the preview after sa
   assert.equal(document.querySelector('#apps a[title="미리보기"]').getAttribute('href'), '/app/sample-stage/')
 })
 
+test('opt-in transition sampling counts 503 and network failures independently of successful rollback', async t => {
+  const { window, document } = await setup(t, { extraApps: [
+    { app: 'orders', managed: true, revisions: { allowed: true, prodRevision: 'orders--a', previousRevision: 'orders--b', stageRevision: 'orders--b' } },
+  ] })
+  const original = window.fetch
+  window.fetch = async (path, options) => {
+    if (path === '/app/orders/') return new Response('', { status: 503 })
+    if (path === '/app/orders-stage/') throw new Error('offline')
+    if (path.endsWith('/rollback')) return Response.json({ deploymentId: 'sample.job' }, { status: 202 })
+    return original(path, options)
+  }
+  window.setTimeout = fn => { queueMicrotask(fn); return 1 }
+  document.getElementById('measure-transition').checked = true
+  document.querySelector('button[data-key="orders"]').closest('tr').querySelector('[data-operation="rollback"]').click()
+  await settle()
+  assert.match(document.getElementById('transition-result').textContent, /PROD.*503 1.*STAGE.*연결 오류 1/)
+  assert.match(document.getElementById('message').textContent, /전환 완료/)
+})
+
+test('admin list shows routing and lock alerts next to the affected app', async t => {
+  const { document } = await setup(t, { extraApps: [
+    { app: 'orders', managed: true, routingMode: 'revision', revisions: {}, activity: { kind: 'routing', longRunning: true } },
+  ] })
+  const row = document.querySelector('#apps button[data-key="orders"]').closest('tr')
+  assert.match(row.textContent, /리비전 직접 연결/)
+  assert.match(row.textContent, /라우팅.*30분/)
+})
+
 test('only the admin managed-app editor submits a cleanup choice, never provisioning', async t => {
   const policy = { provisioning: 'automatic', autoCleanup: false }
   const { document, requests } = await setup(t, { extraApps: [

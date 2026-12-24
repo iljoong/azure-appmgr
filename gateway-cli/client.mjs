@@ -1,6 +1,27 @@
 export const guid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 export class CliError extends Error {}
 
+function conflictMessage(activity, app) {
+  const messages = new Map([
+    ['routing', '라우팅 전환 검증 중입니다. 운영자에게 전환 확정을 요청하세요.'],
+    ['maintenance', '유지보수 중입니다. 운영자에게 진행 상태를 확인하세요.'],
+    ['needsOperator', '운영자 확인이 필요한 작업입니다. 재요청하지 말고 운영자에게 문의하세요.'],
+    ['promote', '승인 작업이 진행 중입니다.'], ['rollback', '롤백이 진행 중입니다.'],
+    ['settings', '앱 설정을 저장 중입니다.'], ['delete', '앱을 삭제 중입니다.'],
+    ['cleanup', '리비전 자동 정리 중입니다.'], ['deactivate', '리비전 비활성화 중입니다.'],
+    ['refresh', '리비전 정보를 갱신 중입니다.'],
+  ])
+  let text = messages.get(activity?.kind) ?? '이 앱에 다른 활성 배포가 있습니다.'
+  if (typeof activity?.startedAt === 'string' && Number.isFinite(Date.parse(activity.startedAt)))
+    text += ` 시작: ${new Date(activity.startedAt).toISOString()}`
+  if (activity?.longRunning === true) text += ' 30분 이상 경과했습니다. 운영자에게 확인하세요.'
+  if (activity?.deploymentId) {
+    try { text += ` 상태 조회: gwctl deployments status ${checkDeploymentId(activity.deploymentId, app)}` }
+    catch { /* Do not echo an untrusted or unrelated ID. */ }
+  }
+  return text
+}
+
 export function validateConfig(value) {
   const { gatewayOrigin, tenantId, apiClientId, cliClientId, allowApply = false } = value ?? {}
   let url
@@ -57,13 +78,14 @@ export function createClient(settings, login, fetcher = fetch) {
         problem = '배포가 접수되지 않았습니다. Gateway의 배포 API 활성화 여부와 개발 앱 접근 권한을 확인하세요.'
       }
       if ([409, 503].includes(response.status) && method === 'POST' && /^\/apps\/[^/]+\/deployments$/.test(path)) {
-        const code = (await response.json().catch(() => null))?.code
+        const detail = await response.json().catch(() => null)
+        const code = detail?.code
         if (response.status === 503 && code === 'ACA_PRECONDITIONS_UNVERIFIED') {
           problem = 'ACA 사전 검증이 완료되지 않았습니다. 운영자에게 내부 레이블과 조건부 변경 검증을 요청하세요.'
         } else if (response.status === 409) {
           if (code === 'APP_NOT_AUTHORIZED') problem = '운영자에게 고정 ACA 준비와 배포 허용 목록 등록을 요청하세요.'
           else if (code === 'APP_MIGRATION_REQUIRED') problem = '운영자에게 기존 앱 이관 및 STAGE 경로 충돌 확인을 요청하세요.'
-          else if (code === 'DEPLOYMENT_ACTIVE') problem = '이 앱에 다른 활성 배포가 있습니다.'
+          else if (code === 'DEPLOYMENT_ACTIVE') problem = conflictMessage(detail.activity, path.split('/')[2])
         }
       } else if (response.status === 409 && path.includes('/deployments')) problem = '이 앱에 다른 활성 배포가 있습니다.'
       if (response.status === 409 && binary) problem = '이미 업로드했거나 중계할 수 없는 배포입니다.'

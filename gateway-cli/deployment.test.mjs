@@ -21,6 +21,18 @@ const profile = {
   apiClientId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', cliClientId: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
 }
 
+test('lock guidance only suggests a validated deployment for the requested app', async () => {
+  for (const [kind, deploymentId, pattern] of [
+    ['routing', 'private', /라우팅.*운영자/], ['needsOperator', id, /운영자 확인/],
+    ['deploy', id, new RegExp(`gwctl deployments status ${id}`)], ['deploy', `other.${oid}`, /활성 배포/],
+  ]) {
+    const client = createClient(profile, async () => ({ oid }), async () =>
+      Response.json({ code: 'DEPLOYMENT_ACTIVE', activity: { kind, deploymentId, startedAt: 'private' } }, { status: 409 }))
+    await assert.rejects(client.startDeployment(app, undefined, 'gateway'), error =>
+      pattern.test(error.message) && !/private|other/.test(error.message))
+  }
+})
+
 test('deployment admission gives fixed operator guidance without echoing server details', async () => {
   for (const [status, code, text] of [
     [503, 'ACA_PRECONDITIONS_UNVERIFIED', /ACA.*검증/],

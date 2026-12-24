@@ -106,6 +106,12 @@ function publicStatus(row) {
   return result
 }
 
+export async function activeConflict(res, deployments, name) {
+  let activity
+  try { activity = await deployments?.activity?.(name) } catch { /* Keep the original conflict on lookup failure. */ }
+  return fail(res, 409, 'DEPLOYMENT_ACTIVE', { activity })
+}
+
 export async function handleDeployment(req, res, route, { user, registry, deployments }) {
   const { name, id, deploymentId } = route
   if (!deployments || !name || !guid.test(user.oid)) return fail(res, 404, 'NOT_FOUND')
@@ -123,7 +129,7 @@ export async function handleDeployment(req, res, route, { user, registry, deploy
       if (!allowed) return fail(res, 409, 'APP_NOT_AUTHORIZED')
       const etag = req.headers['if-match']
       if (etag !== undefined && etag !== current.etag) return fail(res, 412, 'RECORD_MODIFIED')
-      if (await deployments.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
+      if (await deployments.blocked?.(name)) return activeConflict(res, deployments, name)
       if (!await deploymentTargetValid(current, registry.authoritative.getApp)) return fail(res, 409, 'APP_MIGRATION_REQUIRED')
       const input = await body()
       if (Object.keys(input).some(k => !['commit', 'uploadMode'].includes(k)) ||
@@ -167,6 +173,7 @@ export async function handleDeployment(req, res, route, { user, registry, deploy
       .slice(offset, offset + 50).map(({ at, status }) => ({ at, status }))
     return json(res, 200, { events, nextCursor: String(offset + events.length) })
   } catch (error) {
+    if (error?.expose && error.code === 'DEPLOYMENT_ACTIVE') return activeConflict(res, deployments, name)
     if (error?.expose || error?.code === 'REGISTRY_UNAVAILABLE') return handleError(res, error)
     return fail(res, 503, 'DEPLOYMENT_UNAVAILABLE')
   }

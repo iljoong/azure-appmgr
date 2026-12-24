@@ -157,6 +157,38 @@ test('an abandoned delete admission cannot keep refresh blocked after the reserv
   assert.equal(rows.get('active').deploymentId, messages[0])
 })
 
+test('lock diagnostics distinguish maintenance, stalled uploads and operator intervention without exposing internal fields', async () => {
+  const logs = []
+  const { rows, service, tick } = fixture(false, { log: text => logs.push(text) })
+  const app = 'demo', startedAt = '2026-12-13T00:00:00.000Z'
+  const deploymentId = 'demo.aaaaaaaa-aaaa-4444-aaaa-aaaaaaaaaaaa'
+  rows.set('active', { partitionKey: app, action: 'route-revision', startedAt, deploymentId: 'maintenance.private' })
+  assert.deepEqual(await service.activity(app), { kind: 'routing', startedAt })
+  rows.set('active', { partitionKey: app, rowKey: 'active', deploymentId })
+  const job = { partitionKey: app, rowKey: deploymentId, app, deploymentId, operation: 'deploy', status: 'building',
+    createdAt: startedAt, requesterOid: 'private' }
+  rows.set(deploymentId, job)
+  assert.deepEqual(await service.activity(app), { kind: 'deploy', startedAt, deploymentId })
+  tick(31 * 60_000)
+  assert.equal((await service.activity(app)).longRunning, true)
+  await service.reconcile()
+  assert.match(logs.join(), /longRunning/)
+  job.status = 'needsOperator'
+  assert.equal((await service.activity(app)).kind, 'needsOperator')
+  await service.reconcile()
+  assert.match(logs.join(), /needsOperator/)
+  rows.delete('active')
+  job.status = 'failed'
+  job.updatedAt = '2026-12-13T00:31:00.000Z'
+  await service.reconcile()
+  assert.match(logs.join(), /failed/)
+  assert.equal((await service.activities()).get(app).kind, 'failed')
+  tick(31 * 60_000)
+  assert.equal((await service.activities()).has(app), false)
+  assert.doesNotMatch(logs.join(), /private/)
+  assert.equal(await service.activity(app), undefined)
+})
+
 test('only the pinned routing version admits requests during linking and records their target', async () => {
   const { rows, service } = fixture()
   const route = { version: 2, revision: 'demo--a', generation: 'g' }

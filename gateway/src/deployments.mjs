@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { validDeploymentPolicy } from './registry/validate.mjs'
+import { isRegistryName, validDeploymentPolicy } from './registry/validate.mjs'
 import { appFromDeploymentId, automaticCleanupEnabled, canDeactivate, canDeleteDeployment, canDeploy,
   deploymentTargetValid, firstAutomaticDeployment, hasReleaseIdentity, manualDeactivationEnabled } from './deployment-api.mjs'
 
@@ -39,6 +39,22 @@ export function createDeployments({ table, blobs, enqueue, getApp, listApps, fen
       if (e.statusCode === 404 && e.code !== 'TableNotFound') return
       throw e
     }
+  }
+  async function activity(app, lock) {
+    lock ??= await get(app, 'active')
+    if (!lock || Date.parse(lock.reservationUntil) <= now()) return
+    const id = lock.deploymentId
+    const job = typeof id === 'string' && appFromDeploymentId(id) === app ? await get(app, id) : undefined
+    const operation = job?.operation ?? lock.operation
+    const kind = ['route-revision', 'route-legacy'].includes(lock.action) ? 'routing'
+      : lock.action ? 'maintenance'
+        : job?.status === 'needsOperator' ? 'needsOperator'
+          : ['deploy', 'promote', 'rollback', 'settings', 'delete', 'deactivate', 'refresh', 'cleanup'].includes(operation)
+            ? operation : 'unknown'
+    const start = Date.parse(job?.createdAt ?? lock.startedAt ?? lock.timestamp)
+    return { kind, ...(Number.isFinite(start) && { startedAt: iso(start) }),
+      ...(now() - start >= 30 * minute && { longRunning: true }),
+      ...(job?.operation === 'deploy' && job.deploymentId === id && { deploymentId: id }) }
   }
   async function expire(row) {
     if (row?.status !== 'awaitingUpload' || Date.parse(row.expiresAt) > now()) return row
@@ -376,13 +392,38 @@ export function createDeployments({ table, blobs, enqueue, getApp, listApps, fen
     const schedule = last ? ['update', marker, 'Replace', condition(last)] : ['create', marker]
     await transition({ app, operation: 'cleanup', requesterOid: 'system', generation, appEtag: current.etag }, schedule)
   }
-  let scanning = false
+  let scanning = false, lastScan = now() - 5 * minute
+  async function activities(monitor = false) {
+    const result = new Map()
+    const cutoff = iso(now() - 30 * minute)
+    const filter = `RowKey eq 'active' or (status eq 'failed' and updatedAt ge '${cutoff}')`
+    const select = ['PartitionKey', 'RowKey', 'deploymentId', 'startedAt', 'Timestamp', 'reservationUntil', 'operation', 'action', 'status', 'updatedAt']
+    for await (const row of table.listEntities({ queryOptions: { filter, select } })) {
+      const app = row.partitionKey
+      if (!isRegistryName(app)) continue
+      if (row.rowKey === 'active') {
+        const state = await activity(app, row)
+        if (state) result.set(app, state)
+        if (monitor && (state?.longRunning || state?.kind === 'needsOperator'))
+          log(JSON.stringify({ alert: 'deployment', app, ...state }))
+      } else if (row.status === 'failed' && row.updatedAt >= cutoff && row.rowKey === row.deploymentId &&
+          typeof row.rowKey === 'string' && appFromDeploymentId(row.rowKey) === app) {
+        const previous = result.get(app)
+        if (!previous || (previous.kind === 'failed' && previous.failedAt < row.updatedAt))
+          result.set(app, { kind: 'failed', failedAt: row.updatedAt })
+        if (monitor && row.updatedAt >= iso(lastScan))
+          log(JSON.stringify({ alert: 'deployment', app, deploymentId: row.deploymentId, kind: 'failed' }))
+      }
+    }
+    return result
+  }
   async function reconcile() {
     if (scanning) return
     scanning = true
     try {
       const stale = iso(now() - 5 * minute), cutoff = iso(now() - 30 * day)
       const match = states => states.map(s => `status eq '${s}'`).join(' or ')
+      const scanStart = now()
       const filter = `(status eq 'awaitingUpload' and expiresAt le '${iso(now())}') or ` +
         `((${match(activeStates)}) and updatedAt le '${stale}') or ((${match(finishedStates)}) and updatedAt le '${cutoff}') or cleanupPending eq true`
       for await (const row of table.listEntities({ queryOptions: { filter } })) {
@@ -407,6 +448,10 @@ export function createDeployments({ table, blobs, enqueue, getApp, listApps, fen
           }
         } catch { log('deployment: reconciliation deferred') }
       }
+      try {
+        await activities(true)
+        lastScan = scanStart
+      } catch { log('deployment: lock monitoring unavailable') }
       const candidates = registryPolicy
         ? (await listApps()).filter(current => automaticCleanupEnabled(policy, current)).map(current => current.app)
         : cleanupApps
@@ -417,5 +462,5 @@ export function createDeployments({ table, blobs, enqueue, getApp, listApps, fen
       }
     } finally { scanning = false }
   }
-  return { ...policy, start, transition, saveSettings, enter, blocked, refresh, revisions, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
+  return { ...policy, start, transition, saveSettings, enter, blocked, activity, activities, refresh, revisions, upload, get: async (app, id) => expire(await get(app, id)), complete, reconcile }
 }

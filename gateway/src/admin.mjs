@@ -3,7 +3,7 @@ import { adminPage } from './admin-page.mjs'
 import { fail, handleError, ifMatch, json, methodNotAllowed, pageCsp, readJson, send } from './http.mjs'
 import { canDevelop, isAdmin, isManagedApp, serializeApi, serializeApp, serializeStoredApp } from './registry/registry.mjs'
 import { guid } from './registry/members.mjs'
-import { appFromDeploymentId, canDeactivate, canDeleteDeployment, canDeploy, hasReleaseIdentity, manualDeactivationEnabled, saveAppSettings } from './deployment-api.mjs'
+import { activeConflict, appFromDeploymentId, canDeactivate, canDeleteDeployment, canDeploy, hasReleaseIdentity, manualDeactivationEnabled, saveAppSettings } from './deployment-api.mjs'
 
 const adminScript = new URL('../public/admin.js', import.meta.url)
 const operationErrors = new Set([
@@ -143,7 +143,12 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
 
     if (name === undefined) {
       if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
-      return json(res, 200, (await (isApps ? registry.authoritative.listApps() : registry.listApis())).map(serialize))
+      const records = (await (isApps ? registry.authoritative.listApps() : registry.listApis())).map(serialize)
+      if (isApps && deployments?.activities) {
+        const states = await deployments.activities().catch(() => null)
+        for (const record of records) record.activity = states ? states.get(record.app) : { kind: 'unavailable' }
+      }
+      return json(res, 200, records)
     }
 
     if (req.method === 'GET') {
@@ -181,7 +186,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
         input.deploymentPolicy = { ...previous, autoCleanup: patch.autoCleanup }
       } else if (previous) input.deploymentPolicy = previous
       if (managed) {
-        if (await deployments?.blocked?.(name)) return fail(res, 409, 'DEPLOYMENT_ACTIVE')
+        if (await deployments?.blocked?.(name)) return activeConflict(res, deployments, name)
         if (!existing || (input.staticUpstream ?? null) !== (existing.staticUpstream?.href ?? null)) return fail(res, 409, 'MANAGED_APP')
         input.release = existing.release
       }
@@ -225,6 +230,7 @@ export async function handleAdmin(req, res, pathname, { caller, registry, deploy
     }
     return methodNotAllowed(res, 'GET, PUT, DELETE')
   } catch (error) {
+    if (isApps && name && error?.expose && error.code === 'DEPLOYMENT_ACTIVE') return activeConflict(res, deployments, name)
     return handleError(res, error)
   }
 }

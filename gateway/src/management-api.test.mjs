@@ -149,6 +149,22 @@ test('registry manual apps retain explicit delete and cleanup rights without gra
   }
 })
 
+test('deployment conflicts expose a safe reason only after membership checks', async t => {
+  const activity = { kind: 'routing', startedAt: '2026-12-24T02:48:23.089Z' }
+  const deployments = { autoPrepare: true, acaVerified: true, activity: async () => activity,
+    activities: async () => new Map([['own', activity]]),
+    start: async () => { throw Object.assign(Error(), { expose: true, status: 409, code: 'DEPLOYMENT_ACTIVE' }) } }
+  const { call, store, cookie } = await setup(t, true, undefined, deployments)
+  await store.putApp({ ...app, staticUpstream: null })
+  const start = name => call(`${apps}/${name}/deployments`, 'POST', headers, {})
+  assert.equal((await start('other')).status, 404)
+  assert.deepEqual(await (await start('own')).json(), { code: 'DEPLOYMENT_ACTIVE', activity })
+  deployments.blocked = async () => true
+  assert.deepEqual(await (await start('own')).json(), { code: 'DEPLOYMENT_ACTIVE', activity })
+  const list = await (await call('/gw/api/apps', 'GET', { cookie })).json()
+  assert.deepEqual(list.find(row => row.app === 'own').activity, activity)
+})
+
 test('automatic admission is limited to unconnected registered OID members and rechecks aliases', async t => {
   const deploymentId = `own.${randomUUID()}`
   const row = { app: 'own', deploymentId, operation: 'deploy', requesterOid: oid, status: 'awaitingUpload' }

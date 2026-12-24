@@ -23,6 +23,8 @@ export function adminPage(user) {
 <p id="message" role="status" class="notice" hidden></p>
 <div class="registry-list">
   <div class="table-panel" id="apps-list">
+    <label class="toggle"><input type="checkbox" id="measure-transition"><span>승인·롤백 중 응답 측정 <small>게시된 앱의 PROD·STAGE 페이지를 1초 간격으로 조회합니다.</small></span></label>
+    <p id="transition-result" role="status" class="notice" hidden></p>
     <table id="apps">
       <thead><tr><th scope="col">표시 이름</th><th scope="col" class="wide-column">설명</th><th scope="col">단계</th><th scope="col">배포 방식</th><th scope="col">사용 상태</th><th scope="col">배포 상태</th><th scope="col">작업</th></tr></thead>
       <tbody><tr><td colspan="7">앱 목록을 불러오는 중입니다.</td></tr></tbody>

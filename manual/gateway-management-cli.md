@@ -181,6 +181,7 @@ gwctl auth logout --profile test
 | 로그인 성공 후 `Gateway HTTP 401` | 운영 리비전이 새 인증 설정으로 전환됐는지 확인합니다. 전환됐다면 토큰 버전 `2`, `apiClientId`와 `cliClientId`가 서버의 두 앱 ID와 일치하는지 확인하고 다시 로그인합니다. |
 | `Gateway HTTP 403` 또는 개발 앱 `404` | `403`은 Web 앱의 엔터프라이즈 애플리케이션 역할과 위임 scope부터 확인합니다. `API_REQUIRES_ADMIN`은 API 카탈로그의 연결 정책을 확인합니다. `404`는 앱 ID, `dev` 단계, 개발자 본인의 OID 멤버십을 확인합니다. |
 | 배포 시작 `503 ACA_PRECONDITIONS_UNVERIFIED` | 운영자가 ACA 내부 레이블·태그 왕복 및 Worker 단일 작성자를 검증하고 [양쪽 검증 플래그](gateway-worker-guide.md#운영-기능-활성화와-인수-검증)를 설정해야 합니다. 업로드 방식이나 `--no-confirm`으로 우회할 수 없습니다. |
+| 배포 시작 `409 DEPLOYMENT_ACTIVE` | 배포 ID가 표시되면 `gwctl deployments status <배포 ID>`로 확인합니다. 라우팅 검증 대기는 운영자에게 [전환 확정](gateway-recovery-guide.md)을 요청합니다. `needsOperator` 또는 30분 이상 잠금은 재요청하지 말고 운영자에게 전달하세요. 시작 시간은 UTC입니다. |
 | 배포 시작 `409 APP_NOT_AUTHORIZED` | 운영자에게 [고정 ACA 준비](gateway-worker-guide.md#운영-최초-고정-aca-준비)와 Gateway·Worker 허용 목록 반영을 요청합니다. `APP_MIGRATION_REQUIRED`는 기존 연결·별칭 이관, `DEPLOYMENT_ACTIVE`는 진행 중인 작업을 확인합니다. 구버전 Gateway는 검증 미완료·미허용도 404로 응답합니다. |
 
 오류를 전달할 때는 오류 코드와 발생 시각만 공유하고, 액세스 토큰이나 브라우저 콜백 URL은 공유하지 마세요.
