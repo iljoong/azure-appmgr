@@ -103,6 +103,8 @@ PowerShell 7과 Azure CLI가 필요합니다. `.env`의 `DEPLOYMENT_WORKER_JOB_N
 
 ## 별도 운영자 명령
 
+아래는 기존 별도 ID를 사용하는 고급 유지보수 명령입니다. **정책 이관·라우팅 변경에는 이 구성이 필요 없습니다.** [운영자 CLI와 기존 Worker 일회 실행](gateway-recovery-guide.md)을 사용하세요.
+
 Worker 이미지의 `/worker`에서 실행합니다. 전용 Job에 Worker와 동일한 대상·허용 목록·검증 설정 및 `REGISTRY_TABLE_ENDPOINT`를 지정하고 **별도** `MAINTENANCE_CLIENT_ID`의 관리 ID를 연결합니다. `apps` 읽기(이관 시 쓰기), `deployments` 읽기·쓰기·삭제, 대상 ACA와 리비전 읽기가 필요합니다. 정리 시 해당 ACA에만 `Microsoft.App/containerApps/revisions/deactivate/action`을, 이미지 정리 시 전용 저장소에만 manifest 조회·삭제를 별도 승인합니다. 범위 제한 불가 시 이미지 삭제를 사용하지 않습니다. 일반 Worker에는 이미지 삭제 권한을 부여하지 않습니다.
 
 기본 조회 전용입니다. 출력의 대상·버전·후보를 검토하고 **같은 명령에 `--apply <출력의 confirm>`**을 붙여야 적용됩니다. 변경된 계획은 다시 검토합니다. 작업 동안 해당 앱에 503이 반환될 수 있습니다.
