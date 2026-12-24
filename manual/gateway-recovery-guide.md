@@ -43,12 +43,13 @@ function Start-RouteCheck([string[]]$Options) {
   $job = az containerapp job show -g $rg -n $worker --only-show-errors | ConvertFrom-Json
   $template = $job.properties.template
   if (!$job.id -or $template.containers.Count -ne 1) { throw 'Check Worker' }
-  $c = $template.containers[0]
+  if ($template.volumes -or $template.initContainers) { throw 'Unsupported Worker template' }
+  $c = $template.containers[0] | Select-Object name,image,env,resources
   $c | Add-Member command @('node') -Force
   $c | Add-Member args (@('operator.mjs','--auth','worker') + $Options) -Force
   $file = New-TemporaryFile
   try {
-    $template | ConvertTo-Json -Depth 40 | Set-Content $file -Encoding utf8NoBOM
+    @{ containers = @($c) } | ConvertTo-Json -Depth 40 | Set-Content $file -Encoding utf8NoBOM
     az rest --method post --url "https://management.azure.com$($job.id)/start?api-version=2024-03-01" `
       --body "@$file" --headers Content-Type=application/json --query name -o tsv
   } finally { Remove-Item -LiteralPath $file.FullName }
