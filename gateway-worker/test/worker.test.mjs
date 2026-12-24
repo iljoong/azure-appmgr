@@ -253,6 +253,7 @@ test('first registry release persists the default policy outside the developer d
   f.cloud.registryPolicy = true
   assert.equal(await f.first(), 'succeeded')
   assert.deepEqual(f.dev.deploymentPolicy, { provisioning: 'automatic', autoCleanup: false })
+  assert.deepEqual(f.dev.release.routing, { mode: 'revision', version: 1, generation: f.dev.release.generation })
   assert.equal(await f.execute(), 'succeeded')
   assert.equal(f.dev.release.development.deploymentPolicy, undefined)
 })

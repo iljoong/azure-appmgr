@@ -2,6 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { migrate, retention, drain, restorePrevious } from '../maintenance.mjs'
 import { maintain } from '../operator.mjs'
+import * as operator from '../operator.mjs'
+
+test('one-off worker only routes an explicitly selected app, CLI only imports policies', () => {
+  const env = { AZURE_CLIENT_ID: 'worker', DEPLOYMENT_MANAGED_APPS: 'other' }
+  assert.equal(typeof operator.operatorContext, 'function')
+  const worker = operator.operatorContext(env, 'worker', 'route-revision', 'demo')
+  assert.equal(worker.env.DEPLOYMENT_MANAGED_APPS, 'demo')
+  assert.equal(worker.env.DEPLOYMENT_AUTO_PREPARE, 'false')
+  assert.equal(operator.operatorContext({}, 'cli', 'policy-import', 'demo').credential.constructor.name, 'AzureCliCredential')
+  for (const [mode, action, name] of [['worker', 'retain', 'demo'], ['worker', 'purge-images', 'demo'],
+    ['worker', 'route-confirm', 'demo,other'], ['cli', 'route-revision', 'demo'], ['worker', 'policy-import', 'demo']])
+    assert.throws(() => operator.operatorContext(env, mode, action, name))
+  assert.throws(() => operator.operatorContext(env, undefined, 'route-confirm', 'demo'))
+})
 
 const digest = `sha256:${'a'.repeat(64)}`
 const other = `sha256:${'b'.repeat(64)}`

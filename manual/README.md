@@ -19,6 +19,8 @@ ACA 앱 매니저는 로그인과 API 연결을 맡고, 각 클라이언트 앱�
 
 **로컬 CLI:** [gwctl로 개발 앱 조회·변경하기](gateway-management-cli.md)는 CLI 설치, 브라우저 로그인, 앱 생성·부분 수정, 커밋 소스 배포와 CLI 코드 검증을 설명합니다.
 
+**운영자:** [관리 앱 이관과 장애 복구](gateway-recovery-guide.md) — 전용 Job 없이 정책 이관, 내부 경로 확인, 비상 원복과 장애 판단.
+
 **배포 작업자:** [gateway-worker 개발·운영 가이드](gateway-worker-guide.md)는 로컬 테스트와 이미지 빌드, ACA Job 활성화·업데이트, 배포 상태 확인과 장애 복구를 설명합니다. 기존 설치는 [작업 배출과 명시적 이관](gateway-worker-guide.md#기존-설치-이관)이 필수입니다.
 
 **기존 멤버 이관:** [앱 멤버를 Entra Object ID에 연결하기](registry-member-migration.md)는 운영자용 앱별 매핑 검증, 미리 보기, ETag 조건부 적용과 롤백 절차를 설명합니다.

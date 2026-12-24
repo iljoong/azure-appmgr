@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { ManagedIdentityCredential } from '@azure/identity'
+import { AzureCliCredential, ManagedIdentityCredential } from '@azure/identity'
 import { TableClient } from '@azure/data-tables'
 import { ContainerRegistryClient, KnownContainerRegistryAudience } from '@azure/container-registry'
 import { createAzureCloud } from './azure.mjs'
@@ -214,21 +214,36 @@ export async function maintain({ action, app, digest, developers, apply, stopped
   }
 }
 
+export function operatorContext(env, auth, action, app) {
+  if (auth === undefined && env.MAINTENANCE_CLIENT_ID && env.MAINTENANCE_CLIENT_ID !== env.AZURE_CLIENT_ID)
+    return { env, credential: new ManagedIdentityCredential({ clientId: env.MAINTENANCE_CLIENT_ID }) }
+  const local = auth === 'cli' && action === 'policy-import'
+  const internal = auth === 'worker' && env.AZURE_CLIENT_ID &&
+    ['route-revision', 'route-legacy', 'route-confirm', 'route-cancel'].includes(action)
+  if ((!local && !internal) || !/^[a-z][a-z0-9-]{0,29}[a-z0-9]$/.test(app)) throw fail('INVALID_CONFIGURATION')
+  return {
+    env: { ...env, DEPLOYMENT_MANAGED_APPS: app, DEPLOYMENT_CLEANUP_APPS: '', DEPLOYMENT_AUTO_PREPARE: 'false',
+      DEPLOYMENT_AUTO_DELETE: 'false', DEPLOYMENT_MANUAL_DEACTIVATE: 'false' },
+    credential: local ? new AzureCliCredential() : new ManagedIdentityCredential({ clientId: env.AZURE_CLIENT_ID }),
+  }
+}
+
 async function main(env) {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    apply: { type: 'string' }, digest: { type: 'string' }, developer: { type: 'string', multiple: true },
+    auth: { type: 'string' }, apply: { type: 'string' }, digest: { type: 'string' }, developer: { type: 'string', multiple: true },
     'exclusive-repository': { type: 'string' },
     stopped: { type: 'string' },
     'fleet-verified': { type: 'string' },
     provisioning: { type: 'string' }, 'auto-cleanup': { type: 'boolean' }, 'cleanup-authorized': { type: 'boolean' },
   } })
   const [action, app] = positionals
-  if (positionals.length !== 2 || !env.MAINTENANCE_CLIENT_ID || env.MAINTENANCE_CLIENT_ID === env.AZURE_CLIENT_ID ||
+  if (positionals.length !== 2 ||
       (env.DEPLOYMENT_TABLE_NAME && env.DEPLOYMENT_TABLE_NAME !== 'deployments'))
     throw fail('INVALID_CONFIGURATION')
-  const credential = new ManagedIdentityCredential({ clientId: env.MAINTENANCE_CLIENT_ID })
+  const context = operatorContext(env, values.auth, action, app)
+  const { credential } = context
   // Offline maintenance always uses an explicit, independently scoped target list.
-  const cloud = createAzureCloud({ env: { ...env, DEPLOYMENT_POLICY_SOURCE: 'env' }, credential })
+  const cloud = createAzureCloud({ env: { ...context.env, DEPLOYMENT_POLICY_SOURCE: 'env' }, credential })
   const endpoint = storageEndpoint(env.REGISTRY_TABLE_ENDPOINT, 'table', false)
   const table = name => new TableClient(endpoint, name, credential, { retryOptions: { maxRetries: 0 } })
   let repository

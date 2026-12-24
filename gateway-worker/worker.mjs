@@ -466,7 +466,10 @@ export async function runDeployment({ record, save, guard, authorize, commit, re
     await verifyRevision(target, digest)
     await checkSwitch()
     await permitted()
-    if (first && cloud.registryPolicy) delta.deploymentPolicy = row.deploymentPolicy ?? { provisioning: 'automatic', autoCleanup: false }
+    if (first && cloud.registryPolicy) {
+      delta.deploymentPolicy = row.deploymentPolicy ?? { provisioning: 'automatic', autoCleanup: false }
+      next.routing = { mode: 'revision', version: 1, generation: next.generation }
+    }
     if (routingVersion) {
       if (!deploy) next.historyId = id
       const now = Date.now()

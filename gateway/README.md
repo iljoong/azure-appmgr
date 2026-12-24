@@ -61,7 +61,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 관리 앱은 앱 ID와 같은 이름의 내부 ACA 하나를 사용합니다. 개발자 페이지의 미리보기는 `/app/<app-id>-stage/`입니다. `gwctl apps deploy`는 STAGE만 갱신하며 첫 승인 전에는 PROD `/app/<app-id>/`가 열리지 않습니다. `Gateway.Admin`만 운영 승인·직전 운영본 롤백을 요청합니다. 승인 뒤에도 개발 목록에서 같은 앱을 재배포할 수 있습니다. 직접 배포 앱은 기존 `/app/<app-id>/`와 등록·승격 절차를 따릅니다.
 
-기본 `legacy` 모드는 `linking` 중 요청을 차단합니다. [앱별 `revision` 모드](../manual/gateway-worker-guide.md#관리-앱-라우팅-변경과-원복)는 확정된 앱 행에서 정적 리비전과 권한을 함께 선택합니다. API는 기존 백엔드로 전달합니다. 삭제나 불확실한 전환은 계속 차단합니다. 비운영 인수 없이 활성화하지 마세요.
+기존 라우팅 미지정 앱은 `legacy`로 `linking` 중 요청을 차단합니다. Registry 정책으로 자동 준비하는 신규 앱은 첫 배포부터 [앱별 `revision` 모드](../manual/gateway-recovery-guide.md)로 확정된 앱 행에서 정적 리비전과 권한을 함께 선택합니다. API는 기존 백엔드로 전달합니다. 삭제나 불확실한 전환은 계속 차단합니다.
 
 기본값은 **꺼짐**입니다. [플랫폼 준비](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼) 및 [기존 작업 배출·명시적 이관](../manual/gateway-worker-guide.md#기존-설치-이관) 후에만 접수를 엽니다. STAGE 배포는 위임 Bearer(`MANAGEMENT_API_ENABLED=true`) 또는 Web 쿠키를 사용하며 개발 세션 토큰은 허용하지 않습니다. 관리자도 앱 멤버 OID 없이는 배포할 수 없습니다.
 
