@@ -14,7 +14,7 @@ const path = '/gw/api/member-directory'
 
 async function setup(t, { knownMembers = [], lookupMember, data = { apps: [], apis: [] } } = {}) {
   const config = loadConfig({ GATEWAY_PUBLIC_ORIGIN: origin, ENTRA_TENANT_ID: 'tenant', ENTRA_CLIENT_ID: 'client',
-    ENTRA_CLIENT_SECRET: 'test-secret', REGISTRY_STORE: 'file', REGISTRY_FILE: 'test.json' })
+    ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: 'test-secret', REGISTRY_STORE: 'file', REGISTRY_FILE: 'test.json' })
   config.memberGraphEnabled = Boolean(lookupMember)
   const store = createMemoryStore(data)
   const registry = createRegistry({ store, knownMembers })

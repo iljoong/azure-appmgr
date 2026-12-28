@@ -9,6 +9,7 @@ const config = loadConfig({
   GATEWAY_PUBLIC_ORIGIN: 'https://gw.example.io',
   ENTRA_TENANT_ID: 't1',
   ENTRA_CLIENT_ID: 'c1',
+  ENTRA_CLIENT_AUTH_MODE: 'secret',
   ENTRA_CLIENT_SECRET: secret,
   REGISTRY_STORE: 'file',
   REGISTRY_FILE: 'registry.json',
@@ -39,9 +40,10 @@ function fakeClient(overrides = {}) {
   return client
 }
 
-function setup(overrides) {
+function setup(overrides, authConfig = config, credentials = {}) {
   const created = []
-  const auth = createAuth(config, {
+  const auth = createAuth(authConfig, {
+    ...credentials,
     createClient: options => {
       const client = fakeClient(overrides)
       created.push({ options, client })
@@ -51,6 +53,63 @@ function setup(overrides) {
   })
   return { auth, created }
 }
+
+const fic = { ...config, clientAuthMode: 'fic', clientSecret: undefined }
+
+test('FIC uses fresh assertions for login and isolated session clients', async () => {
+  const scopes = []
+  const { auth, created } = setup({}, fic, {
+    assertionCredential: { async getToken(scope) {
+      scopes.push(scope)
+      return { token: `jwt-${scopes.length}` }
+    } },
+  })
+  const sessions = []
+  for (const code of ['one', 'two']) {
+    const { pending } = await auth.beginLogin('/')
+    sessions.push(await auth.completeLogin(new URLSearchParams({ state: pending.state, code }), pending))
+  }
+  assert.equal(new Set(created.map(entry => entry.client)).size, 3)
+  for (const [i, { options }] of created.entries()) {
+    assert.equal(options.auth.clientId, 'c1')
+    assert.equal('clientSecret' in options.auth, false)
+    assert.equal(await options.auth.clientAssertion(), `jwt-${i + 1}`)
+  }
+  assert.equal(await created[1].options.auth.clientAssertion(), 'jwt-4')
+  assert.deepEqual(scopes, Array(4).fill('api://AzureADTokenExchange/.default'))
+  for (const session of sessions) {
+    await auth.acquireToken(session, ['api://example/read'])
+    assert.equal(session.client.calls.at(-1)[1].account, session.account)
+  }
+})
+
+test('FIC rejects missing credentials and never falls back or exposes assertion errors', async () => {
+  assert.throws(() => createAuth(fic), /assertion/i)
+  let appCalls = 0
+  for (const result of [null, { token: '' }, new Error('private-jwt')]) {
+    const clients = []
+    const auth = createAuth(fic, {
+      credential: { async getToken() { appCalls++; return { token: 'app' } } },
+      assertionCredential: { async getToken() {
+        if (result instanceof Error) throw result
+        return result
+      } },
+      createClient: ({ auth }) => {
+        const client = fakeClient({
+          async acquireTokenByCode() { await auth.clientAssertion(); return { account: {} } },
+          async acquireTokenSilent() { await auth.clientAssertion(); return { accessToken: 'user' } },
+        })
+        clients.push(client)
+        return client
+      },
+    })
+    const pending = { state: 's' }
+    await assert.rejects(auth.completeLogin(new URLSearchParams('state=s&code=c'), pending),
+      error => error.code === 'LOGIN_FAILED' && !error.reason.includes('private-jwt'))
+    await assert.rejects(auth.acquireToken({ client: clients.at(-1), account: {} }, ['read']), { code: 'TOKEN_UNAVAILABLE' })
+    assert.equal(appCalls, 0)
+  }
+})
 
 test('safeReturnTo keeps same-origin paths and rejects everything else', () => {
   assert.equal(safeReturnTo('/app/dashboard1/?y=2'), '/app/dashboard1/?y=2')

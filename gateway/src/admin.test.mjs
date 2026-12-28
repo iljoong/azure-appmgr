@@ -29,7 +29,7 @@ async function setup(t, { devSessions, seed = {}, knownMembers = [] } = {}) {
     GATEWAY_PUBLIC_ORIGIN: origin,
     ENTRA_TENANT_ID: 't1',
     ENTRA_CLIENT_ID: 'c1',
-    ENTRA_CLIENT_SECRET: secret,
+    ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: secret,
     REGISTRY_STORE: 'file',
     REGISTRY_FILE: 'registry.json',
   })

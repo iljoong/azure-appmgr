@@ -12,7 +12,7 @@
 ## 로컬 실행
 
 1. 게이트웨이 앱 등록(Web 플랫폼)의 리디렉션 URI에 `http://localhost:8080/auth/callback`과 로그아웃 후 돌아올 `http://localhost:8080/`을 추가합니다.
-2. `.env.example`을 `.env`로 복사하고 테넌트, 클라이언트 ID, client secret을 채웁니다. `.env`는 Git에 포함되지 않습니다. 로컬은 `REGISTRY_STORE=file`을 씁니다.
+2. `.env.example`을 `.env`로 복사하고 개발용 Web 앱의 테넌트, 클라이언트 ID, client secret을 채웁니다. 기존 `.env`도 `ENTRA_CLIENT_AUTH_MODE=secret`을 명시합니다. `.env`는 Git에 포함되지 않습니다. 로컬은 `REGISTRY_STORE=file`을 씁니다.
 3. 샘플 레지스트리를 파일 저장소에 넣고 게이트웨이를 실행합니다(`registry.sample.json`의 API 호스트와 scope는 자리표시자이므로 실제 값으로 바꿉니다).
 
 ```powershell
@@ -88,7 +88,9 @@ Gateway 관리 ID는 직접 업로드 시 Blob 위임 키를 발급하고, 중�
 | 변수 | 설명 |
 |---|---|
 | `GATEWAY_PUBLIC_ORIGIN` | 공개 출처. 리디렉션 URI = `<origin>/auth/callback`. HTTPS면 쿠키 `__Host-gw`(Secure) |
-| `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | 게이트웨이 앱 등록. ACA에서는 secret을 Key Vault 참조로 주입 |
+| `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID` | Gateway Web 앱 테넌트와 Application (client) ID |
+| `ENTRA_CLIENT_AUTH_MODE` | 미설정 시 `fic`. 로컬 Gateway 및 기존 호환 배포는 `secret` 명시. 빈 값·다른 값은 시작 오류 |
+| `ENTRA_CLIENT_SECRET` | `secret` 모드 필수. ACA 호환 배포에서만 Key Vault 참조로 주입 |
 | `MANAGEMENT_API_ENABLED`, `MANAGEMENT_CLI_CLIENT_ID` | 선택 사항. `true`이면 기존 `ENTRA_CLIENT_ID`를 대상으로 한 `Gateway.Management.ReadWrite` 위임 토큰을 지정된 공개 CLI 앱에서 허용합니다. 별도 관리 API 앱은 사용하지 않습니다. 설정과 롤백 기준은 [gwctl 매뉴얼](../manual/gateway-management-cli.md)을 참고하세요. |
 | `REGISTRY_STORE` | `table`(Azure Table Storage) 또는 `file`(로컬 실행) |
 | `REGISTRY_TABLE_ENDPOINT` | `table`일 때 필수. 예: `https://<account>.table.core.windows.net` |
@@ -106,7 +108,7 @@ Gateway 관리 ID는 직접 업로드 시 Blob 위임 키를 발급하고, 중�
 | `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후에만 `true`. RBAC 자동 검사가 아닙니다. 기본 `false`이며 Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. 미검증 시에도 목록에 있는 앱의 직접 변경 보호는 유지합니다. |
 | `APPS_RESOURCE_GROUP` | 같은 구독의 앱 대상 그룹. 비어 있으면 `RESOURCE_GROUP`을 사용합니다. Worker의 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`에는 해당 그룹의 전체 ARM ID를 지정합니다. |
 | `DEPLOYMENT_TABLE_NAME` | 기본 `deployments`. 작업자 없는 중계 인수 시험에만 `relay` + 12자리 소문자 16진수로 지정합니다. 큐 이름은 `relay-` + 같은 값이어야 하며 한쪽만 바꾸면 기동을 거부합니다. 이 큐에 작업자를 연결하지 마세요. |
-| `AZURE_CLIENT_ID` | Table 접근용 user-assigned managed identity client ID(`DefaultAzureCredential`) |
+| `AZURE_CLIENT_ID` | Gateway 전용 UAMI client ID(GUID). FIC에서는 배포 기능과 무관하게 필수. 로그인은 `ManagedIdentityCredential`, Table·앱 전용 API는 별도 `DefaultAzureCredential` 사용 |
 | `REGISTRY_FILE` | `file`일 때 필수. 저장소 JSON 경로 |
 | `REGISTRY_CACHE_TTL_SECONDS` | 레지스트리 캐시 TTL, 기본 30 |
 | `REGISTRY_MEMBER_DIRECTORY` | 선택 사항. 현재 테넌트에서 운영자가 확인한 `{oid, upn}` JSON 배열. 영속 디렉터리 레코드가 없을 때만 초기값으로 사용합니다. 관리자 탭에서 저장한 뒤에는 그 레코드가 우선하며, 빈 디렉터리도 유지됩니다. Bicep 파라미터는 `registryMemberDirectory`입니다. |
@@ -161,9 +163,13 @@ API 인증의 기본값은 `user`입니다. `managed-identity` API는 사용자 
 | 재시작·재배포·스케일 이벤트 시 모든 세션 소실 → 재로그인, 개발 세션 재페어링 | 공유 세션 저장소(Azure Managed Redis) + MSAL 분산 캐시 플러그인 |
 | replica > 1이면 세션 불일치로 로그인 루프 | 위 저장소 도입 전까지 `maxReplicas` 1 고정, 트래픽 분할 금지 |
 | 메모리 사용량이 활성 세션 수에 비례 | 세션 수 상한·만료 정리, 저장소 이관 |
-| client secret 만료 시 로그인 불가 | 만료 모니터링 → 관리 ID Federated Credential로 전환 검토 |
+| FIC 신뢰 불일치 또는 호환 secret 만료 시 로그인·갱신 실패 | [인증 진단](../manual/gateway-authentication-guide.md#운영-보안과-진단)과 [전환 절차](../manual/app-deployment-guide.md#fic-전환과-복귀) 확인 |
 
-## client secret 관리
+## 로그인 자격 증명 관리
+
+ACA 기본값 `fic`는 Web 앱이 신뢰하는 UAMI의 단기 JWT를 MSAL `clientAssertion`으로 사용합니다. `--dev`나 secret 존재 여부로 모드를 전환하지 않으며 실패 시 폴백하지 않습니다. PC의 `az login`은 UAMI를 대신하지 않습니다. ACA에 페어링하는 로컬 Vite 앱에는 별도 설정이 없습니다.
+
+다음은 `secret` 모드에만 해당합니다.
 
 - secret은 Key Vault(`gateway-entra-client-secret`)에만 저장하고 로컬은 `.env`에만 둡니다.
 - 만료 전에 새 secret을 발급해 `az keyvault secret set`으로 갱신하고, 게이트웨이 revision을 다시 시작해 반영합니다. 이전 secret은 확인 후 삭제합니다.

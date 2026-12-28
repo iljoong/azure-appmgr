@@ -19,7 +19,7 @@ async function main(file) {
     GATEWAY_PUBLIC_ORIGIN: 'http://localhost:8080',
     ENTRA_TENANT_ID: 'seed',
     ENTRA_CLIENT_ID: 'seed',
-    ENTRA_CLIENT_SECRET: 'seed',
+    ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: 'seed',
     ...process.env,
   })
   const store = settings.store === 'table'

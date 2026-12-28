@@ -9,7 +9,7 @@
 | 배포 대상 | 구독과 인증 테넌트를 동일하게 사용. 테넌트 → 구독 → Gateway 그룹 순으로 폴더 생성 | 세 값 중 하나라도 다르면 중단. 테넌트 이전은 신규 권한 검토 필요 |
 | 기반 리소스 | 기존 리소스 우선. 신규는 Workload Profiles 환경의 Consumption, 외부 HTTPS, ACR Basic + RBAC | 인터넷 공개 여부, 리전·비용·로그 수집 및 보존 정책 결정. 사내 전용이면 내부 ingress와 운영자 접근 경로부터 설계 |
 | 네트워크 | 사설 연결이 필요하면 ACA 전용 서브넷과 PE 서브넷 분리 | Key Vault·Table별 사설 연결과 공용 접근 차단 여부를 **각각** 결정 |
-| 사용자 로그인 | 단일 테넌트 Web 앱, 운영 URI만 등록 | 최초 `Gateway.Admin` 사용자 또는 그룹, 개발자 역할 필요 여부, 비밀 교체 담당자 지정 |
+| 사용자 로그인 | 단일 테넌트 Web 앱, 운영 URI, Gateway 전용 UAMI와 FIC | 최초 `Gateway.Admin` 사용자 또는 그룹, 개발자 역할 필요 여부, Web 앱 자격 증명 관리 권한 확인 |
 | `gwctl` | 기본 배포에 관리 API와 공개 CLI 앱 포함 | Web 앱의 위임 범위에 대한 관리자 동의. Worker나 Graph 권한과 무관 |
 | Graph UPN 조회 | 기본 끔. UPN과 Object ID를 함께 입력하면 Graph 불필요 | 자동 조회 시 Gateway 관리 ID에 테넌트 전체 사용자 프로필 읽기 권한을 별도로 승인 |
 | 개발 앱 배포·GitHub | Worker Job·고정 ACR Task·Queue·Blob·배포 Table은 기본 포함. GitHub는 기본 제외 | [그룹 선택·이관](README.md#개발-앱-공용-그룹-전환)과 레지스트리 공유 범위를 검토. `APPS_RESOURCE_GROUP`은 같은 구독의 이름만 입력하며 비우면 `RESOURCE_GROUP` 사용. 공통 그룹에서는 Worker 권한이 Gateway까지 포함됨 |
@@ -21,7 +21,7 @@
 | 환경 등록 | `TENANT_ID`, `SUBSCRIPTION_ID`, `RESOURCE_GROUP`, `RESOURCE_PREFIX`, `ACA_ENV_NAME`, `GATEWAY_APP_NAME`, `ACR_NAME` | 기본 Vault는 `<prefix>-kv`, Storage는 접두사의 하이픈 제거 후 앞 18자를 소문자로 바꾸고 `reg` 추가. 접두사는 최대 21자 |
 | 기반 구성 | `LOCATION`, `ACR_PERMISSION_MODE`, 다른 그룹의 ACR이면 `ACR_RESOURCE_GROUP` | 기존 ACA 리전, ACR 그룹·로그인 서버·권한 모드는 Azure에서 조회. `LegacyRegistryPermissions` → `rbac`, `AbacRepositoryPermissions` → `abac` |
 | 사설 연결 선택 | `VNET_NAME`, `ACA_INFRASTRUCTURE_SUBNET_NAME`, `PRIVATE_ENDPOINT_SUBNET_ID` | PE용 서브넷 이름으로 아래 명령을 실행해 전체 ID 획득. DNS 영역 ID는 생성 결과 또는 기존 영역에서 조회 |
-| 인증 및 기능 | `ENTRA_CLIENT_ID`, `MANAGEMENT_API_ENABLED`, 활성화 시 `MANAGEMENT_CLI_CLIENT_ID`, `REGISTRY_MEMBER_GRAPH_ENABLED` | 관리 ID의 client/principal ID, Vault 비밀 URI, Table URL은 Bicep 출력 사용. 앱 pull ID 기본 이름은 `<prefix>-acr-pull-mi`이며 이름만 지정해도 ID가 생성되는 것은 아님 |
+| 인증 및 기능 | `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_AUTH_MODE`, `MANAGEMENT_API_ENABLED`, 활성화 시 `MANAGEMENT_CLI_CLIENT_ID`, `REGISTRY_MEMBER_GRAPH_ENABLED` | 관리 ID의 client/principal ID, Table URL은 Bicep 출력 사용. Vault URI는 호환·롤백용. 앱 pull ID 기본 이름은 `<prefix>-acr-pull-mi`이며 이름만 지정해도 ID가 생성되는 것은 아님 |
 | 개발 앱 배포 | `DEPLOYMENTS_ENABLED=true`, `DEPLOYMENT_MANAGED_APPS=`(빈 목록), `DEPLOYMENT_ACA_TAGS_VERIFIED=false`, `DEPLOYMENT_SINGLE_WRITER_VERIFIED=false`, 빌드한 `DEPLOYMENT_HELPER_IMAGE`·`DEPLOYMENT_WORKER_IMAGE`의 digest 참조 | Gateway·Worker가 같은 허용목록과 검증 값을 사용. [관리 태그와 단일 작성자 검증](README.md#개발-앱-공용-그룹-전환)이 모두 끝나기 전에는 배포 차단. Queue·Blob URL, Task ID·ACR 리전과 앱 그룹 ARM ID는 `deployment.bicep` 출력 |
 | 최초 ACA 자동 준비(선택) | `DEPLOYMENT_AUTO_PREPARE=false`, `DEPLOYMENT_RESERVED_APPS=`, Worker 전용 `DEPLOYMENT_BOOTSTRAP_IMAGE=` | [전환 승인](../manual/gateway-worker-guide.md#자동-준비-전환과-중단) 후에만 전용 그룹·양쪽 예약 목록·초기 이미지 digest를 지정하고 활성화. 빈 명시 목록도 접수 가능 |
 | 자동 준비 앱의 관리자 삭제 | `DEPLOYMENT_AUTO_DELETE=false` | [전용 그룹 격리와 삭제 검증](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구) 후 양쪽 `deploymentAutoDelete=true` 지정. 수동 비활성화와 별개 |
@@ -53,7 +53,7 @@ $peSubnetId
 | 대상 | 필요한 권한 또는 작업 | 완료 기준 |
 | --- | --- | --- |
 | 배포자 | 대상 그룹 리소스 쓰기(예: Contributor)와 필요한 범위의 역할 할당 권한(예: Role Based Access Control Administrator). 별도 ACR 그룹·VNet·DNS 범위도 확인 | What-If와 실제 대상 범위 대조. Azure Owner도 Entra 관리자 권한을 자동으로 얻지 않음 |
-| Gateway 관리 ID | Vault `Key Vault Secrets User`, 레지스트리 Storage `Storage Table Data Contributor`, ACR pull | 서비스 주체의 **principal ID**를 기준으로 역할 확인. 런타임 `AZURE_CLIENT_ID`에는 **client ID** 사용 |
+| Gateway 관리 ID | 레지스트리 Storage `Storage Table Data Contributor`, ACR pull, Vault 참조 시에만 `Key Vault Secrets User` | FIC subject와 역할에는 **principal ID**, 런타임 `AZURE_CLIENT_ID`에는 **client ID** 사용 |
 | 별도 앱 pull ID | RBAC이면 ACR `AcrPull`, ABAC이면 대상 저장소 조건부 `Container Registry Repository Reader` | Gateway의 이미지 pull 권한도 같은 모드 사용. 앱 ID에 Vault·Table 권한을 복사하지 않음 |
 | 기본 배포 플랫폼 | Gateway: Blob 업로드·위임 키·Queue 송신·고정 Task 제출. Worker: Queue 처리·Table 갱신·ACR 결과 읽기·앱 그룹 ACA 갱신·리비전 조회·환경 join·pull ID 연결. Task: Blob 읽기·ACR 이미지 쓰기 | [`deployment.bicep`](deployment.bicep)이 필요한 ID·역할·리소스를 통합. Worker·앱 pull ID는 공유 ACR 읽기, Task는 공유 ACR 쓰기(RBAC 또는 ABAC)를 사용. Gateway에는 ACR 이미지 쓰기나 구독 Owner를 주지 않음 |
 | Web 앱과 관리자 | [Web 앱 등록](../manual/app-deployment-guide.md#41-entra-게이트웨이-앱-등록) 후 엔터프라이즈 앱에서 `Gateway.Admin` 할당 | 운영 `https://<FQDN>/auth/callback`과 `https://<FQDN>/` 등록. 재로그인 후 `/auth/me`의 역할과 관리자 페이지 확인 |
@@ -66,7 +66,7 @@ $peSubnetId
 2. **대상 확인 — 운영자·AI.** [사전 준비와 변수 설정](../manual/app-deployment-guide.md#2-사전-준비)에 따라 환경 파일과 Azure의 세 값을 대조합니다. 인증 테넌트는 구독 테넌트와 같아야 합니다. 테넌트 변경은 일반 업데이트가 아닌 [이관](environments/README.md#4-기존-이력과-테넌트-이전)으로 처리합니다.
 3. **작업 선정 — AI 초안, 운영자 승인.** 신규 설치는 [최초 플랫폼 구성](../manual/app-deployment-guide.md#4-최초-플랫폼-구성)의 Entra 앱 등록·역할·네트워크 전제를 확인합니다. 업데이트는 [공통 변경 목록](CHANGELOG.md)과 환경별 Pending Updates를 대조합니다. 현재 이미지 digest, 리비전과 트래픽을 조회해 복구 기준을 확보합니다.
 4. **변경 검토 — 운영자.** 권한 변경, 예상 비용과 Bicep What-If를 검토합니다. Entra 동의 등 미리 보기에 포함되지 않는 변경도 별도 승인을 받습니다. 승인 범위를 벗어나면 중단합니다.
-5. **적용 — 승인된 작업만.** 신규는 Web 등록 → Vault → 관리 ID·권한 → 사설 연결 → Web 비밀 저장 → ACR 빌드 → Table → [기본 개발 앱 배포 플랫폼](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼) → [Gateway 최초 배포](../manual/app-deployment-guide.md#48-게이트웨이) 순입니다. Job을 준비한 다음 Gateway 접수를 엽니다. Graph를 승인했다면 관리 ID 생성 직후 역할을 부여하고 첫 리비전부터 활성화합니다. 기존 환경은 현재 인증·Graph·이미지·트래픽을 보존하고 플랫폼을 추가한 뒤 Gateway 후보를 검증·전환합니다.
+5. **적용 — 승인된 작업만.** 신규는 Web 등록 → 관리 ID·권한 → Web 앱에 FIC 등록 → ACR 빌드 → Table → [기본 개발 앱 배포 플랫폼](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼) → [Gateway 최초 배포](../manual/app-deployment-guide.md#48-게이트웨이) 순입니다. 신규 `fic`는 로그인용 Vault 및 관련 공급자·이름·사설 연결 준비를 생략합니다. Job 준비 후 Gateway 접수를 엽니다. Graph를 승인했다면 관리 ID 생성 직후 역할을 부여합니다. 기존 환경은 [FIC 전환과 복귀](../manual/app-deployment-guide.md#fic-전환과-복귀)를 따릅니다.
 6. **검증 및 기록 — 운영자·AI.** [서비스 검증](../manual/app-deployment-guide.md#411-검증) 후 실제 트래픽과 로그인, 대상 앱을 확인합니다. 실패 시 [롤백 절차](README.md#리비전-고정과-롤백)에 따라 승인된 이전 상태로 복구하고 재검증합니다. 환경별 `deployments.md`에 결과를 추가하고 마지막 검증 상태 및 Update ID별 잔여 작업을 갱신합니다.
 
 ## 4. 재작업을 줄이는 확인 사항

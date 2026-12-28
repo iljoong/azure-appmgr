@@ -14,7 +14,7 @@
 
 1. 세션 없이 `https://<gateway>/app/starter/`를 열면 일반 페이지 이동은 `/auth/login?returnTo=%2Fapp%2Fstarter%2F`로 302, API fetch는 401 `{ code: 'AUTH_REQUIRED', loginUrl }`입니다. 인증 후 API 경로가 아니라 앱 루트로 돌아갑니다.
 2. Gateway는 Authorization Code + PKCE(state, nonce, `returnTo`)로 Entra authorize URL을 만듭니다. **로그인 scope는 항상 `openid profile offline_access`뿐**이며 API scope는 요청하지 않습니다. 로그인 CSRF 방지를 위해 10분짜리 HttpOnly 쿠키로 state를 브라우저에 묶습니다.
-3. `GET /auth/callback`에서 state, 쿠키 binding, 10분 만료를 확인하고 client secret과 PKCE verifier로 code를 교환합니다. 실패하면 400 `LOGIN_FAILED`입니다.
+3. `GET /auth/callback`에서 state, 쿠키 binding, 10분 만료를 확인하고 서버 자격 증명(FIC assertion 또는 명시적 secret)과 PKCE verifier로 code를 교환합니다. 실패하면 400 `LOGIN_FAILED`입니다.
 4. 기존 세션을 폐기하고 새 메모리 세션(MSAL 인스턴스·cache, account, 사용자명, 역할)을 만든 뒤 랜덤 세션 ID만 쿠키(`gw`, HTTPS는 `__Host-gw`; HttpOnly, SameSite=Lax)로 보내고 `returnTo`로 이동합니다.
 
 세션은 유휴 8시간, 절대 24시간입니다. 메모리에만 있으므로 Gateway 재시작·배포 시 재로그인이 필요하고 replica는 1개로 고정합니다.
@@ -69,14 +69,16 @@ token 취득 실패 처리:
 | 독립 API A → API B | OBO(On-Behalf-Of) | 사용자 신원을 유지하는 서비스 체인이 필요할 때 검토합니다. 중간 API가 받은 사용자 토큰을 Entra에서 다른 audience의 토큰으로 교환하는 방식으로, 현재 게이트웨이에는 구현되어 있지 않습니다. |
 | 사용자 없는 배치·동기화·이벤트 처리 | Managed Identity 또는 app-only | 사용자 위임 API 경로와 분리하고 필요한 앱 권한이나 리소스 역할만 부여합니다. 현행 배포의 관리 ID는 이미지 pull·Key Vault·Table 접근에 쓰이며, 카탈로그에서 `auth: managed-identity`로 지정한 API(예: Azure OpenAI)만 관리 ID 토큰으로 호출합니다([관리 ID 인증 API](registry-app-api-registration-guide.md#81-관리-id-인증-api)). |
 
-게이트웨이가 API 여러 개를 **직접** 호출한다는 이유로 OBO를 도입할 필요는 없습니다. 게이트웨이의 client secret도 confidential client 인증 용도이며, 사용자 위임 토큰을 app-only 토큰으로 바꾸지 않습니다. OBO를 도입할 때는 중간 API의 downstream 위임 권한·동의, 토큰 캐시, 재인증과 교환 실패 처리를 검토하세요.
+게이트웨이가 API 여러 개를 **직접** 호출한다는 이유로 OBO를 도입할 필요는 없습니다. FIC와 secret은 모두 confidential client 인증 용도이며, 사용자 위임 토큰을 app-only 토큰으로 바꾸지 않습니다. OBO를 도입할 때는 중간 API의 downstream 위임 권한·동의, 토큰 캐시, 재인증과 교환 실패 처리를 검토하세요.
 
 토큰의 scope는 API 기능 권한이지 사용자별 데이터 접근 권한을 대신하지 않습니다. API가 역할·그룹·업무 정책으로 사용자를 인가한 뒤 DB 조회 범위에 필터 또는 Row-Level Security를 적용하세요. DB 연결용 관리 ID는 서비스의 신원이며 사용자 신원과는 별개입니다. 감사 로그에는 사용자와 처리 결과를 남기되 토큰·쿠키·시크릿은 남기지 않습니다.
 
 ## 운영 보안과 진단
 
 - 게이트웨이는 외부, 정적 앱은 내부 ingress입니다. `/healthz`는 로그인 없이 확인할 수 있습니다. 정적 앱과 관리 화면이 같은 출처이므로 검토하지 않은 앱을 관리자 세션으로 열지 않습니다. [신뢰 경계](../gateway/README.md#신뢰-경계)를 참고하세요.
-- client secret은 Key Vault 참조로 주입하고 로컬은 `.env`에만 둡니다. 레지스트리 Storage는 공유 키 없이 관리 ID(`Storage Table Data Contributor`)로 접근합니다.
+- `fic`에서 로그인이나 갱신이 실패하면 ACA에 연결된 UAMI client ID와 [Web 앱 FIC의 issuer·subject·audience](app-deployment-guide.md#fic-전환과-복귀)를 확인합니다. `AADSTS70021`은 등록 직후 전파 지연일 수도 있습니다. 오류 식별자만 기록하고 JWT·code·secret·원본 예외는 남기지 않습니다.
+- MSAL은 사용자 캐시 조회 전에도 `api://AzureADTokenExchange/.default` assertion을 요청할 수 있습니다. 관리 ID 토큰 캐시와 세션별 사용자 캐시는 별개입니다. 콜백 실행이나 `/auth/me` 성공만으로 refresh token 교환을 판정하지 않습니다.
+- `secret` 모드만 Key Vault 참조를 사용하고 로컬은 `.env`에만 둡니다. 레지스트리 Storage는 공유 키 없이 관리 ID(`Storage Table Data Contributor`)로 접근합니다.
 - 로그인 콜백의 400 `LOGIN_FAILED`는 Entra 로그인 로그와 게이트웨이 오류 사유에서 앱 할당·조건부 액세스·동의·콜백 URI·세션 쿠키를 구분합니다. 토큰, 쿠키, 인가 코드가 담긴 콜백 URL과 HAR 원본은 공유하지 않습니다.
 
 ## 구현 위치

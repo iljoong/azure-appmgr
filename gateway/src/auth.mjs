@@ -42,8 +42,21 @@ export function createAuth(config, {
   createClient = options => new ConfidentialClientApplication(options),
   cryptoProvider = new CryptoProvider(),
   credential,
+  assertionCredential,
 } = {}) {
-  const clientOptions = () => ({ auth: { clientId: config.clientId, authority: config.authority, clientSecret: config.clientSecret } })
+  if (config.clientAuthMode === 'fic' && !assertionCredential) throw new Error('Missing FIC assertion credential')
+  const clientAssertion = async () => {
+    const result = await assertionCredential.getToken('api://AzureADTokenExchange/.default')
+    if (!result?.token?.trim()) throw new Error('Missing FIC assertion')
+    return result.token
+  }
+  const clientOptions = () => ({
+    auth: {
+      clientId: config.clientId,
+      authority: config.authority,
+      ...(config.clientAuthMode === 'secret' ? { clientSecret: config.clientSecret } : { clientAssertion }),
+    },
+  })
   const loginClient = createClient(clientOptions())
 
   return {

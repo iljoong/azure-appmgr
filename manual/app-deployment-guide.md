@@ -12,16 +12,16 @@
                          ├─ 토큰 없음 ─▶ 스타터 기반 정적 앱 (internal, nginx 8080)
                          ├─ Bearer ────▶ 등록된 백엔드 API (있는 경우)
                          ├─ Table Storage apps/apis (게이트웨이 관리 ID)
-                         └─ Key Vault gateway-entra-client-secret (게이트웨이 관리 ID)
+                         └─ Gateway 전용 UAMI → Entra Web 앱 FIC (secret 호환 시 Key Vault)
 ```
 
 | 순서 | 작업 | 템플릿·도구 |
 |---|---|---|
 | 1 | Entra 게이트웨이 앱 등록, `Gateway.Admin` 역할, API 위임 권한·동의 | `az ad` |
-| 2 | Key Vault | `infra/keyvault.bicep` |
-| 3 | 게이트웨이 관리 ID(ACR pull, Key Vault Secrets User) | `infra/gateway-identity.bicep` |
-| 4 | (공용 네트워크 차단 구독) Key Vault private DNS 영역·private endpoint | `infra/private-dns-zone.bicep`, `infra/keyvault.bicep` |
-| 5 | client secret을 Key Vault에 등록 | `az ad app credential reset` → `infra/keyvault-secret.bicep` |
+| 2 | `secret` 전용 Key Vault | `infra/keyvault.bicep` |
+| 3 | 게이트웨이 관리 ID와 Web 앱 FIC | `infra/gateway-identity.bicep`, `infra/scripts/ensure-gateway-fic.ps1` |
+| 4 | Vault 사용 시 필요한 private DNS 영역·private endpoint | `infra/private-dns-zone.bicep`, `infra/keyvault.bicep` |
+| 5 | `secret` 전용 client secret 등록 | `az ad app credential reset` → `infra/keyvault-secret.bicep` |
 | 6 | 이미지 빌드(ACR) | `az acr build` |
 | 7 | 레지스트리 Storage(테이블 `apps`, `apis`, 선택: Table private endpoint·소스 업로드 Blob) | `infra/registry.bicep` |
 | 8 | 게이트웨이 Container App | `infra/gateway.bicep` |
@@ -55,6 +55,7 @@ $gatewayApp = '<gateway-container-app>'
 $registry = '<acr-name>'
 $prefix = '<resource-name-prefix>'
 $tenantId = '<tenant-id>'
+$authMode = 'fic'                         # ENTRA_CLIENT_AUTH_MODE. 호환 설치만 secret
 $subscriptionId = '<subscription-id>'
 $appPullIdentityId = "$prefix-acr-pull-mi" # 앱 배포용 ID 이름 또는 리소스 ID
 $mode = 'rbac'                            # RBAC + ABAC이면 abac
@@ -165,6 +166,8 @@ what-if 결과를 읽을 때: Container App 재적용 시 `maxInactiveRevisions`
 
 ### 4.2 Key Vault
 
+**신규 `fic`는 4.2, Vault용 4.4, 4.5를 실행하지 않습니다.** Table의 네트워크 준비는 별개입니다. 기존 설치는 [FIC 전환과 복귀](#fic-전환과-복귀)를 먼저 확인하세요.
+
 ```powershell
 $kv = Invoke-Bicep infra\keyvault.bicep @("prefix=$prefix", "location=$location")
 $vaultName = $kv.vaultName.value
@@ -177,15 +180,29 @@ $vaultName = $kv.vaultName.value
 ### 4.3 게이트웨이 관리 ID
 
 ```powershell
-$gwId = Invoke-Bicep infra\gateway-identity.bicep @(
+if ($authMode -cnotin 'fic','secret') { throw 'Invalid Gateway authentication mode' }
+$identityArgs = @(
   "prefix=$prefix", "location=$location", "registryName=$registry", "registryResourceGroup=$($acr.resourceGroup)",
-  "gatewayAppName=$gatewayApp", "registryPermissionMode=$mode", "vaultName=$vaultName")
+  "gatewayAppName=$gatewayApp", "registryPermissionMode=$mode")
+if ($authMode -ceq 'secret') { $identityArgs += "vaultName=$vaultName" }
+$gwId = Invoke-Bicep infra\gateway-identity.bicep $identityArgs
 $gatewayIdentityId = $gwId.gatewayIdentityId.value
 $gatewayIdentityClientId = $gwId.gatewayIdentityClientId.value
 $gatewayPrincipalId = $gwId.gatewayPrincipalId.value
 ```
 
 **확인:** 세 값이 비어 있지 않습니다(`<prefix>-gateway-mi`).
+
+`fic`에서는 Web 앱과 UAMI가 같은 테넌트이고 UAMI가 이 Gateway 전용인지 운영자가 확인합니다. 공유되거나 확인할 수 없으면 중단합니다. Web 앱 자격 증명 관리 권한으로 **앱 등록에** 신뢰를 추가합니다. 런타임은 UAMI client ID, 신뢰의 subject는 UAMI principal ID입니다. 이름은 Web 앱 내 환경별로 고유하게 정합니다.
+
+```powershell
+if ($authMode -ceq 'fic') {
+  $fic = @{ TenantId=$tenantId; AppClientId=$entraClientId; GatewayPrincipalId=$gatewayPrincipalId; Name="$gatewayApp-fic" }
+  & .\infra\scripts\ensure-gateway-fic.ps1 @fic
+}
+```
+
+`unchanged`면 재등록하지 않습니다. `missing`일 때만 대상을 대조하고 승인 후 `& .\infra\scripts\ensure-gateway-fic.ps1 @fic -Apply`를 실행합니다. `created` 또는 재조회 `unchanged`를 확인합니다. 권한 부족·충돌은 중단합니다. 생성 직후 조회되지 않으면 전파를 기다렸다가 **조회부터** 반복합니다. issuer는 `https://login.microsoftonline.com/{tenantId}/v2.0`, audience는 `api://AzureADTokenExchange`입니다. API 권한이나 동의를 자동 부여하지 않습니다.
 
 Graph 자동 조회를 선택한 경우 이 시점에 `$gatewayPrincipalId`에 [Graph 앱 역할](registry-member-migration.md)을 별도 승인·할당합니다. 앱 이미지 pull용 ID는 위 모듈이 만들지 않습니다. 기존 ID가 없으면 [7장](#7-새-앱-배포)의 `identity.bicep` 절차로 준비하세요.
 
@@ -211,6 +228,8 @@ $kv = Invoke-Bicep infra\keyvault.bicep @("prefix=$prefix", "location=$location"
 **확인:** `az network private-endpoint list -g $rg --query "[].name" -o tsv`에 Key Vault private endpoint가 있습니다. 데이터 평면(`az keyvault secret set`)은 막혀 있으므로 다음 단계처럼 ARM으로 시크릿을 등록합니다.
 
 ### 4.5 client secret 등록
+
+**`secret` 호환 설치 전용입니다. `fic`이면 4.6으로 이동합니다.**
 
 secret을 화면에 출력하거나 파일에 저장하지 않고 `keyvault-secret.bicep`의 `@secure()` 매개변수로 넘깁니다. 아래 명령은 값이 프로세스 인수에 전달되므로 승인된 운영 환경에서만 실행하고, CLI 디버그 출력·명령 추적은 켜지 않습니다. 이 단계에는 `what-if`를 사용하지 않습니다.
 
@@ -382,10 +401,11 @@ $gatewayArgs = @(
   "appsResourceGroupName=$appsRg",
   "registryName=$registry", "registryResourceGroup=$($acr.resourceGroup)", "gatewayIdentityId=$gatewayIdentityId",
   "imageDigest=$gatewayDigest", "publicOrigin=https://$gatewayFqdn", "entraTenantId=$tenantId",
-  "entraClientId=$entraClientId", "clientSecretUri=$clientSecretUri",
+  "entraClientId=$entraClientId", "entraClientAuthMode=$authMode",
   "registryTableEndpoint=$tableEndpoint", "gatewayIdentityClientId=$gatewayIdentityClientId",
   "appPullIdentityId=$appPullIdentityId", "managementApiEnabled=$managementEnabled",
   "registryMemberGraphEnabled=$graphEnabled")
+if ($authMode -ceq 'secret') { $gatewayArgs += "clientSecretUri=$clientSecretUri" }
 if ($managementEnabled -ceq 'true') {
   if (!$cliClientId -or $cliClientId -eq $entraClientId) { throw 'Separate CLI client ID required' }
   $gatewayArgs += "managementCliClientId=$cliClientId"
@@ -429,6 +449,8 @@ $gwOut.fqdn.value
 **확인:** 관리 화면에 앱과 연결한 API(있는 경우)가 표시됩니다.
 
 ### 4.11 검증
+
+`fic`는 아래 스모크 외에도 [실제 로그인과 위임 갱신](#fic-전환과-복귀)을 확인합니다.
 
 1. 스모크 테스트를 실행합니다.
 
@@ -515,12 +537,25 @@ $gwOut.fqdn.value
 
 ## 6. 게이트웨이 업데이트
 
+**기존 인증 설정을 먼저 확인합니다.** 새 기본값은 `fic`입니다. 기존 secret 방식을 유지하려면 `entraClientAuthMode=secret`과 기존 `clientSecretUri`를 모두 전달합니다. 롤백용 Secret이 남은 `fic`도 기존 URI를 전달합니다.
+
 소스가 변경된 경우에만 4.6에서 이미지를 빌드합니다. 설정만 바꾸면 운영 이미지 digest를 재사용합니다. 5장 2~6단계를 게이트웨이 대상으로 진행하되, `gateway.bicep`에 4.8의 매개변수와 대상 `imageDigest`, **기존 `pinnedTraffic` 전체**를 함께 전달합니다. 4.8의 최초 설치 명령을 그대로 실행하지 마세요. 기존 `managementApiEnabled`, `managementCliClientId`, `registryMemberGraphEnabled`, `workloadProfileName`과 Worker·디렉터리 등 선택 설정을 누락하면 기본값으로 돌아갈 수 있습니다.
 
 - 세션·MSAL 토큰 캐시·개발 세션은 게이트웨이 프로세스 메모리에만 있어 **트래픽이 새 revision으로 넘어가면 모든 사용자가 다시 로그인하고, 개발자는 다시 페어링**해야 합니다. 사용량이 적은 시간에 진행합니다.
 - 레지스트리 데이터(Table Storage)는 그대로 유지됩니다.
 - 전환 후 `node gateway\smoke.mjs "https://$gatewayFqdn" --configured <release-id>`처럼 세 번째 인자로 release를 주면 `/healthz`의 `release`가 새 태그인지도 확인합니다(두 번째 인자는 `--unconfigured`가 아니면 무시됨).
 - 레지스트리·앱 변경만 필요하면 게이트웨이를 다시 배포하지 않습니다([레지스트리 등록 가이드](registry-app-api-registration-guide.md)).
+
+### FIC 전환과 복귀
+
+1. [환경 선택](../infra/environments/README.md) 후 비운영부터 진행합니다. 이미지 CD를 중지하고 기존 digest·설정·리비전·고정 트래픽·버전 없는 Vault URI와 역할을 보존합니다. 기존 앱 공통 Secret 목록도 확인합니다. 다른 Secret까지 사라질 변경이면 중단합니다.
+2. 4.3의 기존 UAMI 출력과 Web 앱을 대조하고 신뢰를 등록합니다. 기존 이미지에 먼저 `secret`을 명시하거나 FIC 지원 이미지와 `entraClientAuthMode=fic`를 한 번의 `gateway.bicep` 배포로 적용합니다. **기존 `clientSecretUri`를 유지**하고 `what-if`에서 이전 리비전 100% 고정과 권한 보존을 확인합니다. 빈 URI는 앱 공통 Secret을 제거할 수 있습니다.
+3. 후보의 `AZURE_CLIENT_ID`와 `ENTRA_CLIENT_AUTH_MODE=fic`, `ENTRA_CLIENT_SECRET` 미주입, replica 1개를 확인합니다. 0% 후보의 상태 확인은 예비 검사입니다. 별도 비운영 Gateway 또는 승인된 100% 전환을 사용합니다. 메모리 세션 때문에 트래픽을 분할하지 않고 등록된 같은 origin에서 로그인과 callback을 완료합니다.
+4. 새 로그인 → 사용자 OID·역할 확인 → 허용된 위임 API 두 번 호출(캐시 확인) → 실제 refresh token 교환을 확인합니다. 비운영에서만 동일 세션의 `acquireTokenSilent({ account, scopes, forceRefresh: true })`를 검증용으로 실행하거나 캐시 만료 후 갱신합니다. 요청 종류·성공 여부와 동일 사용자·위임 scope만 확인합니다. `/healthz`, 로그인 302, assertion 콜백 호출만으로는 불충분합니다. 검증용 코드를 운영에 남기지 않습니다.
+5. Table, 관리 ID API, 활성화된 Graph·배포·관리 API와 로컬 재페어링·위임 호출을 확인합니다. 비운영에서 복귀를 연습한 뒤 운영은 별도 승인 후 진행합니다. 실패 시 이전 리비전으로 100% 복귀하고 로그인과 위임 호출을 재확인합니다. 라우팅만 되돌려도 최신 템플릿은 바뀌지 않으므로 기존 digest·모드·URI 등 설정까지 복원·대조한 뒤 CD를 재개합니다.
+6. 롤백 기간 종료 후 별도 승인을 받습니다. 이전 참조 리비전과 로컬·타 서비스 의존성을 정리한 뒤에만 URI 생략으로 ACA Secret을 제거하고 해당 Entra secret·Vault secret·불필요한 역할을 개별 회수합니다. `vaultName` 생략만으로 기존 역할은 회수되지 않습니다. 공유 Vault는 삭제하지 않습니다. 새 로그인과 갱신을 재확인합니다.
+
+배포·전환·복귀마다 검증 후 로컬 `deployments.md`에 이력을 누적하고 현재 상태와 Pending Updates(`UPD-20261228-01`)를 갱신합니다.
 
 ## 7. 새 앱 배포
 
@@ -699,6 +734,8 @@ Read-Host '일회용 SAS URL' -MaskInput | node infra/scripts/verify-upload-sas.
 이 검사는 Gateway가 SAS를 발급하는 제품 경로나 **ACR Task의 빌드 격리**를 검증하지 않습니다. 기능 활성화 전 운영자는 실제 등록한 Task에서 다운로드 단계와 제출 코드 실행 단계의 ID·네트워크·볼륨 경계를 확인해야 합니다. 빌드가 확정된 Blob만 사용하고, 제출 코드에서 다운로드 ID·토큰 캐시·다른 앱의 입력에 접근할 수 없다는 근거가 없으면 다중 사용자 빌드를 열지 않습니다.
 
 ## 8. GitHub Actions로 릴리스
+
+이미지 CD는 인증 방식을 변경하지 않습니다. 게시 전에 명시적 모드와 `fic`의 UAMI GUID·secret 미주입 또는 `secret`의 `secretRef`를 확인합니다. 미설정·불일치 시 [6장](#fic-전환과-복귀)의 Bicep 절차로 먼저 이관합니다. GitHub OIDC 로그인은 런타임 FIC 검증이 아닙니다.
 
 [CI](../.github/workflows/ci.yml)는 앱 매니저와 독립 스타터의 테스트·린트·컨테이너 스모크 및 Bicep 컴파일을 수행합니다. [CD](../.github/workflows/deploy.yml)는 기본 브랜치에서 수동 실행할 때만 기존 앱 매니저를 업데이트합니다. 최초 설치, 인프라 설정 변경, 클라이언트 앱 배포에는 4~7장의 절차를 사용합니다.
 

@@ -7,10 +7,34 @@ const base = {
   GATEWAY_PUBLIC_ORIGIN: 'https://gw.example.io',
   ENTRA_TENANT_ID: 't1',
   ENTRA_CLIENT_ID: 'c1',
+  ENTRA_CLIENT_AUTH_MODE: 'secret',
   ENTRA_CLIENT_SECRET: secret,
   REGISTRY_STORE: 'file',
   REGISTRY_FILE: 'registry.json',
 }
+
+test('FIC requires a UAMI even without deployments and never copies a residual secret', () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  for (const mode of [undefined, 'fic']) {
+    const env = { ...base, ENTRA_CLIENT_AUTH_MODE: mode }
+    assert.throws(() => loadConfig(env), /AZURE_CLIENT_ID/)
+    assert.throws(() => loadConfig({ ...env, AZURE_CLIENT_ID: 'invalid' }), /AZURE_CLIENT_ID/)
+    for (const value of [undefined, secret]) {
+      const config = loadConfig({ ...env, AZURE_CLIENT_ID: id, ENTRA_CLIENT_SECRET: value })
+      assert.equal(config.clientAuthMode, 'fic')
+      assert.equal(config.azureClientId, id)
+      assert.equal(config.clientSecret, undefined)
+    }
+  }
+})
+
+test('secret must be explicitly selected and empty or unknown modes fail closed', () => {
+  for (const mode of ['', ' ', 'auto']) {
+    assert.throws(() => loadConfig({ ...base, ENTRA_CLIENT_AUTH_MODE: mode }), /ENTRA_CLIENT_AUTH_MODE/)
+  }
+  assert.equal(loadConfig(base).clientAuthMode, 'secret')
+  assert.throws(() => loadConfig({ ...base, ENTRA_CLIENT_SECRET: ' ' }), /ENTRA_CLIENT_SECRET/)
+})
 
 test('direct deployment separates the app group from the environment and pull identity', () => {
   const env = { ...base, RESOURCE_GROUP: 'platform', APPS_RESOURCE_GROUP: ' apps ' }

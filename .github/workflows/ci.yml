@@ -89,7 +89,7 @@ jobs:
           trap 'if [ "$?" -ne 0 ]; then docker logs aca-gw-ci-smoke || true; fi; docker rm --force aca-gw-ci-smoke >/dev/null 2>&1 || true' EXIT
           docker run --detach --name aca-gw-ci-smoke --publish 127.0.0.1:18082:3000 \
             --env "GATEWAY_PUBLIC_ORIGIN=http://localhost:18082" --env ENTRA_TENANT_ID=smoke-tenant \
-            --env ENTRA_CLIENT_ID=smoke-client --env ENTRA_CLIENT_SECRET=smoke-secret \
+            --env ENTRA_CLIENT_ID=smoke-client --env ENTRA_CLIENT_AUTH_MODE=secret --env ENTRA_CLIENT_SECRET=smoke-secret \
             --env REGISTRY_STORE=file --env REGISTRY_FILE=registry.sample.json --env RELEASE_ID=local \
             aca-gw-ci:local
           curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 --retry-max-time 30 --fail --silent --show-error --output /dev/null "$origin/healthz"

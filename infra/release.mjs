@@ -4,6 +4,19 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { smoke as gatewaySmoke } from '../gateway/smoke.mjs'
+import { guid } from '../gateway/src/registry/members.mjs'
+
+function requireExplicitAuthentication(env = []) {
+  const entries = name => env.filter(entry => entry.name === name)
+  const modes = entries('ENTRA_CLIENT_AUTH_MODE')
+  const identities = entries('AZURE_CLIENT_ID')
+  const secrets = entries('ENTRA_CLIENT_SECRET')
+  if (modes.length === 1) {
+    if (modes[0].value === 'fic' && identities.length === 1 && guid.test(identities[0].value) && !secrets.length) return
+    if (modes[0].value === 'secret' && secrets.length === 1 && secrets[0].secretRef?.trim() && !secrets[0].value) return
+  }
+  throw new Error('Configure explicit Gateway authentication with infra/gateway.bicep before image CD.')
+}
 
 function pinnedWeights(traffic) {
   if (!Array.isArray(traffic) || !traffic.length || traffic.some((entry) =>
@@ -36,6 +49,7 @@ export async function release({ group, environment, app, registry, sha, runId, a
     || properties.template.containers.length !== 1 || properties.template.containers[0].name !== app) {
     throw new Error('CD requires the managed single-container app with HTTPS ingress and multiple revisions.')
   }
+  requireExplicitAuthentication(properties.template.containers[0].env)
   const previous = pinnedWeights(ingress.traffic)
   const { loginServer } = await az('acr', 'show', '--name', registry)
   if (!/^[a-z0-9][a-z0-9.-]+$/i.test(loginServer ?? '')) throw new Error('ACR returned an invalid login server.')

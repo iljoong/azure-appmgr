@@ -13,7 +13,7 @@ test('smoke passes against a configured gateway and checks the release', async t
     GATEWAY_PUBLIC_ORIGIN: 'http://localhost:8080',
     ENTRA_TENANT_ID: 't1',
     ENTRA_CLIENT_ID: 'c1',
-    ENTRA_CLIENT_SECRET: 's',
+    ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: 's',
     REGISTRY_STORE: 'file',
     REGISTRY_FILE: 'registry.json',
   })
@@ -34,7 +34,7 @@ test('deployment smoke rejects an unavailable registry even when healthz returns
     GATEWAY_PUBLIC_ORIGIN: 'http://localhost:8080',
     ENTRA_TENANT_ID: 't1',
     ENTRA_CLIENT_ID: 'c1',
-    ENTRA_CLIENT_SECRET: 's',
+    ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: 's',
     REGISTRY_STORE: 'file',
     REGISTRY_FILE: 'registry.json',
   })

@@ -34,22 +34,25 @@
 | 클라이언트 앱 | 앱별 내부 HTTPS ingress, nginx 포트 `8080`. 게이트웨이의 `/app/{app}/` 경로로 이용하며 기본 스타터는 별도 백엔드 API가 필요하지 않음 |
 | 레지스트리·배포 Storage | Azure Table의 `apps`, `apis`, `deployments`, Storage Queue `deployments`, 비공개 Blob 컨테이너 `upload`. 관리 ID 인증, 공유 키 비활성 |
 | 기본 개발 앱 배포 | Gateway가 고정 ACR Task에 제출하고 Worker Job이 명시적으로 허용한 기존 ACA의 리비전을 갱신. GitHub 연동은 불필요 |
-| 앱 매니저 인증 | Entra Web 앱의 client secret은 Key Vault에서 관리. 앱 매니저는 버전 없는 secret URI를 자기 관리 ID로 참조 |
+| 앱 매니저 인증 | 기본 `fic`: Entra Web 앱이 같은 테넌트의 Gateway 전용 UAMI를 신뢰. `secret`은 기존 Key Vault 호환용 |
 
 ## 신규 앱 매니저 배포
 
 1. 대상 구독·테넌트, 리소스 그룹, 기존 ACA 환경과 ACR, 새 앱 매니저 이름을 확인합니다. Bicep은 ACA 환경을 배포 대상 리소스 그룹에서 참조하고, ACR은 같은 구독의 다른 그룹을 `registryResourceGroup`으로 지정할 수 있습니다. `location`은 ACA 환경의 리전입니다. 외부 ingress, ACR 빌드·pull, Key Vault·Table 네트워크 경로가 대상 환경의 정책에서 허용되는지도 확인합니다.
 2. [Entra 앱 등록과 역할](#entra-앱-등록과-역할)을 준비합니다. 새 앱 매니저의 공개 HTTPS origin과 Entra Web 리디렉션의 origin은 일치해야 합니다.
-3. Key Vault → 앱 매니저 관리 ID와 권한 → Entra client secret 저장 → 앱 매니저 이미지 게시 → 레지스트리 Storage → [`deployment.bicep`](deployment.bicep)의 기본 개발 앱 배포 플랫폼 → `gateway.bicep` 순서로 진행합니다. Job과 Task가 준비된 후에만 Gateway 접수를 엽니다. 앱 이미지 pull용 ID는 앱 매니저 ID와 별도이며, `appPullIdentityId`로 그 이름 또는 전체 리소스 ID를 전달합니다. 배포 플랫폼에는 전체 ID를 전달합니다.
+3. 앱 매니저 관리 ID와 권한 → [Web 앱 FIC 등록](../manual/app-deployment-guide.md#43-게이트웨이-관리-id) → 앱 매니저 이미지 게시 → 레지스트리 Storage → [`deployment.bicep`](deployment.bicep)의 기본 개발 앱 배포 플랫폼 → `gateway.bicep` 순서로 진행합니다. Job과 Task가 준비된 후에만 Gateway 접수를 엽니다. 앱 이미지 pull용 ID는 앱 매니저 ID와 별도이며, `appPullIdentityId`로 그 이름 또는 전체 리소스 ID를 전달합니다. 배포 플랫폼에는 전체 ID를 전달합니다.
 4. 앱 매니저 빌드 컨텍스트는 커밋된 `gateway/` 트리, 스타터 앱은 각 앱 프로젝트 루트입니다. ACR 저장소 이름을 Container App 이름과 맞추고, 실제로 게시된 이미지의 `sha256:` digest를 Bicep에 전달합니다. 운영자가 직접 적용하는 Bicep은 `az deployment group what-if`로 기존 리소스·권한·네트워크·트래픽에 생길 변경을 확인한 뒤 적용합니다.
 5. `/healthz`에서 `status: ok`, `registry: ok`, 의도한 `release`를 확인하고 [스모크와 브라우저 검증](../manual/app-deployment-guide.md#411-검증)을 진행합니다. 리비전·트래픽과 확인 결과를 로컬 [환경별 `deployments.md`](../infra/environments/README.md)에 기록합니다.
 
 ## Bicep과 릴리스 도구
 
+**기존 환경은 이미지 CD 전에 [인증 모드를 명시](../manual/app-deployment-guide.md#fic-전환과-복귀)하세요.** `entraClientAuthMode=secret`에는 `clientSecretUri`가 필요합니다. `fic`에 기존 URI를 주면 롤백용 앱 공통 Secret만 유지하며 새 컨테이너에는 주입하지 않습니다. URI 생략은 신규 FIC 설치 또는 참조 정리 후에만 허용하세요. GitHub OIDC와 Gateway FIC는 다른 신뢰입니다.
+
 | 파일 | 용도와 연결 |
 | --- | --- |
 | [`keyvault.bicep`](keyvault.bicep), [`keyvault-secret.bicep`](keyvault-secret.bicep) | RBAC Key Vault와 Entra client secret. Vault 접미사 `-kv`를 포함해 이름 제한을 충족하도록 `prefix`는 최대 21자. secret 값 대신 `secretUri` 출력을 게이트웨이에 전달 |
-| [`gateway-identity.bicep`](gateway-identity.bicep) | 앱 매니저의 이미지 pull과 Key Vault secret 읽기 권한. `gatewayIdentityId`, `gatewayIdentityClientId`, `gatewayPrincipalId` 출력 |
+| [`gateway-identity.bicep`](gateway-identity.bicep) | 이미지 pull과 `vaultName` 지정 시에만 Key Vault 읽기 권한. `gatewayIdentityId`, `gatewayIdentityClientId`, `gatewayPrincipalId` 출력 |
+| [`ensure-gateway-fic.ps1`](scripts/ensure-gateway-fic.ps1) | Web 앱의 신뢰 조회. `-Apply`로 누락된 항목만 생성·재확인. 충돌하면 중단 |
 | [`registry.bicep`](registry.bicep) | Table Storage와 `apps`, `apis`. 앱 매니저의 **principal ID**에 `Storage Table Data Contributor` 부여. `tableEndpoint` 출력. `enableSourceUploads=true`이면 소스 업로드 모듈도 적용 |
 | [`registry-upload.bicep`](registry-upload.bicep) | 레지스트리 계정에 익명 접근이 금지된 `upload` Blob 컨테이너를 만들고 Gateway 관리 ID에 계정 범위의 `Storage Blob Data Contributor` 부여. `uploadContainerUrl` 출력 |
 | [`private-dns-zone.bicep`](private-dns-zone.bicep) | 필요한 경우 `privatelink.vaultcore.azure.net` 또는 `privatelink.table.core.windows.net` 영역과 VNet 연결. 기존 영역이 있으면 재사용 |

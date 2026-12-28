@@ -37,11 +37,13 @@ param deploymentSingleWriterVerified bool = false
 param registryMemberDirectory { oid: string, upn: string }[] = []
 @description('Enable Graph UPN lookup. Requires a separately granted Graph User.Read.All application role on the gateway identity.')
 param registryMemberGraphEnabled bool = false
-@description('Key Vault secret URI of gateway-entra-client-secret (versionless).')
-param clientSecretUri string
+@allowed(['fic', 'secret'])
+param entraClientAuthMode string = 'fic'
+@description('Versionless Key Vault URI. Keep during FIC migration until no rollback revision references the ACA secret.')
+param clientSecretUri string = ''
 @description('Table endpoint output of registry.bicep, e.g. https://<account>.table.core.windows.net/.')
 param registryTableEndpoint string
-@description('Client ID of the gateway user-assigned identity; selects it for Table Storage access.')
+@description('Client ID of the gateway user-assigned identity for FIC and Azure resource access.')
 param gatewayIdentityClientId string
 @description('Suffix appended to static app names to build internal upstreams. Defaults to the environment internal domain.')
 param staticUpstreamSuffix string = ''
@@ -65,6 +67,9 @@ resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' existing =
   scope: resourceGroup(registryResourceGroup)
 }
 
+var secretUri = entraClientAuthMode == 'secret' && empty(trim(clientSecretUri))
+  ? fail('Secret authentication requires clientSecretUri.')
+  : trim(clientSecretUri)
 var selectedGroup = empty(trim(appsResourceGroupName)) ? resourceGroup().name : trim(appsResourceGroupName)
 var missingBuild = deploymentEndpoints == null || empty(trim(gatewayBuild.?taskId ?? '')) || empty(trim(gatewayBuild.?location ?? ''))
 var externalGroups = map([appPullIdentityId, gatewayBuild.?taskId ?? ''], id => toLower(join(take(split(id, '/'), 5), '/')))
@@ -116,10 +121,10 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
           identity: gatewayIdentityId
         }
       ]
-      secrets: [
+      secrets: empty(secretUri) ? [] : [
         {
           name: 'entra-client-secret'
-          keyVaultUrl: clientSecretUri
+          keyVaultUrl: secretUri
           identity: gatewayIdentityId
         }
       ]
@@ -136,7 +141,10 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
             { name: 'GATEWAY_PUBLIC_ORIGIN', value: publicOrigin }
             { name: 'ENTRA_TENANT_ID', value: entraTenantId }
             { name: 'ENTRA_CLIENT_ID', value: entraClientId }
-            { name: 'ENTRA_CLIENT_SECRET', secretRef: 'entra-client-secret' }
+            { name: 'ENTRA_CLIENT_AUTH_MODE', value: entraClientAuthMode }
+            ...(entraClientAuthMode == 'secret' ? [
+              { name: 'ENTRA_CLIENT_SECRET', secretRef: 'entra-client-secret' }
+            ] : [])
             ...(managementApiEnabled ? [
               { name: 'MANAGEMENT_API_ENABLED', value: 'true' }
               { name: 'MANAGEMENT_CLI_CLIENT_ID', value: managementCliClientId }

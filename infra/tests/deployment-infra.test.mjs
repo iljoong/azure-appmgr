@@ -14,6 +14,24 @@ const build = (name) => JSON.parse(execFileSync(bicep,
 const resource = (template, match) => Object.values(template.resources).find(match)
 const module = (template, suffix) => resource(template, r => r.type === 'Microsoft.Resources/deployments' && r.name.includes(suffix))
 
+test('FIC keeps rollback secrets independent of revision injection and makes Vault optional', { skip }, () => {
+  const gateway = build('gateway')
+  assert.equal(gateway.parameters.entraClientAuthMode?.defaultValue, 'fic')
+  assert.deepEqual(gateway.parameters.entraClientAuthMode.allowedValues, ['fic', 'secret'])
+  assert.equal(gateway.parameters.clientSecretUri.defaultValue, '')
+  const app = resource(gateway, r => r.type === 'Microsoft.App/containerApps').properties
+  assert.match(gateway.variables.secretUri, /entraClientAuthMode.*'secret'.*clientSecretUri.*fail\(/)
+  assert.match(app.configuration.secrets, /if\(empty\(variables\('secretUri'\)\).*entra-client-secret/)
+  const env = JSON.stringify(app.template.containers[0].env)
+  assert.match(env, /ENTRA_CLIENT_AUTH_MODE.*entraClientAuthMode/)
+  assert.match(env, /if\(equals\(parameters\('entraClientAuthMode'\), 'secret'\).*ENTRA_CLIENT_SECRET.*secretRef.*entra-client-secret/)
+  const identity = build('gateway-identity')
+  assert.equal(identity.parameters.vaultName.defaultValue, '')
+  assert.match(resource(identity, r => r.type === 'Microsoft.Authorization/roleAssignments').condition, /not\(empty\(parameters\('vaultName'\)\)\)/)
+  assert.ok(module(identity, 'gateway-acr-pull-role'))
+  assert.ok(identity.outputs.gatewayPrincipalId)
+})
+
 test('new installs opt no apps into deployment or unverified ACA writes', () => {
   assert.match(readFileSync(new URL('.env.example', cwd), 'utf8'), /^DEPLOYMENT_CLEANUP_APPS=$/m)
   for (const file of ['.env.example', '../gateway/.env.example']) {

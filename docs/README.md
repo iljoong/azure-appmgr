@@ -15,6 +15,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [2026-12-28 · Gateway FIC 전환](superpowers/plans/2026-12-28-gateway-fic.md) | 구현됨 | 1~4단계 구현. [Azure 전환·복귀 검증과 정리](../manual/app-deployment-guide.md#fic-전환과-복귀)는 환경별 별도 승인 대기 |
 | [2026-12-21 · gwctl 자동 준비와 웹 우선 동기화](superpowers/plans/2026-12-21-gwctl-auto-prepare-sync.md) | 관리자 삭제·수동 비활성화 운영 적용 · Web 관리자 및 일부 Azure 인수 대기 | CLI sync·배포 파일 동기화, Worker 최초 생성·복구, [관리자 삭제](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구), [전체 관리 앱 수동 비활성화](../manual/gateway-worker-guide.md#온라인-리비전-비활성화) |
 | [2026-12-19 · gwctl 고정 ACA와 STAGE/PROD 교환](superpowers/plans/2026-12-19-gwctl-aca-revisions.md) | 운영 개별·일괄·Bootstrap 자동 비활성화 확인 · 기존 역할 할당 재사용 what-if 확인 · 리뷰 후속 6건 로컬 완료, Azure 반영 대기 | [온라인 비활성화](../manual/gateway-worker-guide.md#온라인-리비전-비활성화), 운영자 이관·정리, 전환 이력 복구, 재활성화와 요청 배출. |
 | [2026-12-18 · 신규 테넌트 인프라 구축](superpowers/plans/2026-12-18-new-tenant-infra.md) | 수동 구축 절차·기본 개발 앱 배포 통합 구현 | [사전 결정표 및 직접 배포](../infra/SETUP-GUIDE.md), [기본 개발 앱 배포 모듈](../infra/deployment.bicep), [환경별 이력](../infra/environments/README.md), [공통 변경 목록](../infra/CHANGELOG.md). 배포 권한과 그룹은 [현행 Worker 운영 절차](../manual/gateway-worker-guide.md)를 따릅니다. |
@@ -34,6 +35,7 @@
 
 | 문서 | 상태 | 현재 범위 |
 | --- | --- | --- |
+| [2026-12-28 · Gateway FIC 인증 설계](superpowers/specs/2026-12-28-gateway-fic-design.md) | 구현됨 | 세션별 MSAL 유지, UAMI assertion과 로컬 secret 분리, 기존 리비전 롤백 조건 |
 | [2026-12-24 · 관리 앱 무중단 전환과 원복](superpowers/specs/2026-12-24-reversible-revision-routing-design.md) | 신규 앱 최초 배포·재배포·승인·롤백 확인, Azure 분 단위 지표 대조. 연속 표본·원복 인수 대기 | Registry 정책 이관, [전환 측정·배포 경보](../manual/gateway-worker-guide.md#운영-상태-확인과-복구), [전용 Job 없는 복구](../manual/gateway-recovery-guide.md) |
 | [2026-12-23 · 관리 앱 Git 리비전과 이미지 태그](superpowers/specs/2026-12-23-git-revision-design.md) | 운영 적용 · 실제 앱 재배포 인수 대기 | `git-<SHA 7자리>-<Run ID>`, 기존 요청 복구와 digest 고정 |
 | [2026-12-23 · 관리자 앱 목록 통합](superpowers/specs/2026-12-23-admin-apps-design.md) | v0.2.1 및 후속 UI 변경 운영 반영 · Web 인수 대기 | 통합 목록·검색·필터, 웹 앱 추가는 개발자 화면에서만 제공, 배포 방식과 작업 아이콘 통일. 관리자 개발 세션 UI 제외 |
@@ -58,7 +60,7 @@
 | [공통 셸과 로컬 클라이언트 연동](research/gateway-common-shell-local-client.md) | 미채택 | iframe·`postMessage` 브리지와 HTML 셸 주입 대신 개발 페어링·Vite 프록시를 선택했습니다. |
 | [단일 Gateway BFF와 독립 앱 개발·배포](research/single-gateway-bff-local-dev-design.md) | 부분 구현 | 독립 앱 호스팅·페어링·개발 앱 관리는 구현되었습니다. 네 단계 수명주기, 별도 승인 워크플로, Redis 세션은 미구현입니다. |
 | [Azure OpenAI Responses API·SDK·SSE 호환성](research/azure-openai-responses-api-catalog-analysis.md) | 구현됨 | 관리 ID 인증 카탈로그 항목(`auth`·`operations`)과 SDK 샘플(`apps/starter-openai`)을 ACA에 배포하고 Azure 환경에서 Responses API·SDK·SSE 호환성 검증을 완료했습니다. |
-| [Gateway 로그인: client secret을 관리 ID 페더레이션으로 대체](research/gateway-managed-identity-federation.md) | 미구현 | 사용자 위임 흐름을 유지하면서 MSAL의 클라이언트 인증만 교체하는 방안입니다. 현재 코드와 배포 템플릿은 secret이 필수입니다. |
+| [Gateway 로그인: client secret을 관리 ID 페더레이션으로 대체](research/gateway-managed-identity-federation.md) | 구현됨 | [후속 설계](superpowers/specs/2026-12-28-gateway-fic-design.md)에 따라 `fic` 기본값과 명시적 `secret` 호환 지원. 실환경 인수는 별도입니다. |
 | [로컬 AI 코딩 도구의 Gateway 관리 API·MCP 인증](research/gateway-management-automation-mcp.md) | 부분 구현 | 1단계 로컬 CLI와 Entra 사용자 위임 인증을 구현했습니다. 최초 제안의 별도 관리 API·분리 scope·요청서는 후속 설계로 대체했습니다. stdio·원격 MCP는 제공하지 않습니다. |
 | [gwctl 로그인과 토큰 캐시](research/gwctl-token-cache.md) | 구현됨 | [단일 설정 파일의 프로필 전환과 인증 상태](../manual/gateway-management-cli.md#프로필-전환과-인증-상태), `auth login/logout/status`, OS 사용자별 보호된 캐시. 조회·변경 모두 단일 `Gateway.Management.ReadWrite` scope를 사용합니다. |
 | [스타터 ZIP 릴리즈 배포와 `gwctl apps create`](research/starter-template-release-distribution.md) | 구현됨 | GitHub Release의 공통 스타터 ZIP, 개발자 페이지 다운로드 링크, 템플릿 다운로드·앱 등록·설정 반영을 한 번에 하는 `apps create`(이미 있는 앱은 중단)의 코드 리뷰·공식 자료 리서치입니다. 공개 배포·단일 stable 릴리즈로 [설계](superpowers/specs/2026-12-12-starter-template-release-distribution-design.md)를 확정해 구현했고 `v0.1.0`을 게시했습니다. |

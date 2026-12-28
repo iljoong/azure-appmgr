@@ -71,7 +71,7 @@ async function main(args) {
   const mapping = JSON.parse(await readFile(file, 'utf8'))
   const { registry } = loadConfig({
     GATEWAY_PUBLIC_ORIGIN: 'http://localhost', ENTRA_TENANT_ID: 'migration',
-    ENTRA_CLIENT_ID: 'migration', ENTRA_CLIENT_SECRET: 'migration',
+    ENTRA_CLIENT_ID: 'migration', ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: 'migration',
     REGISTRY_STORE: process.env.REGISTRY_STORE, REGISTRY_FILE: process.env.REGISTRY_FILE,
     REGISTRY_TABLE_ENDPOINT: process.env.REGISTRY_TABLE_ENDPOINT,
   })

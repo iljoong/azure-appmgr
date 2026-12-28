@@ -1,4 +1,4 @@
-import { DefaultAzureCredential } from '@azure/identity'
+import { DefaultAzureCredential, ManagedIdentityCredential } from '@azure/identity'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,6 +36,9 @@ try {
 const log = message => console.warn(message)
 // One credential (AZURE_CLIENT_ID selects the gateway identity in ACA) serves Table Storage and managed-identity APIs.
 const credential = new DefaultAzureCredential()
+const assertionCredential = config.clientAuthMode === 'fic'
+  ? new ManagedIdentityCredential({ clientId: config.azureClientId })
+  : undefined
 const store = config.registry.store === 'table'
   ? createTableStore({ endpoint: config.registry.tableEndpoint, credential, log })
   : createFileStore(resolve(config.registry.file))
@@ -77,7 +80,7 @@ sweeper.unref()
 
 const verifyManagementToken = config.management.enabled ? createManagementVerifier(config.management) : undefined
 const lookupMember = config.memberGraphEnabled ? createGraphMemberLookup({ credential, tenantId: config.tenantId }) : undefined
-const server = createGatewayServer({ config, auth: createAuth(config, { credential }), sessions, devSessions, registry, deployments, releaseId, verifyManagementToken, lookupMember })
+const server = createGatewayServer({ config, auth: createAuth(config, { credential, assertionCredential }), sessions, devSessions, registry, deployments, releaseId, verifyManagementToken, lookupMember })
 const host = process.env.HOST || (dev ? '127.0.0.1' : '0.0.0.0')
 const port = Number(process.env.PORT || (dev ? 8080 : 3000))
 

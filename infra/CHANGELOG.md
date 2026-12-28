@@ -4,6 +4,7 @@
 
 | Update ID | 등록일 | 대상 기능 / 적용 조건 | 변경 내용 / 커밋 | 선행 조건 / 수동 조치 | 검증 / 롤백 |
 | --- | --- | --- | --- | --- | --- |
+| UPD-20261228-01 | 2026-12-28 | 전체 Gateway, 이미지 CD 전 필수 | [Web 앱 FIC 및 인증 모드 전환](../manual/app-deployment-guide.md#fic-전환과-복귀) | 기존 `secret` 명시 또는 전용 UAMI 신뢰와 `fic` 동시 적용. 기존 URI 유지 | 새 로그인·실제 위임 갱신 확인. 실패 시 이전 리비전 100% 복귀 및 템플릿 복원 |
 | UPD-20261224-03 | 2026-12-24 | 관리 앱 배포 진단 | Gateway·gwctl 갱신, Worker 변경 없음 | [전환 측정·상태 표시와 경보](../manual/gateway-worker-guide.md#운영-상태-확인과-복구) 및 409 안내 | 기존 API 코드 유지, 미지원 클라이언트는 일반 안내. 원복 시 직전 직접 라우팅 호환 Gateway로 전환 |
 | UPD-20261224-02 | 2026-12-24 | 앱별 Registry 정책 선택 | [정책 이관과 원복](../manual/gateway-worker-guide.md#관리-앱-정책-이관과-원복) | 작업 배출·RBAC 대조·기존 release 이관 후 Worker와 Gateway 동시 모드 전환 | 설정과 권한 확인 후 재개. 원복 시 두 목록 복원 및 `env` 전환 |
 | UPD-20261224-01 | 2026-12-24 | Registry 신규 자동 준비 앱 직접 라우팅 기본 적용, 기존 앱 개별 전환 | [운영자 CLI·기존 Worker 일회 실행](../manual/gateway-recovery-guide.md) | 비운영 왕복 검증 후 작업 배출 → 호환 이미지 → 앱별 전환 및 확정 | 역할·권한·이전 자산 확인. 앱별 legacy 복귀·확정 후에만 구버전 이미지 복원 |

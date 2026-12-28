@@ -51,7 +51,7 @@ async function setup(t) {
   }
   const store = createMemoryStore(data)
   const registry = createRegistry({ store, ttlMs: 0 })
-  const config = loadConfig({ GATEWAY_PUBLIC_ORIGIN: origin, ENTRA_TENANT_ID: 't1', ENTRA_CLIENT_ID: 'c1', ENTRA_CLIENT_SECRET: 's', REGISTRY_STORE: 'file', REGISTRY_FILE: 'r.json' })
+  const config = loadConfig({ GATEWAY_PUBLIC_ORIGIN: origin, ENTRA_TENANT_ID: 't1', ENTRA_CLIENT_ID: 'c1', ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: 's', REGISTRY_STORE: 'file', REGISTRY_FILE: 'r.json' })
   const auth = {
     user: devUser,
     tokenError: undefined,

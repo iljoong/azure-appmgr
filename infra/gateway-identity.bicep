@@ -7,7 +7,7 @@ param location string
 param registryName string
 param registryResourceGroup string = resourceGroup().name
 param gatewayAppName string
-param vaultName string
+param vaultName string = ''
 
 @allowed(['rbac', 'abac'])
 param registryPermissionMode string
@@ -28,15 +28,15 @@ module pullRole 'acr-pull-role.bicep' = {
   }
 }
 
-resource vault 'Microsoft.KeyVault/vaults@2024-11-01' existing = {
+resource vault 'Microsoft.KeyVault/vaults@2024-11-01' existing = if (!empty(vaultName)) {
   name: vaultName
 }
 
 var secretsUserRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
 
-resource secretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(vault.id, gatewayIdentity.id, secretsUserRoleId)
-  scope: vault
+resource secretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(vaultName)) {
+  name: guid(vault!.id, gatewayIdentity.id, secretsUserRoleId)
+  scope: vault!
   properties: {
     principalId: gatewayIdentity.properties.principalId
     principalType: 'ServicePrincipal'

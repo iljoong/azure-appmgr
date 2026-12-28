@@ -19,7 +19,7 @@ async function setup(t, { seed = {}, env = {}, deploymentEnv, deployments } = {}
     GATEWAY_PUBLIC_ORIGIN: origin,
     ENTRA_TENANT_ID: 't1',
     ENTRA_CLIENT_ID: 'c1',
-    ENTRA_CLIENT_SECRET: 'client-secret-value',
+    ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: 'client-secret-value',
     REGISTRY_STORE: 'file',
     REGISTRY_FILE: 'registry.json',
     ...env,

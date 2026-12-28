@@ -167,12 +167,21 @@ function parseDeployments(env, registry) {
     manualDeactivate, containerUrl: endpoint('DEPLOYMENT_UPLOAD_CONTAINER_URL') }
 }
 
+function clientAuthentication(env) {
+  const clientAuthMode = env.ENTRA_CLIENT_AUTH_MODE === undefined ? 'fic' : required(env, 'ENTRA_CLIENT_AUTH_MODE')
+  if (clientAuthMode === 'secret') return { clientAuthMode, clientSecret: required(env, 'ENTRA_CLIENT_SECRET') }
+  if (clientAuthMode !== 'fic') fail('ENTRA_CLIENT_AUTH_MODE must be fic or secret.')
+  const azureClientId = required(env, 'AZURE_CLIENT_ID')
+  if (!guid.test(azureClientId)) fail('AZURE_CLIENT_ID must be a GUID for FIC.')
+  return { clientAuthMode, azureClientId }
+}
+
 export function loadConfig(env, deploymentEnv = {}) {
   const publicOrigin = httpUrl(required(env, 'GATEWAY_PUBLIC_ORIGIN'), 'GATEWAY_PUBLIC_ORIGIN')
   const tenantId = required(env, 'ENTRA_TENANT_ID')
   if (!/^[a-z0-9][a-z0-9.-]*$/i.test(tenantId)) fail('ENTRA_TENANT_ID is invalid.')
   const clientId = required(env, 'ENTRA_CLIENT_ID')
-  const clientSecret = required(env, 'ENTRA_CLIENT_SECRET')
+  const authentication = clientAuthentication(env)
   const registry = parseRegistry(env)
   const memberGraphFlag = env.REGISTRY_MEMBER_GRAPH_ENABLED?.trim() || 'false'
   if (!['true', 'false'].includes(memberGraphFlag)) fail('REGISTRY_MEMBER_GRAPH_ENABLED must be true or false.')
@@ -189,7 +198,7 @@ export function loadConfig(env, deploymentEnv = {}) {
     secureCookies: publicOrigin.protocol === 'https:',
     tenantId,
     clientId,
-    clientSecret,
+    ...authentication,
     authority: `https://login.microsoftonline.com/${tenantId}`,
     loginScopes: ['openid', 'profile', 'offline_access'],
     registry,

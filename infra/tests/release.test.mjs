@@ -14,7 +14,11 @@ const appId = '/subscriptions/sub/resourceGroups/app-rg/providers/Microsoft.App/
 const digest = `sha256:${'b'.repeat(64)}`
 const releaseId = `${'a'.repeat(40)}-42-1`
 
-function fixture({ traffic, revision, smokeError, appEnvironmentId = environmentId, switchError, ignoreSwitch } = {}) {
+const mode = value => ({ name: 'ENTRA_CLIENT_AUTH_MODE', value })
+const identity = { name: 'AZURE_CLIENT_ID', value: '11111111-1111-4111-8111-111111111111' }
+const secret = { name: 'ENTRA_CLIENT_SECRET', secretRef: 'entra-client-secret' }
+
+function fixture({ env = [mode('fic'), identity], traffic, revision, smokeError, appEnvironmentId = environmentId, switchError, ignoreSwitch } = {}) {
   const writes = []
   let routing = traffic ?? [{ revisionName: oldRevision, weight: 100 }]
   let smokeCalls = 0
@@ -29,7 +33,7 @@ function fixture({ traffic, revision, smokeError, appEnvironmentId = environment
           activeRevisionsMode: 'Multiple',
           ingress: { fqdn: 'dashboard.example', traffic: routing },
         },
-        template: { containers: [{ name: 'dashboard' }] },
+        template: { containers: [{ name: 'dashboard', env }] },
       },
     }
     if (command === 'acr show --name') return { loginServer: 'registry.example' }
@@ -64,6 +68,17 @@ function fixture({ traffic, revision, smokeError, appEnvironmentId = environment
   return { writes, ports: { az, publish, smoke, wait: async () => {} }, smokeCalls: () => smokeCalls }
 }
 
+test('image CD refuses ambiguous or incomplete authentication before publishing', async () => {
+  const { release } = await import(releaseFile)
+  for (const env of [[identity, secret], [mode('auto')], [mode('fic')], [mode('fic'), identity, secret],
+    [mode('fic'), { ...identity, value: 'invalid' }], [mode('secret')], [mode('secret'), { name: secret.name, value: 'private' }],
+    [mode('secret'), mode('fic'), identity]]) {
+    const { writes, ports } = fixture({ env })
+    await assert.rejects(release(config, ports), /gateway\.bicep/)
+    assert.deepEqual(writes, [])
+  }
+})
+
 test('a healthy revision is deployed by digest before it receives traffic', async () => {
   const { release } = await import(releaseFile)
   const { writes, ports } = fixture()
@@ -95,6 +110,7 @@ test('a healthy single-replica revision at maximum scale can receive traffic', a
 test('a failed smoke check restores every previous traffic weight', async () => {
   const { release } = await import(releaseFile)
   const { writes, ports } = fixture({
+    env: [mode('secret'), identity, secret],
     traffic: [{ revisionName: oldRevision, weight: 70 }, { revisionName: 'dashboard--other', weight: 30 }],
     smokeError: new Error('smoke failed'),
   })

@@ -100,7 +100,7 @@ async function setup(t, { devSessions } = {}) {
     GATEWAY_PUBLIC_ORIGIN: 'http://localhost:8080',
     ENTRA_TENANT_ID: 't1',
     ENTRA_CLIENT_ID: 'c1',
-    ENTRA_CLIENT_SECRET: secret,
+    ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: secret,
     REGISTRY_STORE: 'file',
     REGISTRY_FILE: 'registry.json',
   })
@@ -274,7 +274,7 @@ test('healthz reports registry status', async t => {
     GATEWAY_PUBLIC_ORIGIN: 'http://localhost:8080',
     ENTRA_TENANT_ID: 't1',
     ENTRA_CLIENT_ID: 'c1',
-    ENTRA_CLIENT_SECRET: secret,
+    ENTRA_CLIENT_AUTH_MODE: 'secret', ENTRA_CLIENT_SECRET: secret,
     REGISTRY_STORE: 'file',
     REGISTRY_FILE: 'registry.json',
   })
