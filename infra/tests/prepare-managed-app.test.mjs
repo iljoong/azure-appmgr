@@ -14,13 +14,16 @@ const image = `example.azurecr.io/bootstrap@sha256:${'1'.repeat(64)}`
 test('operator preparation checks the target and never updates existing apps', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'prepare-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const folder = join(dir, tenant, sub, 'platform')
+  const scripts = join(dir, 'scripts')
+  mkdirSync(scripts)
+  for (const name of ['prepare-managed-app.ps1', 'verify-common.ps1']) {
+    copyFileSync(new URL(`../scripts/${name}`, import.meta.url), join(scripts, name))
+  }
+  const folder = join(dir, 'environments', 'demo')
   mkdirSync(folder, { recursive: true })
   const env = join(folder, '.env')
   writeFileSync(env, `TENANT_ID=${tenant}\nSUBSCRIPTION_ID=${sub}\nRESOURCE_GROUP=platform\nAPPS_RESOURCE_GROUP=apps\nACA_ENV_NAME=shared\nGATEWAY_APP_NAME=gateway\nDEPLOYMENT_WORKER_JOB_NAME=worker\nACR_NAME=example\n`)
-  const misplaced = join(dir, tenant, sub, 'other', '.env')
-  mkdirSync(join(dir, tenant, sub, 'other'))
-  copyFileSync(env, misplaced)
+  const entry = { profile: 'demo', tenantId: tenant, subscriptionId: sub, resourceGroup: 'platform', gatewayAppName: 'gateway' }
   const settings = {
     DEPLOYMENT_ACA_ENVIRONMENT_ID: `${platform}/Microsoft.App/managedEnvironments/shared`,
     DEPLOYMENT_ACA_LOCATION: 'Korea Central', DEPLOYMENT_ACA_DOMAIN: 'demo.azurecontainerapps.io',
@@ -28,9 +31,20 @@ test('operator preparation checks the target and never updates existing apps', a
     DEPLOYMENT_ACR_LOGIN_SERVER: 'example.azurecr.io', DEPLOYMENT_APPS_RESOURCE_GROUP_ID: `${root}/apps`,
   }
   function run(mode, flags = '') {
+    const entries = mode === 'duplicate' ? [entry, { ...entry, profile: 'Demo' }]
+      : [{ ...entry, gatewayAppName: mode === 'wrong-gateway' ? 'other' : 'gateway' }]
+    writeFileSync(join(dir, 'environments', 'index.json'), JSON.stringify({ environments: entries }))
+    writeFileSync(join(folder, 'deployments.md'), `# 환경별 배포 기록
+- 프로필: demo
+- Tenant ID: ${tenant}
+- Subscription ID: ${sub}
+- Resource Group: ${mode === 'wrong-history' ? 'other' : 'platform'}
+- Gateway: gateway
+`)
     const result = spawnSync('pwsh', ['-NoProfile', '-Command', `
       $global:LASTEXITCODE = 0
       function az {
+        [Console]::WriteLine('AZ_CALL')
         if ($args -notcontains '${sub}') { throw 'wrong subscription' }
         switch ($args[0]) {
           account { '{"tenantId":"${tenant}","id":"${sub}"}' }
@@ -78,9 +92,9 @@ test('operator preparation checks the target and never updates existing apps', a
         @{StatusCode=200; Content=($a | ConvertTo-Json -Depth 20)}
       }
       if ($env:MODE -eq 'existing') { $global:created = [pscustomobject]@{properties=[pscustomobject]@{configuration=@{ingress=@{}}}} }
-      & ./infra/scripts/prepare-managed-app.ps1 -EnvFile $env:INPUT_FILE -App orders -Image '${image}' ${flags}
-    `], { cwd: new URL('../../', import.meta.url), encoding: 'utf8', timeout: 10000, env: {
-      ...process.env, INPUT_FILE: mode === 'misplaced' ? misplaced : env, MODE: mode,
+      & ./scripts/prepare-managed-app.ps1 -Profile $env:TARGET -App orders -Image '${image}' ${flags}
+    `], { cwd: dir, encoding: 'utf8', timeout: 10000, env: {
+      ...process.env, TARGET: mode === 'missing-profile' ? 'other' : 'demo', MODE: mode,
       JOB: JSON.stringify(Object.entries({
         ...settings, DEPLOYMENT_CLEANUP_APPS: mode === 'cleanup' ? 'inventory, orders' : 'inventory',
       }).map(([name, value]) => ({ name, value: mode === 'wrong' && name.endsWith('GROUP_ID') ? 'wrong' : value }))),
@@ -93,7 +107,14 @@ test('operator preparation checks the target and never updates existing apps', a
   assert.match(preview.stdout, /MISSING/)
   assert.doesNotMatch(preview.stdout, /WRITE/)
   const apply = '-Apply -SingleWriterVerified'
-  for (const mode of ['misplaced', 'null', 'race', 'cleanup']) {
+  for (const mode of ['missing-profile', 'duplicate', 'wrong-gateway', 'wrong-history']) {
+    await t.test(`rejects ${mode} before Azure access`, () => {
+      const result = run(mode, apply)
+      assert.notEqual(result.status, 0)
+      assert.doesNotMatch(result.stdout, /AZ_CALL|WRITE/)
+    })
+  }
+  for (const mode of ['null', 'race', 'cleanup']) {
     await t.test(`rejects ${mode} before PUT`, () => {
       const result = run(mode, apply)
       assert.doesNotMatch(result.stdout, /WRITE/)

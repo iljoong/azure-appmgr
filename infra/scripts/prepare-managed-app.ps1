@@ -1,6 +1,6 @@
 #requires -Version 7.0
 param(
-    [Parameter(Mandatory)][string]$EnvFile,
+    [Parameter(Mandatory)][Alias('Profile')][string]$EnvironmentProfile,
     [Parameter(Mandatory)][string]$App,
     [Parameter(Mandatory)][string]$Image,
     [switch]$Apply,
@@ -9,21 +9,12 @@ param(
 . "$PSScriptRoot/verify-common.ps1"
 if ($Apply -and !$SingleWriterVerified) { throw '다른 작성자를 차단한 뒤 -SingleWriterVerified로 확인하세요.' }
 
-$cfg = @{}
-foreach ($line in Get-Content -LiteralPath $EnvFile) {
-    if ($line -cmatch '^\s*(TENANT_ID|SUBSCRIPTION_ID|RESOURCE_GROUP|APPS_RESOURCE_GROUP|GATEWAY_APP_NAME|DEPLOYMENT_WORKER_JOB_NAME|ACR_NAME|ACA_ENV_NAME)\s*=(.*)$') {
-        $cfg.Add($Matches[1], $Matches[2].Trim().Trim('"', "'"))
-    }
-}
+$cfg = Get-EnvironmentProfile $EnvironmentProfile
 $sub = $cfg.SUBSCRIPTION_ID
 $rg = $cfg.RESOURCE_GROUP
 $apps = $cfg.APPS_RESOURCE_GROUP ? $cfg.APPS_RESOURCE_GROUP : $rg
 Assert-Field $sub $guidPattern 'SUBSCRIPTION_ID'
 Assert-Field $cfg.TENANT_ID $guidPattern 'TENANT_ID'
-$folder = (Get-Item -Force -LiteralPath $EnvFile).Directory
-if ($folder.Name -ne $rg -or $folder.Parent.Name -ne $sub -or $folder.Parent.Parent.Name -ne $cfg.TENANT_ID) {
-    throw '환경 경로와 파일의 테넌트·구독·관리 그룹 불일치'
-}
 foreach ($group in $rg,$apps) { Assert-Field $group $groupPattern '리소스 그룹' }
 foreach ($key in 'GATEWAY_APP_NAME','DEPLOYMENT_WORKER_JOB_NAME','ACA_ENV_NAME') {
     Assert-Field $cfg[$key] '[a-zA-Z0-9][\w-]*' $key

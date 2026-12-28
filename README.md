@@ -17,7 +17,7 @@
 | `gateway/` | ACA 앱 매니저의 BFF/Gateway 서버. 앱 레지스트리와 관리 화면, Entra 로그인·세션, 앱 및 API 프록시를 담당합니다. [README](gateway/README.md) |
 | `gateway-cli/` | 개발 앱 조회·생성·부분 수정, 설정 동기화와 배포를 위한 로컬 [gwctl 사용법](manual/gateway-management-cli.md) |
 | `gateway-worker/` | 관리 앱의 ACA 준비·리비전 배포·승인·롤백을 실행하는 [Worker](manual/gateway-worker-guide.md) |
-| [`infra/`](infra/README.md) | 앱 매니저·레지스트리·정적 앱의 Bicep와 배포 참고 사항. 배포 현황은 로컬 [환경별 `deployments.md`](infra/environments/README.md)에서만 관리합니다. |
+| [`infra/`](infra/README.md) | 앱 매니저·레지스트리·정적 앱의 Bicep와 배포 참고 사항. 배포 현황은 로컬 [프로필별 `deployments.md`](infra/environments/README.md)에서만 관리합니다. |
 | [`manual/`](manual/README.md) | 앱 준비부터 등록·로컬 개발·배포까지 읽는 순서와 문서별 요약 |
 | [`docs/`](docs/README.md) | 구현 계획·설계 명세·리서치 목록과 구현 상태 |
 

@@ -21,7 +21,7 @@
 | [`build-input/`](build-input/), [`deployment-task.yaml`](deployment-task.yaml) | 선택형 ACR Task의 빌드 입력 처리 이미지와 단계 정의. Python 테스트는 이미지 소스와 함께 관리합니다. |
 | [`tests/`](tests/) | Node 테스트. 저장소 루트에서 `node --test infra/tests/*.test.mjs` 실행 |
 | [`.env.example`](.env.example) | 환경별 `.env` 원본. PowerShell 명령은 자동으로 읽지 않습니다. |
-| [`environments/`](environments/README.md) | `<tenant-id>/<subscription-id>/<resource-group>/` 아래 `.env`와 `deployments.md`를 관리합니다. 별칭 `index.json`과 실제 환경 파일은 Git에서 제외합니다. |
+| [`environments/`](environments/README.md) | `<profile>/` 아래 `.env`와 `deployments.md`를 관리합니다. 프로필 등록부 `index.json`과 실제 환경 파일은 Git에서 제외합니다. |
 | [`CHANGELOG.md`](CHANGELOG.md) | 공통 Update ID와 적용 조건. 실제 반영 결과는 환경별 Pending Updates에서 관리합니다. |
 
 **GitHub 연동은 선택 사항입니다.** 직접 배포에서는 GitHub Environment, OIDC, Actions를 설정하지 않습니다. 현재 개발자 페이지의 스타터 다운로드와 `gwctl apps create`는 [GitHub Release](#github-release)를 이용하므로, GitHub 없이 시작할 때는 [로컬 스타터 소스](../apps/starter-template/README.md)를 사용합니다.

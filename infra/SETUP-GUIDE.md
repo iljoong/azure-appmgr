@@ -6,7 +6,7 @@
 
 | 결정 | 신규 환경 권장 시작점 | 별도 확인 또는 승인 |
 | --- | --- | --- |
-| 배포 대상 | 구독과 인증 테넌트를 동일하게 사용. 테넌트 → 구독 → Gateway 그룹 순으로 폴더 생성 | 세 값 중 하나라도 다르면 중단. 테넌트 이전은 신규 권한 검토 필요 |
+| 배포 대상 | 구독과 인증 테넌트를 동일하게 사용. 프로필 폴더 생성 및 `index.json` 등록 | 테넌트·구독·그룹·Gateway 불일치 시 중단. 테넌트 이전은 신규 권한 검토 필요 |
 | 기반 리소스 | 기존 리소스 우선. 신규는 Workload Profiles 환경의 Consumption, 외부 HTTPS, ACR Basic + RBAC | 인터넷 공개 여부, 리전·비용·로그 수집 및 보존 정책 결정. 사내 전용이면 내부 ingress와 운영자 접근 경로부터 설계 |
 | 네트워크 | 사설 연결이 필요하면 ACA 전용 서브넷과 PE 서브넷 분리 | Key Vault·Table별 사설 연결과 공용 접근 차단 여부를 **각각** 결정 |
 | 사용자 로그인 | 단일 테넌트 Web 앱, 운영 URI, Gateway 전용 UAMI와 FIC | 최초 `Gateway.Admin` 사용자 또는 그룹, 개발자 역할 필요 여부, Web 앱 자격 증명 관리 권한 확인 |
@@ -62,8 +62,8 @@ $peSubnetId
 
 ## 3. 실행 순서와 승인 지점
 
-1. **환경 선택 — 운영자.** [환경 등록 절차](environments/README.md)에 따라 `infra/environments/<tenant-id>/<subscription-id>/<resource-group>/`을 선택합니다. 최초 등록은 [입력 예시](.env.example)와 [이력 양식](environments/deployment-template.md)을 복사합니다. 기존 이력은 대상 확인 후에만 이관합니다.
-2. **대상 확인 — 운영자·AI.** [사전 준비와 변수 설정](../manual/app-deployment-guide.md#2-사전-준비)에 따라 환경 파일과 Azure의 세 값을 대조합니다. 인증 테넌트는 구독 테넌트와 같아야 합니다. 테넌트 변경은 일반 업데이트가 아닌 [이관](environments/README.md#4-기존-이력과-테넌트-이전)으로 처리합니다.
+1. **환경 선택 — 운영자.** [환경 등록 절차](environments/README.md)에 따라 `infra/environments/<profile>/`을 명시합니다. 최초 등록은 [입력 예시](.env.example)와 [이력 양식](environments/deployment-template.md)을 복사하고 `index.json`에 등록합니다.
+2. **대상 확인 — 운영자·AI.** [사전 준비와 변수 설정](../manual/app-deployment-guide.md#2-사전-준비)에 따라 등록부·환경 파일·이력과 Azure의 테넌트·구독·그룹·Gateway를 대조합니다. 인증 테넌트는 구독 테넌트와 같아야 합니다. 테넌트 변경은 일반 업데이트가 아닌 [이관](environments/README.md#4-테넌트-이전)으로 처리합니다.
 3. **작업 선정 — AI 초안, 운영자 승인.** 신규 설치는 [최초 플랫폼 구성](../manual/app-deployment-guide.md#4-최초-플랫폼-구성)의 Entra 앱 등록·역할·네트워크 전제를 확인합니다. 업데이트는 [공통 변경 목록](CHANGELOG.md)과 환경별 Pending Updates를 대조합니다. 현재 이미지 digest, 리비전과 트래픽을 조회해 복구 기준을 확보합니다.
 4. **변경 검토 — 운영자.** 권한 변경, 예상 비용과 Bicep What-If를 검토합니다. Entra 동의 등 미리 보기에 포함되지 않는 변경도 별도 승인을 받습니다. 승인 범위를 벗어나면 중단합니다.
 5. **적용 — 승인된 작업만.** 신규는 Web 등록 → 관리 ID·권한 → Web 앱에 FIC 등록 → ACR 빌드 → Table → [기본 개발 앱 배포 플랫폼](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼) → [Gateway 최초 배포](../manual/app-deployment-guide.md#48-게이트웨이) 순입니다. 신규 `fic`는 로그인용 Vault 및 관련 공급자·이름·사설 연결 준비를 생략합니다. Job 준비 후 Gateway 접수를 엽니다. Graph를 승인했다면 관리 ID 생성 직후 역할을 부여합니다. 기존 환경은 [FIC 전환과 복귀](../manual/app-deployment-guide.md#fic-전환과-복귀)를 따릅니다.

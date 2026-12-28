@@ -6,39 +6,49 @@
 infra/environments/
 ├── README.md                         # Git 포함
 ├── deployment-template.md            # Git 포함
-├── index.json                        # 로컬 별칭
-└── <tenant-id>/<subscription-id>/<resource-group>/
+├── index.json                        # 로컬 프로필 등록부
+└── <profile>/
     ├── .env                          # 로컬 입력값
-    └── deployments.md                # 로컬 검증 상태와 이력
+    ├── deployments.md                # 로컬 검증 상태와 이력
+    └── foundation.bicep              # 선택: 환경별 기반 리소스
 ```
 
 ## 1. 환경 등록
 
-1. 운영자가 확인한 두 GUID와 그룹 이름으로 폴더를 만듭니다. 같은 이름의 대소문자만 바꾼 중복 경로를 만들지 않습니다.
-2. 새 환경에만 [`.env.example`](../.env.example)을 `.env`로, [기록 양식](deployment-template.md)을 `deployments.md`로 복사합니다. 두 파일의 대상 정보를 채웁니다. 기존 파일은 덮어쓰지 않습니다.
-3. 별칭이 필요하면 `infra/environments/index.json`의 `environments` 배열에 다음 형식으로 등록합니다. 별칭은 중복 없이 하나의 환경만 가리켜야 합니다. 실제 값으로 바꾸고, 경로나 ID가 충돌하면 선택을 중단합니다.
+1. `infra/environments/<profile>/`을 만듭니다. 이름은 영문·숫자로 시작하고 영문·숫자·`_`·`-`만 사용합니다. 대소문자만 다른 중복 등록은 금지합니다. [gwctl](../../manual/gateway-management-cli.md#프로필-전환과-인증-상태)을 사용하는 경우 같은 프로필 이름을 쓰되 인프라 등록에 gwctl 설치나 로그인이 필요하지 않습니다.
+2. 새 프로필에만 [`.env.example`](../.env.example)을 `.env`로, [기록 양식](deployment-template.md)을 `deployments.md`로 복사합니다. 이력 상단의 `## 환경 정보`에서 프로필·Tenant ID·Subscription ID·Resource Group·Gateway를 각 줄에 기입합니다. 필드명을 유지하고 값에 따옴표나 백틱을 넣지 않습니다.
+3. `infra/environments/index.json`에 아래 형식으로 등록합니다. 프로필 하나는 한 Gateway만 가리킵니다. 기존 파일이나 등록을 덮어쓰지 않습니다.
 
 ```json
 {
   "environments": [
     {
-      "alias": "team-dev",
+      "profile": "team-dev",
       "tenantId": "<tenant-id>",
       "subscriptionId": "<subscription-id>",
-      "resourceGroup": "<resource-group>"
+      "resourceGroup": "<resource-group>",
+      "gatewayAppName": "<gateway-app-name>"
     }
   ]
 }
 ```
 
-현재 별칭 조회와 `.env` 로드는 **수동**입니다. 별칭은 검색용이며 배포 승인이나 Azure 로그인 대상을 대신하지 않습니다. 실제 파일이 `git status`에 나타나면 작업을 멈추고 제외 규칙을 확인하세요. Git에 없는 자료는 접근 권한이 제한된 저장소에 별도 백업합니다. 비밀값·토큰·SAS는 기록하지 않습니다.
+등록부와 프로필 폴더는 로컬 전용입니다. 실제 파일이 `git status`에 나타나면 작업을 멈추고 제외 규칙을 확인하세요. Git에 없는 자료는 접근 권한이 제한된 저장소에 별도 백업합니다. 비밀값·토큰·SAS는 기록하지 않습니다.
 
 ## 2. 배포 전 대조
 
-1. 별칭을 사용했다면 인덱스, 폴더 경로, `.env`, 이력의 세 값과 Gateway 이름을 대조합니다. 현재 선택된 구독이나 최근 작업 환경을 대신 사용하지 않습니다.
+1. 프로필을 명시하고 폴더명·등록부·이력의 프로필 및 등록부·`.env`·이력의 테넌트, 구독, Gateway 그룹과 앱 이름을 정확히 대조합니다. 미등록·중복·누락·불일치 시 중단합니다. Azure 현재 구독이나 gwctl 기본 프로필로 자동 선택하지 않습니다. `gwctl` 호출에도 같은 `--profile`을 명시합니다.
 2. [배포 가이드 3절](../../manual/app-deployment-guide.md#3-변수와-도우미-함수)에서 Azure CLI의 실제 테넌트·구독과 그룹을 확인합니다. 신규 그룹이 없으면 생성 계획과 승인부터 확인합니다. 조회 실패를 미생성으로 간주하지 않습니다.
 3. 기본 구성은 구독과 Gateway 인증이 같은 테넌트를 사용합니다. 대상 디렉터리의 앱 등록, 관리 ID, 역할 할당, Key Vault 및 선택적 Graph 동의를 확인합니다. 다른 테넌트의 사용자·그룹 Object ID를 복사하지 않습니다.
 4. 실제 리비전·트래픽·이미지 digest를 기록과 비교합니다. 불일치하면 적용을 중단하고 원인을 확인합니다. Azure 상태를 검증한 후에만 차이를 이력에 남기고 현재 상태를 바로잡습니다.
+
+저장소 루트에서 다음 명령으로 로컬 대상만 확인할 수 있습니다. [관리 앱 수동 준비](../../manual/gateway-worker-guide.md)는 이 검사를 자동 실행합니다. 다른 배포 명령의 변수는 직접 지정해야 합니다.
+
+```powershell
+. .\infra\scripts\verify-common.ps1
+$target = Get-EnvironmentProfile 'team-dev'
+$target.GATEWAY_APP_NAME
+```
 
 ## 3. 업데이트와 롤백
 
@@ -46,8 +56,6 @@ infra/environments/
 - `Pending` → `Applied` → `Verified` 순서로 관리합니다. 승인·권한 부족이나 검증 실패는 `Blocked`로 표시하고 원인과 다음 조치를 남깁니다. 적용 성공만으로 검증 완료로 간주하지 않습니다.
 - 운영자 승인 후 적용하고 서비스 동작을 검증합니다. 변경 전후 값과 결과는 **추가 기록**하고 현재 상태는 마지막 검증값으로 갱신합니다. 롤백 시 복구 결과를 별도 기록하고 되돌린 변경은 `Pending` 또는 `Blocked`로 다시 엽니다.
 
-## 4. 기존 이력과 테넌트 이전
+## 4. 테넌트 이전
 
-기존 `infra/.env`와 `infra/deployments.md`는 이관 전 원본입니다. 두 파일이 같은 환경이라는 보장은 없습니다. 각 기록의 대상과 날짜를 Azure 리소스 ID·리비전 및 운영자 확인으로 대조하고 확인된 항목만 해당 환경에 복사합니다. 출처와 이관일을 남기고 미확인 항목은 원본에 보존합니다.
-
-동일 구독의 테넌트가 바뀌면 일반 업데이트를 중단합니다. 이전 폴더는 보존하고 새 테넌트 경로에서 [구독 디렉터리 이전 절차](https://learn.microsoft.com/azure/role-based-access-control/transfer-subscription)에 따라 RBAC, 관리 ID, Key Vault, 앱 등록과 멤버 매핑을 재검토합니다. 검증 전에는 이전 환경의 `Verified` 상태를 승계하지 않습니다.
+동일 구독의 테넌트가 바뀌면 일반 업데이트를 중단합니다. 기존 이력을 보존하고 새 프로필에서 [구독 디렉터리 이전 절차](https://learn.microsoft.com/azure/role-based-access-control/transfer-subscription)에 따라 RBAC, 관리 ID, Key Vault, 앱 등록과 멤버 매핑을 재검토합니다. 검증 전에는 이전 환경의 `Verified` 상태를 승계하지 않습니다.

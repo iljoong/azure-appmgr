@@ -4,10 +4,12 @@
 
 ## 환경 정보
 
+- 프로필:
 - Tenant ID:
 - Subscription ID:
 - Resource Group:
-- 별칭 / Gateway 앱 이름 / 공개 URL:
+- Gateway:
+- URL:
 - 인증 Tenant ID / Entra 앱 Client ID:
 - 리전 / 최초 배포일 / 마지막 검증일:
 

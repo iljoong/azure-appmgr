@@ -3,6 +3,48 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
+function Get-EnvironmentProfile([string]$Name) {
+    $root = Join-Path $PSScriptRoot '..' 'environments'
+    $index = Read-VerifyJson (Get-Content -LiteralPath (Join-Path $root 'index.json') -Raw)
+    if ($index.environments -isnot [array]) { throw 'environments 배열이 필요합니다.' }
+    $profiles = @{}
+    foreach ($entry in $index.environments) {
+        Assert-Field $entry.profile '[a-zA-Z0-9][a-zA-Z0-9_-]*' 'profile'
+        $profiles.Add($entry.profile, $entry)
+    }
+    $target = $profiles[$Name]
+    if (!$target -or $target.profile -cne $Name) { throw '등록된 프로필 이름을 정확히 지정하세요.' }
+    $folder = Get-Item -LiteralPath (Join-Path $root $Name)
+    if (!$folder.PSIsContainer -or $folder.Name -cne $Name) { throw '프로필 폴더 불일치' }
+    $cfg = @{}
+    foreach ($line in Get-Content -LiteralPath (Join-Path $folder.FullName '.env')) {
+        if ($line -cmatch '^\s*(TENANT_ID|SUBSCRIPTION_ID|RESOURCE_GROUP|APPS_RESOURCE_GROUP|GATEWAY_APP_NAME|DEPLOYMENT_WORKER_JOB_NAME|ACR_NAME|ACA_ENV_NAME)\s*=(.*)$') {
+            $cfg.Add($Matches[1], $Matches[2].Trim().Trim('"', "'"))
+        }
+    }
+    $history = @{}
+    foreach ($line in Get-Content -LiteralPath (Join-Path $folder.FullName 'deployments.md')) {
+        if ($line -match '^## ' -and $line -ne '## 환경 정보') { break }
+        if ($line -cmatch '^- (프로필|Tenant ID|Subscription ID|Resource Group|Gateway):\s*(.*)$') {
+            $history.Add($Matches[1], $Matches[2].Trim())
+        }
+    }
+    $fields = @{
+        '프로필' = @($Name, $target.profile)
+        'Tenant ID' = @($cfg.TENANT_ID, $target.tenantId)
+        'Subscription ID' = @($cfg.SUBSCRIPTION_ID, $target.subscriptionId)
+        'Resource Group' = @($cfg.RESOURCE_GROUP, $target.resourceGroup)
+        'Gateway' = @($cfg.GATEWAY_APP_NAME, $target.gatewayAppName)
+    }
+    foreach ($key in $fields.Keys) {
+        $value, $registered = $fields[$key]
+        if (!$value -or $registered -isnot [string] -or $value -cne $registered -or $value -cne $history[$key]) {
+            throw "프로필 등록 정보, .env 또는 배포 이력 불일치: $key"
+        }
+    }
+    return $cfg
+}
+
 function Write-VerifyLog([string]$Message) {
     [Console]::Error.WriteLine("[{0:u}] [{1}] {2}", [DateTime]::UtcNow, $MyInvocation.ScriptName.Split([IO.Path]::DirectorySeparatorChar)[-1], $Message)
 }

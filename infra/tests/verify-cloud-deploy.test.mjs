@@ -40,8 +40,10 @@ function run(script, args, double, env = {}) {
     $global:LASTEXITCODE = 0
     $argv = @(ConvertFrom-Json $env:VERIFY_ARGS)
     $switches = @{}
-    $operands = @(foreach ($arg in $argv) {
+    $operands = @(for ($i = 0; $i -lt $argv.Count; $i++) {
+      $arg = $argv[$i]
       if ($arg -in '-Apply','-ConditionalCreateVerified') { $switches[$arg.Substring(1)] = $true }
+      elseif ($arg -eq '-Profile') { $switches.Profile = $argv[++$i] }
       else { $arg }
     })
     & './infra/scripts/${script}.ps1' @switches @operands`,
@@ -383,6 +385,8 @@ function az {
   $env:AZ_APP
 }
 function gwctl {
+  if ($args[-2] -cne '--profile' -or $args[-1] -cne 'team-dev') { throw 'wrong profile' }
+  $args = $args[0..($args.Count - 3)]
   switch -Wildcard ("$args") {
     'apps config verify-spa' { '{"app":"verify-spa","gatewayUrl":"https://gateway.example.test"}' }
     'apps show verify-spa' {
@@ -412,7 +416,7 @@ const gatewayEnv = {
 }
 
 test('Gateway does not write when the verified address is already linked', (t) => {
-  const result = run('verify-gateway-link', ['-Apply', artifact(t, deployment)], gatewayStub, {
+  const result = run('verify-gateway-link', ['-Profile', 'team-dev', '-Apply', artifact(t, deployment)], gatewayStub, {
     ...gatewayEnv, GW_APP: JSON.stringify({ app, stage: 'dev', staticUpstream: `https://${fqdn}/` }), GW_PREVIEW: '',
   })
   assert.equal(result.status, 0, result.stderr)
@@ -421,11 +425,11 @@ test('Gateway does not write when the verified address is already linked', (t) =
 
 test('Gateway validation previews a change but refuses to replace a different upstream', (t) => {
   const file = artifact(t, deployment)
-  const preview = run('verify-gateway-link', [file], gatewayStub, gatewayEnv)
+  const preview = run('verify-gateway-link', ['-Profile', 'team-dev', file], gatewayStub, gatewayEnv)
   assert.equal(preview.status, 0, preview.stderr)
   assert.match(preview.stderr, /staticUpstream.*미리 보기/)
   assert.equal(JSON.parse(preview.stdout).method, 'PATCH')
-  const conflict = run('verify-gateway-link', ['-Apply', file], gatewayStub, {
+  const conflict = run('verify-gateway-link', ['-Profile', 'team-dev', '-Apply', file], gatewayStub, {
     ...gatewayEnv, GW_APP: JSON.stringify({ app, stage: 'dev', staticUpstream: 'https://other.internal.env.example.test/' }),
   })
   assert.equal(conflict.status, 1, conflict.stderr)
@@ -436,7 +440,7 @@ test('Gateway refuses a changed upstream in the preview and verifies an approved
   const file = artifact(t, deployment)
   const save = artifact(t, {})
   writeFileSync(save, '')
-  const conflict = run('verify-gateway-link', ['-Apply', file], gatewayStub, {
+  const conflict = run('verify-gateway-link', ['-Profile', 'team-dev', '-Apply', file], gatewayStub, {
     ...gatewayEnv, GW_SAVED: save, GW_PREVIEW: JSON.stringify({
       ...JSON.parse(gatewayEnv.GW_PREVIEW), before: { staticUpstream: 'https://other.example.test/' },
     }),
@@ -444,13 +448,13 @@ test('Gateway refuses a changed upstream in the preview and verifies an approved
   assert.equal(conflict.status, 1, conflict.stderr)
   assert.match(conflict.stderr, /미리 보기/)
   assert.equal(conflict.stdout, '')
-  const raced = run('verify-gateway-link', ['-Apply', file], gatewayStub, {
+  const raced = run('verify-gateway-link', ['-Profile', 'team-dev', '-Apply', file], gatewayStub, {
     ...gatewayEnv, GW_SAVED: save, GW_ETAG: '"v2"',
   })
   assert.equal(raced.status, 1, raced.stderr)
   assert.match(raced.stderr, /412/)
   assert.equal(raced.stdout, '')
-  const result = run('verify-gateway-link', ['-Apply', file], gatewayStub, { ...gatewayEnv, GW_SAVED: save })
+  const result = run('verify-gateway-link', ['-Profile', 'team-dev', '-Apply', file], gatewayStub, { ...gatewayEnv, GW_SAVED: save })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout.trim(), `https://gateway.example.test/app/${app}/`)
 })

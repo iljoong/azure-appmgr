@@ -46,7 +46,7 @@
 
 ## 3. 변수와 도우미 함수
 
-[환경 선택 규칙](../infra/environments/README.md)에 따라 대상 폴더의 `.env`와 이력을 대조합니다. 저장소 루트에서 PowerShell을 열고 아래 자리표시자를 해당 환경 값으로 바꿉니다. 자동 로드되지 않습니다. 기본 구성은 로그인용 Entra 앱과 Azure 구독의 테넌트가 같습니다.
+[환경 선택 규칙](../infra/environments/README.md)에 따라 프로필을 명시하고 `index.json`과 `infra/environments/<profile>/`의 `.env`·`deployments.md`를 대조합니다. 저장소 루트에서 PowerShell을 열고 아래 자리표시자를 해당 환경 값으로 바꿉니다. 자동 로드되지 않습니다. 기본 구성은 로그인용 Entra 앱과 Azure 구독의 테넌트가 같습니다.
 
 ```powershell
 $rg = '<resource-group>'
@@ -691,13 +691,14 @@ $acaFile = Join-Path $results.FullName 'aca.json'
 3. **Gateway 연결.** 개발 앱의 `staticUpstream`이 비어 있을 때만 설정합니다. 동일한 주소가 이미 연결돼 있으면 변경하지 않습니다.
 
    ```powershell
-   ./infra/scripts/verify-gateway-link.ps1 -AcaFile $acaFile
+   $infraProfile = 'team-dev' # gwctl과 동일한 환경 프로필
+   ./infra/scripts/verify-gateway-link.ps1 -Profile $infraProfile -AcaFile $acaFile
    ```
 
    이미 같은 주소가 연결되어 URL이 출력되면 적용을 생략합니다. 그 외에는 미리 보기에서 대상 Gateway와 `before.staticUpstream: null`을 확인한 뒤 대화형 터미널에서 실행하고 승인합니다.
 
    ```powershell
-   ./infra/scripts/verify-gateway-link.ps1 -Apply -AcaFile $acaFile
+   ./infra/scripts/verify-gateway-link.ps1 -Profile $infraProfile -Apply -AcaFile $acaFile
    ```
 
 ACA에 워크로드 프로필이 필요하면 `ACA_WORKLOAD_PROFILE`을 지정합니다. 상태 조회는 기본 10초 간격이며, ACR 실행 접수와 ACA 조건부 생성 접수 이후 각각 최대 30분과 8분간 상태를 확인합니다(`VERIFY_POLL_INTERVAL_SECONDS`, `VERIFY_TIMEOUT_SECONDS`로 조정). 폴링이 종료되어도 Azure 작업을 자동 취소하거나 이미 만든 리소스를 삭제하지 않습니다. 출력된 run ID와 Azure 리소스 상태를 확인하세요.

@@ -46,7 +46,7 @@ az acr repository show --subscription $subscriptionId -n $registry --image "boot
 
 ```powershell
 $params = @{
-  EnvFile = 'infra/environments/<tenant-id>/<subscription-id>/<resource-group>/.env'
+  Profile = 'team-dev' # 등록한 인프라 프로필 이름
   App = 'dev-test'
   Image = '<acr>.azurecr.io/bootstrap@sha256:<64자리 소문자 hex>'
 }

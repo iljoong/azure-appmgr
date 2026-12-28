@@ -14,7 +14,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
-/infra/deployments.md
+/infra/**/deployments.md
 /infra/environments/*
 !/infra/environments/README.md
 !/infra/environments/deployment-template.md

@@ -104,7 +104,7 @@ assert.deepEqual(scopes, Array(2).fill('api://AzureADTokenExchange/.default'))
 - [ ] 비운영부터 CD를 중지하고 기존 digest·설정·고정 리비전·Secret 참조를 기록한다. FIC 조회 후 승인된 등록을 수행하고 전파를 확인한다. `what-if`에서 기존 권한·앱 공통 Secret·고정 트래픽 보존을 확인한다.
 - [ ] 단일 replica 후보에 secret 미주입을 확인한다. 동일 origin에서 100% 라우팅으로 새 로그인, 사용자 OID·위임 scope, 캐시 적중, 동일 account의 검증 전용 `forceRefresh: true`로 실제 교환을 확인한다. 토큰 본문 대신 요청 종류와 성공 여부만 기록한다.
 - [ ] Table·관리 ID API·활성화된 Graph/배포/관리 API와 로컬 재페어링을 확인한다. 비운영에서 이전 리비전 100% 복귀와 로그인 복구를 검증한다.
-- [ ] 운영은 별도 승인 후 동일 절차로 전환한다. 실패 시 즉시 이전 리비전으로 복귀한다. 최신 템플릿과 실제 라우팅이 일치할 때만 CD를 재개한다. 각 배포·전환·복귀 검증 후 로컬 `infra/environments/<tenant-id>/<subscription-id>/<resource-group>/deployments.md`에 누적하고 현재 상태와 Pending Updates를 갱신한다.
+- [ ] 운영은 별도 승인 후 동일 절차로 전환한다. 실패 시 즉시 이전 리비전으로 복귀한다. 최신 템플릿과 실제 라우팅이 일치할 때만 CD를 재개한다. 각 배포·전환·복귀 검증 후 로컬 `infra/environments/<profile>/deployments.md`에 누적하고 현재 상태와 Pending Updates를 갱신한다.
 
 ### 작업 6. 자격 증명 정리 — 별도 승인 필요
 
