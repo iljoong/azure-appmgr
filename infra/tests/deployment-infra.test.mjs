@@ -14,6 +14,35 @@ const build = (name) => JSON.parse(execFileSync(bicep,
 const resource = (template, match) => Object.values(template.resources).find(match)
 const module = (template, suffix) => resource(template, r => r.type === 'Microsoft.Resources/deployments' && r.name.includes(suffix))
 
+test('registry defaults to the platform subscription perimeter without removing Table private access', { skip }, () => {
+  const registry = build('registry')
+  assert.equal(registry.parameters.enableStorageNsp?.defaultValue, true)
+  const storage = resource(registry, r => r.type === 'Microsoft.Storage/storageAccounts')
+  assert.equal(storage.properties.publicNetworkAccess, "[if(parameters('enableStorageNsp'), 'SecuredByPerimeter', 'Enabled')]")
+  assert.equal(storage.properties.allowSharedKeyAccess, false)
+  assert.equal(storage.properties.allowBlobPublicAccess, false)
+  const pe = resource(registry, r => r.type === 'Microsoft.Network/privateEndpoints')
+  assert.deepEqual(pe.properties.privateLinkServiceConnections[0].properties.groupIds, ['table'])
+  assert.ok(resource(registry, r => r.type === 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups'))
+  const nsp = module(registry, '-nsp')
+  assert.equal(nsp.condition, "[parameters('enableStorageNsp')]")
+  assert.ok(nsp.dependsOn.some(id => id.includes('Microsoft.Storage/storageAccounts')))
+  assert.equal(nsp.properties.parameters.storageAccountName.value, storage.name)
+  const template = nsp.properties.template
+  const profile = resource(template, r => r.type === 'Microsoft.Network/networkSecurityPerimeters/profiles')
+  assert.match(profile.name, /'default'/)
+  const rule = resource(template, r => r.type === 'Microsoft.Network/networkSecurityPerimeters/profiles/accessRules')
+  assert.deepEqual(rule.properties, {
+    direction: 'Inbound',
+    subscriptions: [{ id: '[subscription().id]' }],
+  })
+  const association = resource(template, r => r.type === 'Microsoft.Network/networkSecurityPerimeters/resourceAssociations')
+  assert.equal(association.properties.accessMode, 'Enforced')
+  assert.match(association.properties.privateLinkResource.id, /Microsoft\.Storage\/storageAccounts.*storageAccountName/)
+  assert.match(association.properties.profile.id, /networkSecurityPerimeters\/profiles.*'default'/)
+  assert.ok(association.dependsOn.some(id => id.includes('profiles/accessRules')))
+})
+
 test('FIC keeps rollback secrets independent of revision injection and makes Vault optional', { skip }, () => {
   const gateway = build('gateway')
   assert.equal(gateway.parameters.entraClientAuthMode?.defaultValue, 'fic')
@@ -33,14 +62,10 @@ test('FIC keeps rollback secrets independent of revision injection and makes Vau
 })
 
 test('new installs opt no apps into deployment or unverified ACA writes', () => {
-  assert.match(readFileSync(new URL('.env.example', cwd), 'utf8'), /^DEPLOYMENT_CLEANUP_APPS=$/m)
   for (const file of ['.env.example', '../gateway/.env.example']) {
     const config = readFileSync(new URL(file, cwd), 'utf8')
-    assert.match(config, /^DEPLOYMENT_MANAGED_APPS=$/m)
-    assert.match(config, /^DEPLOYMENT_AUTO_PREPARE=false$/m)
-    assert.match(config, /^DEPLOYMENT_RESERVED_APPS=$/m)
-    assert.match(config, /^DEPLOYMENT_ACA_TAGS_VERIFIED=false$/m)
-    assert.match(config, /^DEPLOYMENT_SINGLE_WRITER_VERIFIED=false$/m)
+    assert.match(config, /^DEPLOYMENT_AUTO_DELETE=false$/m)
+    assert.doesNotMatch(config, /^DEPLOYMENT_(POLICY_SOURCE|AUTO_PREPARE|MANUAL_DEACTIVATE|RESERVED_APPS|BOOTSTRAP_IMAGE|MANAGED_APPS|CLEANUP_APPS|ACA_TAGS_VERIFIED|SINGLE_WRITER_VERIFIED)=/m)
     assert.doesNotMatch(config, /DEPLOYMENT_TRUSTED_APPS|DEPLOYMENT_ACA_CONDITIONS_VERIFIED/)
   }
 })
@@ -49,7 +74,7 @@ test('registry mode removes both runtime app lists without changing scoped RBAC 
   const platform = module(build('deployment'), 'deployment-platform').properties
   assert.equal(platform.parameters.deploymentPolicySource.value, "[parameters('deploymentPolicySource')]")
   for (const template of [build('gateway'), platform.template]) {
-    assert.equal(template.parameters.deploymentPolicySource.defaultValue, 'env')
+    assert.equal(template.parameters.deploymentPolicySource.defaultValue, 'registry')
     assert.deepEqual(template.parameters.deploymentPolicySource.allowedValues, ['env', 'registry'])
     const env = JSON.stringify(resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env)
     assert.match(env, /DEPLOYMENT_POLICY_SOURCE/)
@@ -61,21 +86,23 @@ test('automatic mode requires isolated verified targets and a Worker-only bootst
   const deployment = build('deployment')
   const platform = module(deployment, 'deployment-platform').properties
   const gateway = build('gateway')
-  for (const key of ['deploymentAutoPrepare', 'deploymentReservedApps', 'deploymentBootstrapImage']) {
+  for (const key of ['deploymentAutoPrepare', 'reservedRepositories', 'deploymentBootstrapImage']) {
     assert.equal(platform.parameters[key]?.value, `[parameters('${key}')]`)
-    const initial = key === 'deploymentAutoPrepare' ? false : ''
+    const initial = key === 'deploymentAutoPrepare' ? true : ''
     for (const template of [deployment, platform.template, gateway]) {
-      if (template === gateway && key === 'deploymentBootstrapImage') continue
+      if (template === gateway) continue
       assert.equal(template.parameters[key].defaultValue, initial)
     }
   }
   for (const template of [gateway, platform.template]) {
     const env = JSON.stringify(resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0].env)
     assert.match(env, /DEPLOYMENT_AUTO_PREPARE[^}]*deploymentAutoPrepare/)
-    assert.match(env, /DEPLOYMENT_RESERVED_APPS[^}]*reservedApps/)
+    assert.doesNotMatch(env, /DEPLOYMENT_RESERVED_APPS/)
+    const container = resource(template, r => ['Microsoft.App/containerApps', 'Microsoft.App/jobs'].includes(r.type)).properties.template.containers[0]
+    assert.match(JSON.stringify(container.args), /reservedApps/)
     const vars = template.variables
     assert.match(vars.appsGroupName, /deploymentAutoPrepare.*toLower.*resourceGroup.*fail\(/)
-    assert.match(vars.reservedApps, /deploymentAutoPrepare.*deploymentReservedApps.*platformNames.*fail\(/)
+    assert.match(vars.reserved, /platformNames/)
     assert.match(vars.reservedApps, /invalidReserved.*conflicts/)
     assert.match(vars.conflicts, /managedAppIds/)
     assert.match(vars.appsGroupName, /deploymentAcaTagsVerified.*deploymentSingleWriterVerified/)

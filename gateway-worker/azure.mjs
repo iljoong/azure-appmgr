@@ -80,7 +80,7 @@ export async function verifySite(origin, app, fetcher = fetch, { retryColdStart 
   return build.digest('hex')
 }
 
-export function createAzureCloud({ env, credential, fetcher = fetch, acrClient, policy, verifyPolicy }) {
+export function createAzureCloud({ env, credential, fetcher = fetch, acrClient, policy, verifyPolicy, platformNames }) {
   const task = env.DEPLOYMENT_ACR_TASK_ID, environment = env.DEPLOYMENT_ACA_ENVIRONMENT_ID
   const pull = env.DEPLOYMENT_PULL_IDENTITY_ID, registry = env.DEPLOYMENT_ACR_LOGIN_SERVER, domain = env.DEPLOYMENT_ACA_DOMAIN
   const rg = '^/subscriptions/[a-f0-9-]{36}/resourceGroups/[\\w().-]+/providers/'
@@ -93,7 +93,7 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient, 
     !group.endsWith('.') && sameId(group.split('/')[2], environment.split('/')[2]))
   check(env.DEPLOYMENT_ACA_TAGS_VERIFIED === 'true', 'ACA_PRECONDITIONS_UNVERIFIED')
   check(env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true', 'SINGLE_WRITER_REQUIRED')
-  const mode = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'false'
+  const mode = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'true'
   check(['true', 'false'].includes(mode))
   const auto = mode === 'true'
   const autoDelete = env.DEPLOYMENT_AUTO_DELETE?.trim() || 'false'
@@ -102,20 +102,20 @@ export function createAzureCloud({ env, credential, fetcher = fetch, acrClient, 
   check(manualDeactivate === 'false' || (manualDeactivate === 'true' && auto))
   const location = env.DEPLOYMENT_ACA_LOCATION, bootstrapImage = env.DEPLOYMENT_BOOTSTRAP_IMAGE
   const names = value => value?.trim() ? value.split(',').map(s => s.trim()) : []
-  const source = env.DEPLOYMENT_POLICY_SOURCE ?? 'env'
+  const source = env.DEPLOYMENT_POLICY_SOURCE?.trim() || 'registry'
   check(['env', 'registry'].includes(source))
   const scoped = source === 'registry'
   if (scoped) check(policy && ['manual', 'automatic'].includes(policy.provisioning) &&
     typeof policy.autoCleanup === 'boolean' && (auto || policy.provisioning === 'manual'))
   const managed = new Set(scoped ? (policy.provisioning === 'manual' ? [policy.app] : []) : names(env.DEPLOYMENT_MANAGED_APPS))
-  const reserved = new Set(['bootstrap', 'ikgw-build-input', ...names(env.DEPLOYMENT_RESERVED_APPS)])
+  const reserved = new Set(['bootstrap', 'ikgw-build-input', ...names(platformNames)])
   for (const name of reserved) check(/^[a-z0-9][a-z0-9._/-]*$/.test(name) && !managed.has(name))
   const eligible = name => typeof name === 'string' && /^[a-z](?![a-z0-9-]*--)[a-z0-9-]{0,29}[a-z0-9]$/.test(name) &&
     !name.endsWith('-stage') && !reserved.has(name)
   for (const name of managed) check(eligible(name))
   if (scoped) check(eligible(policy.app))
   if (auto) {
-    check(env.DEPLOYMENT_RESERVED_APPS?.trim() && location && /^[a-z0-9]+$/.test(location))
+    check(platformNames?.trim() && location && /^[a-z0-9]+$/.test(location))
     for (const resource of [environment, pull, task])
       check(!sameId(group, resource.split('/').slice(0, 5).join('/')))
     const prefix = `${registry}/bootstrap@`

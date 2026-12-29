@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { createAzureCloud, verifySite } from '../azure.mjs'
 
 const group = '/subscriptions/12345678-0000-4000-8000-0123456789ab/resourceGroups/dev'
-const env = { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group + '-apps', DEPLOYMENT_MANAGED_APPS: 'other, demo',
+const env = { DEPLOYMENT_POLICY_SOURCE: 'env', DEPLOYMENT_AUTO_PREPARE: 'false',
+  DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group + '-apps', DEPLOYMENT_MANAGED_APPS: 'other, demo',
   DEPLOYMENT_ACA_TAGS_VERIFIED: 'true', DEPLOYMENT_SINGLE_WRITER_VERIFIED: 'true',
   DEPLOYMENT_ACR_TASK_ID: `${group}/providers/Microsoft.ContainerRegistry/registries/images/tasks/build`,
   DEPLOYMENT_ACR_LOGIN_SERVER: 'images.azurecr.io', DEPLOYMENT_ACA_ENVIRONMENT_ID: `${group}/providers/Microsoft.App/managedEnvironments/dev`,
@@ -12,10 +13,18 @@ const env = { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group + '-apps', DEPLOYMENT_MAN
 const id = 'demo.12345678-0000-4000-8000-0123456789ab'
 const record = { app: 'demo', deploymentId: id, blobName: `${id}.tar.gz`, sourceEtag: '"0xABC123"' }
 const client = (handler, extra = {}) => createAzureCloud({ env, credential: { getToken: async () => ({ token: 'test' }) },
-  fetcher: handler, ...extra })
+  fetcher: handler, platformNames: 'gateway,dev,job,platform/image', ...extra })
 
 const automatic = { ...env, DEPLOYMENT_MANAGED_APPS: '', DEPLOYMENT_AUTO_PREPARE: 'true',
-  DEPLOYMENT_RESERVED_APPS: 'gateway,platform/image', DEPLOYMENT_BOOTSTRAP_IMAGE: `images.azurecr.io/bootstrap@sha256:${'a'.repeat(64)}` }
+  DEPLOYMENT_BOOTSTRAP_IMAGE: `images.azurecr.io/bootstrap@sha256:${'a'.repeat(64)}` }
+
+test('new Worker defaults to automatic registry policy and protects platform names', () => {
+  const options = { env: { ...automatic, DEPLOYMENT_POLICY_SOURCE: undefined, DEPLOYMENT_AUTO_PREPARE: undefined },
+    policy: { app: 'demo', provisioning: 'automatic', autoCleanup: false } }
+  assert.equal(client(fetch, options).automatic('demo'), true)
+  assert.throws(() => client(fetch, { ...options, policy: { ...options.policy, app: 'job' } }))
+  assert.throws(() => client(fetch, { ...options, platformNames: '' }))
+})
 
 test('site comparison includes the JS build even when HTML and paths match', async () => {
   const site = (host, body) => verifySite(`https://${host}`, 'demo', async url => url.endsWith('.js')
@@ -66,7 +75,7 @@ test('automatic scope requires an isolated group, fixed bootstrap digest and res
   assert.throws(() => operator.targetId('demo'))
   for (const name of ['bootstrap', 'gateway', 'demo-stage', 'ikgw-build-input', 'bad--name', 'bad/name'])
     assert.throws(() => cloud.targetId(name))
-  for (const delta of [{ DEPLOYMENT_RESERVED_APPS: '' }, { DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group.toUpperCase() },
+  for (const delta of [{ DEPLOYMENT_APPS_RESOURCE_GROUP_ID: group.toUpperCase() },
     { DEPLOYMENT_MANAGED_APPS: 'gateway' }, { DEPLOYMENT_BOOTSTRAP_IMAGE: 'images.azurecr.io/bootstrap:latest' },
     { DEPLOYMENT_BOOTSTRAP_IMAGE: automatic.DEPLOYMENT_BOOTSTRAP_IMAGE.replace('images', 'other') },
     { DEPLOYMENT_ACA_LOCATION: '' }, { DEPLOYMENT_ACR_LOGIN_SERVER: 'other.azurecr.io',

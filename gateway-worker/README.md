@@ -9,15 +9,15 @@ ACA event-driven Job의 실행 한 건은 Storage Queue에서 ID 하나를 받�
 | `DEPLOYMENT_QUEUE_URL` | Queue의 HTTPS URL. SAS를 넣지 않는다. 작업자는 Blob 컨테이너 URL을 사용하지 않는다. |
 | `DEPLOYMENT_TABLE_NAME` | 기본값은 `deployments`. 시험 큐 `relay-<12자리 소문자 hex>`는 같은 접미사의 `relay<hex>` 테이블과만 사용할 수 있다. 완료 처리와 잠금 해제도 이 테이블을 사용한다. **`apps`는 격리되지 않는다.** 운영 앱 연결을 변경하지 않는 시험은 별도 Table 계정에 `apps` 행을 복제한 뒤 실행한다. |
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOGIN_SERVER` | 서버 관리 빌드 Task 전체 ARM ID 및 ACR 로그인 호스트 |
-| `DEPLOYMENT_MANAGED_APPS` | Gateway와 동일한 쉼표 구분 수동 준비 앱 ID 목록. 수동 모드에서 빈 값은 전부 차단한다. |
-| `DEPLOYMENT_AUTO_PREPARE` | 기본 `false`. 별도 앱 그룹·검증 플래그·고정 Task가 있는 환경에서만 Gateway와 함께 활성화한다. |
+| `DEPLOYMENT_POLICY_SOURCE` | 기본 `registry`. 앱별 `deploymentPolicy`를 사용한다. 기존 릴리스는 [정책 이관](../manual/gateway-worker-guide.md#관리-앱-정책-이관과-원복)이 필요하다. |
+| `DEPLOYMENT_MANAGED_APPS` | `env` 전용. Gateway와 동일한 쉼표 구분 수동 준비 앱 ID 목록. 수동 모드에서 빈 값은 전부 차단한다. |
+| `DEPLOYMENT_AUTO_PREPARE` | 기본 `true`. 전용 앱 그룹·검증 결과·고정 Task와 초기 이미지가 필요하다. Bicep이 플랫폼과 비관리 저장소 이름을 Job 시작 인수로 전달하고 Gateway에도 같은 목록을 출력한다. |
 | `DEPLOYMENT_AUTO_DELETE` | 기본 `false`. `DEPLOYMENT_AUTO_PREPARE=true`와 전용 앱 그룹·태그·단일 작성자 검증을 전제로 Gateway와 Worker 양쪽에서 `true`로 설정해야 자동 준비 앱의 Web 관리자 삭제를 허용한다. 명시 목록 앱은 기존 정책을 유지한다. |
-| `DEPLOYMENT_RESERVED_APPS` | 자동 모드 필수. Gateway와 같은 쉼표 구분 소문자 플랫폼·저장소 이름. 명시 목록 중복 금지. `bootstrap`, `ikgw-build-input`은 항상 예약한다. |
 | `DEPLOYMENT_BOOTSTRAP_IMAGE` | 자동 모드 Worker 전용 필수 값. `<Task ACR>.azurecr.io/bootstrap@sha256:<소문자 hex 64자리>` |
 | `DEPLOYMENT_MANUAL_DEACTIVATE` | 자동 준비와 두 검증을 켠 전용 그룹에서 생략 시 `true`, 그 외 `false`. 명시·자동 관리 앱의 관리자 `deactivate`를 허용한다. 그룹 범위 `Microsoft.App/containerApps/revisions/deactivate/action` 역할이 필요하다. 시스템 `cleanup`에는 적용하지 않는다. |
-| `DEPLOYMENT_CLEANUP_APPS` | Gateway와 동일한 명시 관리 앱 부분집합. 기본은 빈 목록이다. 지정한 앱은 수동 작업과 자동 정리를 모두 허용한다. 기존 앱별 비활성화 역할을 유지한다. |
+| `DEPLOYMENT_CLEANUP_APPS` | `env` 전용. Gateway와 동일한 명시 관리 앱 부분집합. 기본은 빈 목록이다. 지정한 앱은 수동 작업과 자동 정리를 모두 허용한다. 기존 앱별 비활성화 역할을 유지한다. |
 | `DEPLOYMENT_ACA_TAGS_VERIFIED` | 내부 레이블 접근과 태그 왕복을 검증한 뒤 Gateway와 Worker 모두 `true` 필수. 기본 `false`. |
-| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후 Gateway와 Worker 모두 `true` 필수. 기본 `false`. RBAC 자동 검사가 아니다. |
+| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | 기본 `false`. 설치 시 그룹·역할 검사와 [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후 Gateway와 Worker 모두 `true` 필수. 상속 권한을 회수하지 않는다. |
 | `DEPLOYMENT_APPS_RESOURCE_GROUP_ID` | 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`) 전체 ARM ID. 그룹 이름만 넣지 않는다. |
 | `DEPLOYMENT_ACA_ENVIRONMENT_ID`, `DEPLOYMENT_ACA_LOCATION`, `DEPLOYMENT_ACA_DOMAIN` | 고정 ACA가 속한 환경 전체 ARM ID, 지역 및 `defaultDomain`. |
 | `DEPLOYMENT_PULL_IDENTITY_ID` | 정적 ACA의 이미지 pull 전용 ID 전체 ARM ID |

@@ -108,8 +108,8 @@ function parseManagement(env) {
   return { enabled: true, tenantId, apiClientId, cliClientId }
 }
 
-function parseDeployments(env, registry) {
-  const policySource = env.DEPLOYMENT_POLICY_SOURCE?.trim() || 'env'
+function parseDeployments(env, registry, platformNames) {
+  const policySource = env.DEPLOYMENT_POLICY_SOURCE?.trim() || 'registry'
   if (!['env', 'registry'].includes(policySource)) fail('Invalid DEPLOYMENT_POLICY_SOURCE.')
   const flag = env.DEPLOYMENTS_ENABLED?.trim() || 'false'
   if (flag === 'false') return
@@ -141,7 +141,7 @@ function parseDeployments(env, registry) {
   const acaVerified = env.DEPLOYMENT_ACA_TAGS_VERIFIED === 'true' && env.DEPLOYMENT_SINGLE_WRITER_VERIFIED === 'true'
   // Keep managed names protected from legacy edits even when operations are disabled.
   const managedApps = new Set(names)
-  const automatic = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'false'
+  const automatic = env.DEPLOYMENT_AUTO_PREPARE?.trim() || 'true'
   if (!['false', 'true'].includes(automatic)) fail('Invalid DEPLOYMENT_AUTO_PREPARE.')
   const autoPrepare = automatic === 'true'
   const deletion = env.DEPLOYMENT_AUTO_DELETE?.trim() || 'false'
@@ -153,11 +153,11 @@ function parseDeployments(env, registry) {
   const manualDeactivate = manual === 'true'
   if (manualDeactivate && (!autoPrepare || !acaVerified))
     fail('DEPLOYMENT_MANUAL_DEACTIVATE requires DEPLOYMENT_AUTO_PREPARE, DEPLOYMENT_ACA_TAGS_VERIFIED and DEPLOYMENT_SINGLE_WRITER_VERIFIED.')
-  const reserved = env.DEPLOYMENT_RESERVED_APPS?.trim()
-  if (autoPrepare && !reserved) fail('Automatic preparation requires DEPLOYMENT_RESERVED_APPS.')
+  const reserved = platformNames?.trim()
+  if (autoPrepare && !reserved) fail('Automatic preparation requires platform names from the Worker deployment.')
   const reservedApps = new Set(['bootstrap', 'ikgw-build-input', ...(reserved ? reserved.split(',').map(name => name.trim()) : [])])
   for (const name of reservedApps) {
-    if (!/^[a-z0-9][a-z0-9._/-]*$/.test(name) || managedApps.has(name)) fail('Invalid DEPLOYMENT_RESERVED_APPS.')
+    if (!/^[a-z0-9][a-z0-9._/-]*$/.test(name) || managedApps.has(name)) fail('Invalid or conflicting platform names.')
   }
   const cleanup = policySource === 'env' && env.DEPLOYMENT_CLEANUP_APPS?.trim()
   const cleanupApps = new Set(cleanup ? cleanup.split(',').map(name => name.trim()) : [])
@@ -176,7 +176,7 @@ function clientAuthentication(env) {
   return { clientAuthMode, azureClientId }
 }
 
-export function loadConfig(env, deploymentEnv = {}) {
+export function loadConfig(env, deploymentEnv = {}, platformNames) {
   const publicOrigin = httpUrl(required(env, 'GATEWAY_PUBLIC_ORIGIN'), 'GATEWAY_PUBLIC_ORIGIN')
   const tenantId = required(env, 'ENTRA_TENANT_ID')
   if (!/^[a-z0-9][a-z0-9.-]*$/i.test(tenantId)) fail('ENTRA_TENANT_ID is invalid.')
@@ -202,7 +202,7 @@ export function loadConfig(env, deploymentEnv = {}) {
     authority: `https://login.microsoftonline.com/${tenantId}`,
     loginScopes: ['openid', 'profile', 'offline_access'],
     registry,
-    deployments: parseDeployments(env, registry),
+    deployments: parseDeployments(env, registry, platformNames),
     memberGraphEnabled: memberGraphFlag === 'true',
     management: parseManagement(env),
     ...(staticUpstreamSuffix && { staticUpstreamSuffix }),

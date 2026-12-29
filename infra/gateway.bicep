@@ -22,14 +22,13 @@ param managementCliClientId string = ''
 @description('Default installs pass deployment.bicep outputs after platform validation. Null preserves explicitly disabled or legacy installs.')
 param deploymentEndpoints { queueUrl: string, uploadContainerUrl: string }?
 @description('Fixed Task for Gateway-submitted builds. Required to enable deployment endpoints.')
-param gatewayBuild { taskId: string, location: string }?
+param gatewayBuild { taskId: string, location: string, platformNames: string? }?
 @allowed(['env', 'registry'])
-param deploymentPolicySource string = 'env'
+param deploymentPolicySource string = 'registry'
 param deploymentManagedApps string = ''
-param deploymentAutoPrepare bool = false
+param deploymentAutoPrepare bool = deploymentEndpoints != null
 param deploymentAutoDelete bool = false
 param deploymentManualDeactivate bool = deploymentAutoPrepare
-param deploymentReservedApps string = ''
 param deploymentCleanupApps string = ''
 param deploymentAcaTagsVerified bool = false
 param deploymentSingleWriterVerified bool = false
@@ -83,11 +82,12 @@ var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contai
   ? fail('A managed app ID conflicts with a platform resource name.')
   : deploymentManagedApps
 var managedAppIds = empty(trim(managedApps)) ? [] : map(split(managedApps, ','), app => trim(app))
-var reserved = empty(trim(deploymentReservedApps)) ? [] : map(split(deploymentReservedApps, ','), app => trim(app))
+var workerNames = gatewayBuild.?platformNames ?? ''
+var reserved = union(platformNames, empty(workerNames) ? [] : split(workerNames, ','))
 var reservedText = join(reserved, '')
 var invalidReserved = filter(range(0, length(reservedText)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789._/-', substring(reservedText, i, 1)))
 var conflicts = filter(union(reserved, ['bootstrap', 'ikgw-build-input']), app => empty(app) || contains('._/-', take(app, 1)) || contains(managedAppIds, app))
-var reservedApps = (deploymentAutoPrepare && (empty(trim(deploymentReservedApps)) || !empty(filter(platformNames, app => !contains(reserved, app))))) || !empty(invalidReserved) || !empty(conflicts)
+var reservedApps = (deploymentAutoPrepare && !empty(filter(platformNames, app => !contains(split(workerNames, ','), app)))) || !empty(invalidReserved) || !empty(conflicts)
   ? fail('Reserve lowercase platform and repository names separately from managed apps.') : join(reserved, ',')
 var requestedCleanup = empty(trim(deploymentCleanupApps)) ? [] : map(split(deploymentCleanupApps, ','), app => trim(app))
 var cleanupApps = !empty(filter(requestedCleanup, app => empty(app) || !contains(managedAppIds, app)))
@@ -135,6 +135,8 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
         {
           name: gatewayAppName
           image: '${registry.properties.loginServer}/${gatewayAppName}@${imageDigest}'
+          command: ['node']
+          args: ['index.mjs', reservedApps]
           env: [
             { name: 'HOST', value: '0.0.0.0' }
             { name: 'PORT', value: '3000' }
@@ -163,7 +165,6 @@ resource gateway 'Microsoft.App/containerApps@2025-01-01' = {
               { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
               { name: 'DEPLOYMENT_AUTO_DELETE', value: deploymentAutoDelete ? 'true' : 'false' }
               { name: 'DEPLOYMENT_MANUAL_DEACTIVATE', value: deploymentManualDeactivate ? 'true' : 'false' }
-              { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
               { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
               { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
             ] : [])

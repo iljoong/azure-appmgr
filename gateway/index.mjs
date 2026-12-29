@@ -27,7 +27,7 @@ function localDeploymentEnv() {
 
 let config
 try {
-  config = loadConfig(process.env, dev ? localDeploymentEnv() : undefined)
+  config = loadConfig(process.env, dev ? localDeploymentEnv() : undefined, dev ? undefined : process.argv[2])
 } catch (error) {
   console.error(`Gateway configuration error: ${error.message}`)
   process.exit(1)

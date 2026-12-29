@@ -12,7 +12,7 @@
 | 사용자 로그인 | 단일 테넌트 Web 앱, 운영 URI, Gateway 전용 UAMI와 FIC | 최초 `Gateway.Admin` 사용자 또는 그룹, 개발자 역할 필요 여부, Web 앱 자격 증명 관리 권한 확인 |
 | `gwctl` | 기본 배포에 관리 API와 공개 CLI 앱 포함 | Web 앱의 위임 범위에 대한 관리자 동의. Worker나 Graph 권한과 무관 |
 | Graph UPN 조회 | 기본 끔. UPN과 Object ID를 함께 입력하면 Graph 불필요 | 자동 조회 시 Gateway 관리 ID에 테넌트 전체 사용자 프로필 읽기 권한을 별도로 승인 |
-| 개발 앱 배포·GitHub | Worker Job·고정 ACR Task·Queue·Blob·배포 Table은 기본 포함. GitHub는 기본 제외 | [그룹 선택·이관](README.md#개발-앱-공용-그룹-전환)과 레지스트리 공유 범위를 검토. `APPS_RESOURCE_GROUP`은 같은 구독의 이름만 입력하며 비우면 `RESOURCE_GROUP` 사용. 공통 그룹에서는 Worker 권한이 Gateway까지 포함됨 |
+| 개발 앱 배포·GitHub | Worker Job·고정 ACR Task·Queue·Blob·배포 Table은 기본 포함. GitHub는 기본 제외 | 신규 `APPS_RESOURCE_GROUP`은 같은 구독의 빈 전용 그룹 필수. 플랫폼·ACR·pull ID 그룹과 분리하고 관리 앱만 배치. [기존 그룹 이관](README.md#개발-앱-공용-그룹-전환)은 별도 |
 
 ### 한 번만 입력할 값과 조회할 값
 
@@ -21,12 +21,12 @@
 | 환경 등록 | `TENANT_ID`, `SUBSCRIPTION_ID`, `RESOURCE_GROUP`, `RESOURCE_PREFIX`, `ACA_ENV_NAME`, `GATEWAY_APP_NAME`, `ACR_NAME` | 기본 Vault는 `<prefix>-kv`, Storage는 접두사의 하이픈 제거 후 앞 18자를 소문자로 바꾸고 `reg` 추가. 접두사는 최대 21자 |
 | 기반 구성 | `LOCATION`, `ACR_PERMISSION_MODE`, 다른 그룹의 ACR이면 `ACR_RESOURCE_GROUP` | 기존 ACA 리전, ACR 그룹·로그인 서버·권한 모드는 Azure에서 조회. `LegacyRegistryPermissions` → `rbac`, `AbacRepositoryPermissions` → `abac` |
 | 사설 연결 선택 | `VNET_NAME`, `ACA_INFRASTRUCTURE_SUBNET_NAME`, `PRIVATE_ENDPOINT_SUBNET_ID` | PE용 서브넷 이름으로 아래 명령을 실행해 전체 ID 획득. DNS 영역 ID는 생성 결과 또는 기존 영역에서 조회 |
+| Storage NSP | `ENABLE_STORAGE_NSP=true` (기본값; 대상 구독 인바운드 허용을 배포 전에 확인) | [Storage NSP](README.md#storage-nsp와-구독-규칙)가 플랫폼 그룹에 배치되고 인바운드 소스 구독은 선택한 배포 구독에서 계산 |
 | 인증 및 기능 | `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_AUTH_MODE`, `MANAGEMENT_API_ENABLED`, 활성화 시 `MANAGEMENT_CLI_CLIENT_ID`, `REGISTRY_MEMBER_GRAPH_ENABLED` | 관리 ID의 client/principal ID, Table URL은 Bicep 출력 사용. Vault URI는 호환·롤백용. 앱 pull ID 기본 이름은 `<prefix>-acr-pull-mi`이며 이름만 지정해도 ID가 생성되는 것은 아님 |
-| 개발 앱 배포 | `DEPLOYMENTS_ENABLED=true`, `DEPLOYMENT_MANAGED_APPS=`(빈 목록), `DEPLOYMENT_ACA_TAGS_VERIFIED=false`, `DEPLOYMENT_SINGLE_WRITER_VERIFIED=false`, 빌드한 `DEPLOYMENT_HELPER_IMAGE`·`DEPLOYMENT_WORKER_IMAGE`의 digest 참조 | Gateway·Worker가 같은 허용목록과 검증 값을 사용. [관리 태그와 단일 작성자 검증](README.md#개발-앱-공용-그룹-전환)이 모두 끝나기 전에는 배포 차단. Queue·Blob URL, Task ID·ACR 리전과 앱 그룹 ARM ID는 `deployment.bicep` 출력 |
-| 최초 ACA 자동 준비(선택) | `DEPLOYMENT_AUTO_PREPARE=false`, `DEPLOYMENT_RESERVED_APPS=`, Worker 전용 `DEPLOYMENT_BOOTSTRAP_IMAGE=` | [전환 승인](../manual/gateway-worker-guide.md#자동-준비-전환과-중단) 후에만 전용 그룹·양쪽 예약 목록·초기 이미지 digest를 지정하고 활성화. 빈 명시 목록도 접수 가능 |
+| 개발 앱 배포 | `DEPLOYMENTS_ENABLED=true`, `APPS_RESOURCE_GROUP`, 빌드한 `DEPLOYMENT_HELPER_IMAGE`·`DEPLOYMENT_WORKER_IMAGE`의 digest 참조 | [최초 설치](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에서 Bootstrap 빌드, ACR 예약 이름 수집, 임시 ACA 태그·레이블 및 그룹 권한 검사를 실행. 외부 쓰기 금지는 운영자가 확인. 검증 실패 시 중단 |
+| 관리 앱 정책 | 별도 입력 없음 | Registry 기본, 첫 배포 시 ACA 자동 준비. Worker 출력 `gatewayBuild`에 고정 Task ID·리전과 예약 이름 포함. 기존 앱은 [정책 이관](../manual/gateway-worker-guide.md#관리-앱-정책-이관과-원복) 필요 |
 | 자동 준비 앱의 관리자 삭제 | `DEPLOYMENT_AUTO_DELETE=false` | [전용 그룹 격리와 삭제 검증](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구) 후 양쪽 `deploymentAutoDelete=true` 지정. 수동 비활성화와 별개 |
-| 전체 관리 앱 수동 비활성화 | `DEPLOYMENT_MANUAL_DEACTIVATE` 생략 시 자동 준비 환경에서 `true` | [전용 그룹 검증·별도 승인](README.md#리비전-비활성화-선택) 전에는 양쪽 `deploymentManualDeactivate=false` 명시. 자동 정리는 열리지 않음 |
-| 앱별 수동 비활성화 및 자동 정리 | `DEPLOYMENT_CLEANUP_APPS=`(기본 빈 목록) | 명시 관리 앱의 부분집합만 양쪽 `deploymentCleanupApps`에 전달. 제외 시 앱별 Worker 역할 별도 회수 |
+| 전체 관리 앱 수동 비활성화 | 자동 준비 환경에서 기본 `true` | [전용 그룹 검증·별도 승인](README.md#리비전-비활성화-선택) 전에는 양쪽 `deploymentManualDeactivate=false` 명시. 자동 정리는 앱별 Registry 정책에서 별도 허용 |
 
 기존 환경의 설정을 복사해 시작하지 않습니다. 실제 사용자·그룹 Object ID는 대상 디렉터리에서 조회하고 비밀값은 `.env`나 이력에 넣지 않습니다.
 
@@ -46,7 +46,7 @@ if ($LASTEXITCODE -ne 0 -or !$peSubnetId) { throw 'PE subnet lookup failed' }
 $peSubnetId
 ```
 
-`PRIVATE_ENDPOINT_SUBNET_ID`는 `/subscriptions/.../virtualNetworks/.../subnets/...` 형식입니다. `privatelink.vaultcore.azure.net`과 `privatelink.table.core.windows.net`의 기존 VNet 링크를 먼저 확인하고 필요한 영역만 만듭니다. PE `Approved`, 사설 A 레코드, 실제 VNet 내부 이름 해석과 접근을 각각 확인합니다. **현재 Vault·Storage Bicep은 공용 접근을 `Enabled`로 선언합니다.** 사설 전용 정책이면 기존 템플릿을 그대로 적용하지 않습니다.
+`PRIVATE_ENDPOINT_SUBNET_ID`는 `/subscriptions/.../virtualNetworks/.../subnets/...` 형식입니다. `privatelink.vaultcore.azure.net`과 `privatelink.table.core.windows.net`의 기존 VNet 링크를 먼저 확인하고 필요한 영역만 만듭니다. PE `Approved`, 사설 A 레코드, 실제 VNet 내부 이름 해석과 접근을 각각 확인합니다. **Vault의 공용 접근은 `Enabled`, Storage는 기본 [NSP](README.md#storage-nsp와-구독-규칙)의 `SecuredByPerimeter`입니다.** 사설 전용 정책이면 템플릿을 그대로 적용하지 않습니다.
 
 ### 권한과 동의를 구분하는 기준
 

@@ -23,7 +23,7 @@
 | 4 | Vault 사용 시 필요한 private DNS 영역·private endpoint | `infra/private-dns-zone.bicep`, `infra/keyvault.bicep` |
 | 5 | `secret` 전용 client secret 등록 | `az ad app credential reset` → `infra/keyvault-secret.bicep` |
 | 6 | 이미지 빌드(ACR) | `az acr build` |
-| 7 | 레지스트리 Storage(테이블 `apps`, `apis`, 선택: Table private endpoint·소스 업로드 Blob) | `infra/registry.bicep` |
+| 7 | 레지스트리 Storage(테이블 `apps`, `apis`, 기본 NSP, 선택: Table private endpoint·소스 업로드 Blob) | `infra/registry.bicep` |
 | 8 | 게이트웨이 Container App | `infra/gateway.bicep` |
 | 9 | 정적 앱 이미지 pull 권한과 Container App | `infra/identity.bicep`(또는 기존 ID), 스타터 `scripts/deploy.ps1` |
 | 10 | 레지스트리에 API·앱 등록 | `/gw/admin` (또는 seed 스크립트) |
@@ -49,6 +49,7 @@
 [환경 선택 규칙](../infra/environments/README.md)에 따라 프로필을 명시하고 `index.json`과 `infra/environments/<profile>/`의 `.env`·`deployments.md`를 대조합니다. 저장소 루트에서 PowerShell을 열고 아래 자리표시자를 해당 환경 값으로 바꿉니다. 자동 로드되지 않습니다. 기본 구성은 로그인용 Entra 앱과 Azure 구독의 테넌트가 같습니다.
 
 ```powershell
+$environmentProfile = '<profile>'        # index.json에 등록한 프로필 이름
 $rg = '<resource-group>'
 $environment = '<aca-environment>'
 $gatewayApp = '<gateway-container-app>'
@@ -62,21 +63,14 @@ $mode = 'rbac'                            # RBAC + ABAC이면 abac
 $managementEnabled = 'true'              # MANAGEMENT_API_ENABLED
 $cliClientId = ''                        # MANAGEMENT_CLI_CLIENT_ID (gwctl 사용 시 필수)
 $deploymentsEnabled = 'true'             # DEPLOYMENTS_ENABLED (플랫폼 구성)
-$appsResourceGroup = ''                  # APPS_RESOURCE_GROUP
+$appsResourceGroup = '<apps-resource-group>' # APPS_RESOURCE_GROUP (웹 전용이면 빈 문자열 가능)
 $appsRg = if ($appsResourceGroup.Trim()) { $appsResourceGroup.Trim() } else { $rg }
-$managedApps = ''                        # DEPLOYMENT_MANAGED_APPS (기본 전부 차단)
-$cleanupApps = ''                        # DEPLOYMENT_CLEANUP_APPS (명시 목록 중 별도 승인 대상)
-$autoPrepare = 'false'                   # DEPLOYMENT_AUTO_PREPARE
 $autoDelete = 'false'                    # DEPLOYMENT_AUTO_DELETE (전용 그룹의 관리자 삭제)
-# 전체 수동 비활성화는 자동 준비 시 기본 true. 철회 시 아래 두 배포에 deploymentManualDeactivate=false 명시.
-$reservedApps = ''                       # DEPLOYMENT_RESERVED_APPS
-$bootstrapImage = ''                     # DEPLOYMENT_BOOTSTRAP_IMAGE (Worker만)
-$acaTagsVerified = 'false'               # DEPLOYMENT_ACA_TAGS_VERIFIED
-$singleWriterVerified = 'false'          # DEPLOYMENT_SINGLE_WRITER_VERIFIED
 $graphEnabled = 'false'                  # REGISTRY_MEMBER_GRAPH_ENABLED
 $workloadProfile = ''                    # 지정 시 실제 프로필 이름 (예: Consumption)
 $peSubnetId = $null                      # PE를 사용할 때만 4.4에서 설정
 $tableZoneId = $null                     # Table PE를 사용할 때만 4.7에서 설정
+$enableStorageNsp = 'true'               # ENABLE_STORAGE_NSP (기본값; 대상 구독 인바운드 허용 승인 확인)
 
 $account = az account show --query '{subscription:id,tenant:tenantId}' -o json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or $account.tenant -ne $tenantId -or $account.subscription -ne $subscriptionId) {
@@ -175,7 +169,7 @@ $vaultName = $kv.vaultName.value
 
 **확인:** `$vaultName`이 `<prefix>-kv`입니다. purge protection이 켜지므로 같은 이름은 삭제 후에도 보존 기간 동안 재사용할 수 없습니다.
 
-`infra/keyvault.bicep`와 `infra/registry.bicep`는 현재 `publicNetworkAccess: 'Enabled'`를 명시합니다. Private endpoint를 추가해도 이 값은 바뀌지 않습니다. 공개 접근을 금지하는 Azure Policy가 요청을 거부하는 환경이면 적용을 중단하고, 운영자가 승인한 템플릿 변경으로 `Disabled`와 private endpoint/DNS를 같이 구성해야 합니다.
+Vault는 `publicNetworkAccess: 'Enabled'`, Storage는 기본 [NSP 구성](../infra/README.md#storage-nsp와-구독-규칙)의 `SecuredByPerimeter`를 사용합니다. Private endpoint를 추가해도 이 값들은 바뀌지 않습니다. 사설 전용 정책이면 기본 템플릿 적용을 중단하고, 승인된 `Disabled` 및 private endpoint/DNS를 별도 구성합니다.
 
 ### 4.3 게이트웨이 관리 ID
 
@@ -277,7 +271,7 @@ try {
 ### 4.7 레지스트리 Storage
 
 ```powershell
-$registryArgs = @("prefix=$prefix", "location=$location", "gatewayPrincipalId=$gatewayPrincipalId")
+$registryArgs = @("prefix=$prefix", "location=$location", "gatewayPrincipalId=$gatewayPrincipalId", "enableStorageNsp=$enableStorageNsp")
 # 기본 배포의 Blob·Queue·배포 Table은 다음 deployment.bicep 단계에서 구성합니다.
 # enableSourceUploads는 레거시 운영자 업로드 전용이며 여기서는 사용하지 않습니다.
 # Private endpoint가 필요할 때만 $peSubnetId와 VNet에 연결된 Table DNS 영역의 ID를 준비
@@ -293,15 +287,17 @@ $tableEndpoint = $reg.tableEndpoint.value
 
 **확인:** `$tableEndpoint`는 `https://<storage-account>.table.core.windows.net/`입니다. 계정 이름은 접두사에서 하이픈을 뺀 뒤 최대 18자로 자르고 `reg`를 붙인 소문자이며, 전역에서 고유해야 합니다.
 
+기본값 `ENABLE_STORAGE_NSP=true`로 설치했다면 `SecuredByPerimeter`, `default` 프로필의 대상 구독 인바운드 규칙 및 `Enforced` 연결을 함께 확인합니다. NSP 없이 신규 설치하려면 조직 정책에서 `Enabled`를 허용하는 경우에만 `false`를 지정합니다. 기존 Storage에 전환을 적용할 때는 [기존 계정 NSP 절차](../infra/README.md#storage-nsp와-구독-규칙)를 사용합니다.
+
 소스 업로드 옵션을 사용했다면 `$reg.uploadContainerUrl.value`가 `https://<storage-account>.blob.core.windows.net/upload`인지 확인합니다. 이미 생성된 Storage 계정에 추가하려면 기존 계정 설정을 재적용하지 않는 [소스 업로드 스토리지 절차](../infra/README.md#소스-업로드-스토리지)를 사용하세요.
 
 ### 4.7.1 기본 개발 앱 배포 플랫폼
 
 기본 설치에는 **ACA Worker Job, 고정 ACR Task, Storage Queue `deployments`, 비공개 Blob 컨테이너 `upload`, Table `deployments`와 필요한 관리 ID·RBAC**를 포함합니다. 기존 `apps`, `apis` Table과 ACA 환경·ACR은 재사용합니다. 웹 전용 설치는 `$deploymentsEnabled='false'`로 설정하고 이 단계를 건너뜁니다.
 
-**설치와 접수는 별개입니다.** 기본 수동 모드에서 빈 허용 목록은 전부 차단합니다. [기존 작업 배출·명시적 이관 및 ACA 선행 검증](gateway-worker-guide.md#기존-설치-이관)을 마치고 내부 레이블·태그 왕복 및 Worker 외 쓰기 차단을 확인한 뒤에만 `$managedApps`에 준비한 앱 ID를 쉼표로 구분해 넣고 `$acaTagsVerified`와 `$singleWriterVerified` 모두에 `'true'`를 설정합니다. 대상 그룹은 같은 구독의 `APPS_RESOURCE_GROUP`(비어 있으면 `RESOURCE_GROUP`)입니다. 플랫폼과 같은 그룹을 쓰면 Worker 권한 범위에 Gateway도 포함될 수 있습니다. 환경·Gateway·Job 이름과 충돌하는 ID는 사용하지 않습니다.
+**신규 설치 전용입니다.** 같은 구독의 빈 앱 전용 그룹에서 Registry 정책을 사용합니다. 앱 등록만으로는 ACA를 만들지 않습니다. 최초 배포 요청 시 Worker가 고정 ACA와 대기 리비전을 만들며 빌드 실패 후에도 비용이 발생할 수 있습니다. 관리자 수동 리비전 비활성화 권한은 기본 포함되지만 자동 정리와 앱 삭제는 별도입니다. 그룹 범위 권한과 비용을 승인한 뒤 진행합니다.
 
-[자동 준비 전환](gateway-worker-guide.md#자동-준비-전환과-중단)은 별도 승인 사항입니다. `$appsResourceGroup`을 전용 그룹으로 지정한 뒤 `$appsRg`를 다시 계산하고 `$autoPrepare='true'`, `$reservedApps`에 실제 플랫폼 이름과 저장소 목록, `$bootstrapImage`에 승인한 전체 digest 참조를 넣습니다. `.env` 값은 자동 적용되지 않습니다. 재배포·개별 미리 보기에도 기존 명시·정리 목록과 플래그를 유지하세요.
+기존 환경에서는 이 절차를 다시 실행하지 않습니다. [작업 배출](gateway-worker-guide.md#기존-설치-이관)과 [정책 이관](gateway-worker-guide.md#관리-앱-정책-이관과-원복) 전에는 기존 `deploymentPolicySource=env`, `deploymentAutoPrepare=false` 등 실제 값을 명시합니다. 이미 자동 준비 중이면 **이미지만 바꾸지 말고** 새 템플릿과 함께 [예약 정보도 이전](gateway-worker-guide.md#자동-준비-전환과-중단)합니다.
 
 1. `infra/build-input/`와 `gateway-worker/`를 **각각 커밋된 트리에서** 빌드합니다. 기존 승인된 digest가 있으면 재빌드 대신 `.env`의 `DEPLOYMENT_HELPER_IMAGE`, `DEPLOYMENT_WORKER_IMAGE`를 사용합니다. 두 값은 태그가 아닌 전체 `@sha256:...` 참조여야 합니다.
 
@@ -358,33 +354,44 @@ $tableEndpoint = $reg.tableEndpoint.value
    }
    if ($LASTEXITCODE -ne 0 -or !$pull.id) { throw 'App pull identity lookup failed' }
    $workerName = "$prefix-worker-mi" # 별도 지정 시 실제 DEPLOYMENT_WORKER_IDENTITY_NAME
-   $deleteIds = '{}'
-   if ($managedApps.Trim() -and $acaTagsVerified -eq 'true' -and $singleWriterVerified -eq 'true') {
-     $workerOid = az identity show --subscription $subscriptionId -g $rg -n $workerName --query principalId -o tsv
-     if ($LASTEXITCODE -ne 0 -or !$workerOid) { throw 'Worker identity lookup failed' }
-     $deleteIds = & ./infra/scripts/resolve-delete-assignments.ps1 -SubscriptionId $subscriptionId `
-       -AppsResourceGroup $appsRg -WorkerPrincipalId $workerOid -ManagedApps $managedApps
-     if (!$deleteIds) { throw 'Assignment lookup failed' }
+   . .\infra\scripts\verify-common.ps1
+   $cfg = Get-EnvironmentProfile $environmentProfile
+   if ($cfg.SUBSCRIPTION_ID -ne $subscriptionId -or $cfg.TENANT_ID -ne $tenantId -or
+       $cfg.RESOURCE_GROUP -ne $rg -or $cfg.APPS_RESOURCE_GROUP -ne $appsRg -or
+       $cfg.ACA_ENV_NAME -ne $environment -or $cfg.GATEWAY_APP_NAME -ne $gatewayApp -or
+       $cfg.ACR_NAME -ne $registry) { throw 'Installation target mismatch' }
+   if ((Read-Host 'Portal 직접 쓰기 금지 및 외부 CI/CD·IaC 제외를 확인했습니까? (y/N)') -ne 'y') {
+     throw 'Single writer not confirmed'
    }
-   $platform = Invoke-Bicep infra\deployment.bicep @(
-     "workerIdentityName=$workerName", "existingDeleteAssignmentIds=$deleteIds",
+   $install = & .\infra\scripts\initialize-managed-deployment.ps1 -Profile $environmentProfile `
+     -WorkerImage $workerImage -PullIdentityId $pull.id -SingleWriterConfirmed
+   if ($install.AcaTagsVerified -isnot [bool] -or !$install.AcaTagsVerified -or
+       $install.SingleWriterVerified -isnot [bool] -or !$install.SingleWriterVerified) {
+     throw 'Installation verification failed'
+   }
+   $policyArgs = @("deploymentAutoDelete=$autoDelete",
+     "deploymentAcaTagsVerified=$($install.AcaTagsVerified.ToString().ToLowerInvariant())",
+     "deploymentSingleWriterVerified=$($install.SingleWriterVerified.ToString().ToLowerInvariant())")
+   $platformArgs = @(
+     "workerIdentityName=$workerName",
      "prefix=$prefix", "location=$location", "environmentName=$environment",
      "storageAccountName=$storageAccountName", "registryName=$registry",
      "registryResourceGroup=$($acr.resourceGroup)", "registryPermissionMode=$mode",
      "gatewayPrincipalId=$gatewayPrincipalId", "pullIdentityId=$($pull.id)",
      "gatewayAppName=$gatewayApp", "appsResourceGroupName=$appsRg",
-     "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
-     "deploymentAutoPrepare=$autoPrepare", "deploymentAutoDelete=$autoDelete", "deploymentReservedApps=$reservedApps",
-     "deploymentBootstrapImage=$bootstrapImage", "deploymentCleanupApps=$cleanupApps",
-     "deploymentSingleWriterVerified=$singleWriterVerified",
+     "reservedRepositories=$($install.ReservedRepositories)",
+     "deploymentBootstrapImage=$($install.BootstrapImage)",
      "helperImage=$helperImage", "workerImage=$workerImage")
+   $platform = Invoke-Bicep infra\deployment.bicep ($platformArgs + $policyArgs)
    ```
 
-   기존 관리 앱은 PowerShell 7.4 이상에서 매번 할당 ID를 조회합니다. 앱 그룹 이름은 최초 배포와 대소문자까지 일치시킵니다. 조회 실패·중복·불일치 시 빈 값으로 우회하지 않습니다. `deployment-platform.bicep`, `apps-group.bicep`, `app-writer-assignment.bicep`을 별도로 미리 볼 때도 같은 `existingDeleteAssignmentIds`를 전달합니다.
+   [설치 스크립트](../infra/scripts/initialize-managed-deployment.ps1)는 Bicep 미리 보기 **전에** Bootstrap 이미지를 빌드하고, [검증 스크립트](../infra/scripts/verify-install-aca.ps1)로 임시 내부 ACA·Job·관리 ID·역할을 사용합니다. 비용과 임시 쓰기를 사전 승인하고 앱 pull ID에 Bootstrap과 Worker 이미지 읽기 권한을 먼저 준비합니다. 검증은 내부 주소·두 레이블·태그 왕복과 복원, 그룹 및 역할을 확인합니다. [단일 작성자](gateway-worker-guide.md#단일-작성자-운영-규칙)는 외부 쓰기 금지에 대한 운영자 확인도 필요합니다. 실패하면 남은 임시 리소스를 확인하고 중단합니다. 결과와 승인 근거, digest, 예약 저장소 스냅샷을 프로필 이력에 남기고 다른 환경에 복사하지 않습니다.
+
+   기존 수동 앱 재배포 시에는 PowerShell 7.4 이상에서 `.\infra\scripts\resolve-delete-assignments.ps1 -SubscriptionId $subscriptionId -AppsResourceGroup $appsRg -WorkerPrincipalId $workerOid -ManagedApps $managedApps`로 실제 Worker 역할 할당 ID를 조회합니다. 조회 실패·중복·불일치 시 빈 값으로 우회하지 않습니다. `deployment.bicep`, `deployment-platform.bicep`, `apps-group.bicep`, `app-writer-assignment.bicep`에 같은 `existingDeleteAssignmentIds`를 전달합니다.
 
    중첩 What-If가 관리 ID의 principal ID를 해석하지 못해 `Unsupported`를 표시하면 **적용을 중단**합니다. Worker ID와 `deployment-task.bicep`의 Task를 먼저 준비한 뒤 실제 principal ID로 `deployment-acr-access.bicep`, `deployment-pull-access.bicep`, `deployment-platform.bicep`을 개별 미리 보기합니다. 앱 그룹 역할도 남으면 `app-writer-assignment.bicep`에 실제 역할 ID·Worker principal ID를 전달해 별도 확인합니다. 확인한 범위만 통합 모듈로 적용합니다.
 
-4. Job의 이미지 digest, `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`(선택한 그룹 전체 ARM ID), 허용 목록·검증 값, 큐·Table·Task를 대조합니다. Gateway만 고정 ACR Task에 제출하고 Worker는 결과를 읽습니다. Gateway·Worker·Task의 Storage 및 ACR 접근 경로와 RBAC를 확인합니다. Table PE는 Blob·Queue에 적용되지 않습니다. 사설 전용 Storage는 Blob·Queue DNS/PE 및 Task 실행 네트워크도 준비해야 합니다.
+4. Job의 이미지 digest, `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`(선택한 그룹 전체 ARM ID), Registry 정책·검증 값, 큐·Table·Task를 대조합니다. Gateway만 고정 ACR Task에 제출하고 Worker는 결과를 읽습니다. Gateway·Worker·Task의 Storage 및 ACR 접근 경로와 RBAC를 확인합니다. Table PE는 Blob·Queue에 적용되지 않습니다. 사설 전용 Storage는 Blob·Queue DNS/PE 및 Task 실행 네트워크도 준비해야 합니다.
 
 `$platform.deploymentEndpoints.value`, `$platform.gatewayBuild.value`의 URL·Task ID·ACR 리전과 두 이미지 digest를 환경별 `.env`에 기록합니다. Task의 리전은 ACA 리전이 아니라 실제 ACR 리전입니다. 공유 ACR 모드에서 Worker·앱 pull ID에는 레지스트리 읽기, Task에는 이미지 읽기/쓰기, Gateway에는 지정 Task 제출에 필요한 관리 평면 권한만 부여합니다. 신규 환경의 ABAC 역할도 동적 앱 저장소를 위해 레지스트리 전체 데이터 범위이며 앱별 격리가 아닙니다.
 
@@ -417,11 +424,7 @@ if ($deploymentsEnabled -ceq 'true') {
   }
   $endpoints = ConvertTo-Json $platform.deploymentEndpoints.value -Compress
   $build = ConvertTo-Json $platform.gatewayBuild.value -Compress
-  $gatewayArgs += @("deploymentEndpoints=$endpoints", "gatewayBuild=$build",
-    "deploymentManagedApps=$managedApps", "deploymentAcaTagsVerified=$acaTagsVerified",
-    "deploymentAutoPrepare=$autoPrepare", "deploymentAutoDelete=$autoDelete", "deploymentReservedApps=$reservedApps",
-    "deploymentCleanupApps=$cleanupApps",
-    "deploymentSingleWriterVerified=$singleWriterVerified")
+  $gatewayArgs += @("deploymentEndpoints=$endpoints", "gatewayBuild=$build") + $policyArgs
 } elseif ($deploymentsEnabled -cne 'false') {
   throw 'DEPLOYMENTS_ENABLED must be lowercase true or false'
 }

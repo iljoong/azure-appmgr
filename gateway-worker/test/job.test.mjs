@@ -1,7 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as job from '../job.mjs'
-import { currentApp, deploymentTableName, finishBatch, processMessage, prepareInventory } from '../job.mjs'
+import { QueueClient } from '@azure/storage-queue'
+import { currentApp, deploymentTableName, finishBatch, main, processMessage, prepareInventory } from '../job.mjs'
+
+test('a Worker missing the installation names must not dequeue registry work', async t => {
+  const receive = t.mock.method(QueueClient.prototype, 'receiveMessages', async () => ({ receivedMessageItems: [] }))
+  await assert.rejects(main({
+    AZURE_CLIENT_ID: '11111111-1111-1111-1111-111111111111',
+    REGISTRY_TABLE_ENDPOINT: 'https://storage.table.core.windows.net',
+    DEPLOYMENT_QUEUE_URL: 'https://storage.queue.core.windows.net/deployments',
+  }, ''), /INVALID_CONFIGURATION/)
+  assert.equal(receive.mock.callCount(), 0)
+})
 
 const app = 'demo', requesterOid = '12345678-0000-4000-8000-0123456789ab'
 const record = { app, requesterOid, deploymentId: `${app}.${requesterOid}`, requesterAdmin: true, operation: 'deploy', appEtag: 'etag' }

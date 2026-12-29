@@ -12,6 +12,8 @@ param enableSourceUploads bool = false
 param privateEndpointSubnetId string = ''
 @description('Resource ID of the privatelink.table.core.windows.net private DNS zone. Used only when a private endpoint is created.')
 param privateDnsZoneId string = ''
+@description('Secure the account with an Enforced NSP and allow inbound requests from this Azure subscription.')
+param enableStorageNsp bool = true
 
 var storageName = toLower('${take(replace(prefix, '-', ''), 18)}reg')
 var tableDataContributorRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3')
@@ -28,7 +30,15 @@ resource storage 'Microsoft.Storage/storageAccounts@2024-01-01' = {
     allowBlobPublicAccess: false
     minimumTlsVersion: 'TLS1_2'
     supportsHttpsTrafficOnly: true
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: enableStorageNsp ? 'SecuredByPerimeter' : 'Enabled'
+  }
+}
+
+module storageNsp 'registry-nsp.bicep' = if (enableStorageNsp) {
+  name: '${storageName}-nsp'
+  params: {
+    storageAccountName: storage.name
+    location: location
   }
 }
 

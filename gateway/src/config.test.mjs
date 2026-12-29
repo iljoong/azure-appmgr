@@ -65,7 +65,8 @@ test('localhost origin disables secure cookies', () => {
 test('cloud deployments are opt-in and require a managed identity and private credential-free endpoint settings', () => {
   assert.equal(loadConfig(base).deployments, undefined)
   assert.throws(() => loadConfig({ ...base, DEPLOYMENTS_ENABLED: 'yes' }), /DEPLOYMENTS_ENABLED/)
-  const env = { ...base, REGISTRY_STORE: 'table', REGISTRY_TABLE_ENDPOINT: 'https://acct.table.core.windows.net',
+  const env = { ...base, DEPLOYMENT_POLICY_SOURCE: 'env', DEPLOYMENT_AUTO_PREPARE: 'false',
+    REGISTRY_STORE: 'table', REGISTRY_TABLE_ENDPOINT: 'https://acct.table.core.windows.net',
     AZURE_CLIENT_ID: '11111111-1111-1111-1111-111111111111', DEPLOYMENTS_ENABLED: 'true',
     DEPLOYMENT_QUEUE_URL: 'https://acct.queue.core.windows.net/builds',
     DEPLOYMENT_UPLOAD_CONTAINER_URL: 'https://acct.blob.core.windows.net/upload' }
@@ -82,28 +83,35 @@ test('cloud deployments are opt-in and require a managed identity and private cr
   assert.equal(loadConfig(registry).deployments.managedApps.size, 0)
   assert.equal(loadConfig(registry).deployments.cleanupApps.size, 0)
   assert.throws(() => loadConfig({ ...registry, DEPLOYMENT_ACR_TASK_ID: '', DEPLOYMENT_ACR_LOCATION: '' }), /Task/)
-  const automatic = { ...enabled, DEPLOYMENT_MANAGED_APPS: ' ', DEPLOYMENT_AUTO_PREPARE: 'true',
-    DEPLOYMENT_RESERVED_APPS: 'gateway, bootstrap,worker-image' }
+  const automatic = { ...enabled, DEPLOYMENT_MANAGED_APPS: ' ', DEPLOYMENT_AUTO_PREPARE: 'true' }
+  const platform = 'gateway,aca,job,worker-image'
+  const defaults = loadConfig({ ...enabled, DEPLOYMENT_POLICY_SOURCE: undefined, DEPLOYMENT_AUTO_PREPARE: undefined }, {}, platform).deployments
+  assert.equal(defaults.policySource, 'registry')
+  assert.equal(defaults.managedApps.size, 0)
+  assert.equal(defaults.autoPrepare, true)
+  assert.equal(defaults.manualDeactivate, true)
+  assert.ok(defaults.reservedApps.has('worker-image'))
+  const configured = values => loadConfig(values, {}, platform)
   assert.equal(loadConfig(env).deployments.autoPrepare, false)
-  assert.equal(loadConfig(automatic).deployments.autoPrepare, true)
-  assert.equal(loadConfig(automatic).deployments.autoDelete, false)
+  assert.equal(configured(automatic).deployments.autoPrepare, true)
+  assert.equal(configured(automatic).deployments.autoDelete, false)
   assert.equal(loadConfig(env).deployments.manualDeactivate, false)
-  assert.equal(loadConfig(automatic).deployments.manualDeactivate, true)
-  assert.equal(loadConfig({ ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'false' }).deployments.manualDeactivate, false)
+  assert.equal(configured(automatic).deployments.manualDeactivate, true)
+  assert.equal(configured({ ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'false' }).deployments.manualDeactivate, false)
   const manual = { ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'true' }
-  assert.equal(loadConfig(manual).deployments.manualDeactivate, true)
+  assert.equal(configured(manual).deployments.manualDeactivate, true)
   assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_MANUAL_DEACTIVATE: 'yes' }), /MANUAL_DEACTIVATE/)
   for (const flag of ['DEPLOYMENT_AUTO_PREPARE', 'DEPLOYMENT_ACA_TAGS_VERIFIED', 'DEPLOYMENT_SINGLE_WRITER_VERIFIED']) {
     assert.throws(() => loadConfig({ ...manual, [flag]: 'false' }), /MANUAL_DEACTIVATE/)
   }
-  assert.equal(loadConfig({ ...automatic, DEPLOYMENT_AUTO_DELETE: 'true' }).deployments.autoDelete, true)
+  assert.equal(configured({ ...automatic, DEPLOYMENT_AUTO_DELETE: 'true' }).deployments.autoDelete, true)
   assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_AUTO_DELETE: 'yes' }), /AUTO_DELETE/)
   assert.throws(() => loadConfig({ ...enabled, DEPLOYMENT_AUTO_DELETE: 'true' }), /AUTO_PREPARE/)
-  assert.ok(loadConfig(automatic).deployments.reservedApps.has('worker-image'))
-  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_ACR_TASK_ID: '', DEPLOYMENT_ACR_LOCATION: '' }), /Task/)
+  assert.ok(configured(automatic).deployments.reservedApps.has('worker-image'))
+  assert.throws(() => configured({ ...automatic, DEPLOYMENT_ACR_TASK_ID: '', DEPLOYMENT_ACR_LOCATION: '' }), /Task/)
   assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_AUTO_PREPARE: 'yes' }), /AUTO_PREPARE/)
-  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_RESERVED_APPS: ' ' }), /RESERVED_APPS/)
-  assert.throws(() => loadConfig({ ...automatic, DEPLOYMENT_CLEANUP_APPS: 'shop' }), /CLEANUP_APPS/)
+  assert.throws(() => loadConfig(automatic), /platform names/)
+  assert.throws(() => configured({ ...automatic, DEPLOYMENT_CLEANUP_APPS: 'shop' }), /CLEANUP_APPS/)
   assert.deepEqual([...loadConfig(enabled).deployments.managedApps], ['orders', 'shop'])
   assert.equal(loadConfig(enabled).deployments.cleanupApps.size, 0)
   assert.deepEqual([...loadConfig({ ...enabled, DEPLOYMENT_CLEANUP_APPS: ' shop ' }).deployments.cleanupApps], ['shop'])

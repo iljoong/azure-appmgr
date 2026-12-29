@@ -15,12 +15,12 @@ param gatewayPrincipalId string
 param gatewayAppName string
 param appsResourceGroupName string = ''
 @allowed(['env', 'registry'])
-param deploymentPolicySource string = 'env'
+param deploymentPolicySource string = 'registry'
 param deploymentManagedApps string = ''
-param deploymentAutoPrepare bool = false
+param deploymentAutoPrepare bool = true
 param deploymentAutoDelete bool = false
 param deploymentManualDeactivate bool = deploymentAutoPrepare
-param deploymentReservedApps string = ''
+param reservedRepositories string = ''
 param deploymentBootstrapImage string = ''
 param existingDeleteAssignmentIds object = {}
 param deploymentCleanupApps string = ''
@@ -137,7 +137,7 @@ module platform 'deployment-platform.bicep' = {
     deploymentAutoPrepare: deploymentAutoPrepare
     deploymentAutoDelete: deploymentAutoDelete
     deploymentManualDeactivate: deploymentManualDeactivate
-    deploymentReservedApps: deploymentReservedApps
+    reservedRepositories: reservedRepositories
     deploymentBootstrapImage: deploymentBootstrapImage
     existingDeleteAssignmentIds: existingDeleteAssignmentIds
     deploymentCleanupApps: deploymentCleanupApps
@@ -156,6 +156,7 @@ output deploymentEndpoints object = {
 output gatewayBuild object = {
   taskId: task.outputs.taskId
   location: acrAccess.outputs.location
+  platformNames: platform.outputs.platformNames
 }
 output appsResourceGroupId string = platform.outputs.appsResourceGroupId
 output workerIdentityId string = workerIdentity.id

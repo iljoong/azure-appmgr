@@ -42,7 +42,7 @@ if ($group.id -ne "$root/$apps" -or $worker.DEPLOYMENT_APPS_RESOURCE_GROUP_ID -n
 }
 $pull = $worker.DEPLOYMENT_PULL_IDENTITY_ID
 $domain = $worker.DEPLOYMENT_ACA_DOMAIN
-Assert-Field $pull "/subscriptions/$sub/resourceGroups/$groupPattern/providers/Microsoft\.ManagedIdentity/userAssignedIdentities/[\w-]+" 'pull ID'
+Assert-Field $pull "(?i:/subscriptions/$sub/resourceGroups/$groupPattern/providers/Microsoft\.ManagedIdentity/userAssignedIdentities/[\w-]+)" 'pull ID'
 Assert-Field $domain '[a-z0-9.-]+\.azurecontainerapps\.io' 'ACA 도메인'
 $location = ([string]$worker.DEPLOYMENT_ACA_LOCATION).Replace(' ', '').ToLowerInvariant()
 Assert-Field $location '[a-z0-9]+' 'ACA 지역'

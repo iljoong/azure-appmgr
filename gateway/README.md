@@ -53,7 +53,7 @@ npm run dev                           # 게이트웨이 http://localhost:8080
 
 신규 요청의 `commit`이 있으면 Gateway가 `git-<앞 7자리>-`를 생성하고 ACR Run ID를 붙인 태그와 동일한 ACA 접미사를 사용합니다. 기존 요청과 `commit` 없는 요청은 이전 이름을 유지합니다. [Git 리비전 명세](../docs/superpowers/specs/2026-12-23-git-revision-design.md)
 
-`POST /apps/{app}/deployments`는 현재 개발 앱의 OID 멤버에게만 ACA 검증 미완료(`503 ACA_PRECONDITIONS_UNVERIFIED`)와 정책상 미허용(`409 APP_NOT_AUTHORIZED`)을 구분합니다. 비멤버·없는 앱·배포 서비스 비활성은 404입니다. 기본은 [수동 준비](../manual/gateway-worker-guide.md#운영-최초-고정-aca-준비)입니다. 설정 다운로드의 `ETag`를 `If-Match`로 보내면 현재 앱 버전과 다를 때 접수 전에 412를 반환합니다. 헤더 없는 기존 요청은 유지합니다.
+`POST /apps/{app}/deployments`는 현재 개발 앱의 OID 멤버에게만 ACA 검증 미완료(`503 ACA_PRECONDITIONS_UNVERIFIED`)와 정책상 미허용(`409 APP_NOT_AUTHORIZED`)을 구분합니다. 비멤버·없는 앱·배포 서비스 비활성은 404입니다. 신규 설치는 [최초 배포 시 자동 준비](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)가 기본입니다. 설정 다운로드의 `ETag`를 `If-Match`로 보내면 현재 앱 버전과 다를 때 접수 전에 412를 반환합니다. 헤더 없는 기존 요청은 유지합니다.
 
 `/gw/admin`과 `/gw/dev`에서 관리 앱의 **리비전**을 펼치면 `GET /gw/api/dev/apps/{app}/revisions`로 저장된 목록을 읽습니다. **새로고침**을 눌러야 `POST /gw/api/dev/apps/{app}/revisions/refresh`(202)로 갱신을 요청합니다. 두 경로는 개발 관리 권한이 있는 Web 세션 전용입니다. Worker가 비활성·실패 항목까지 수집하며, 일부 페이지 실패 시 마지막 완전본과 `stale`을 반환합니다. 기존 `mismatch`는 재확인 전까지 유지합니다. [관리자 삭제와 복구](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)는 일반 레코드 삭제와 다릅니다.
 
@@ -97,15 +97,14 @@ Gateway 관리 ID는 직접 업로드 시 Blob 위임 키를 발급하고, 중�
 | `DEPLOYMENTS_ENABLED` | 기본 `false`. `true`이면 `REGISTRY_STORE=table`, `REGISTRY_TABLE_ENDPOINT`, 관리 ID GUID `AZURE_CLIENT_ID`, 아래 두 URL이 필요합니다. |
 | `DEPLOYMENT_QUEUE_URL`, `DEPLOYMENT_UPLOAD_CONTAINER_URL` | 운영자가 미리 만든 단일 Storage Queue 및 비공개 Blob 컨테이너의 HTTPS URL. SAS·쿼리 없이 입력합니다. |
 | `DEPLOYMENT_ACR_TASK_ID`, `DEPLOYMENT_ACR_LOCATION` | 배포 시 필수. Worker와 같은 고정 Task ARM ID와 ACR 지역. |
-| `DEPLOYMENT_POLICY_SOURCE` | 기본 `env`. 기존 관리 앱 이관 및 진행 작업 배출 후 Gateway와 Worker를 함께 `registry`로 전환하세요. `registry`는 아래 두 앱 목록을 무시하고 `apps` 행의 `deploymentPolicy`를 사용합니다. |
+| `DEPLOYMENT_POLICY_SOURCE` | 기본 `registry`. 두 앱 목록 대신 `apps` 행의 `deploymentPolicy`를 사용합니다. 기존 `env` 환경은 작업 배출 및 정책 이관 후 Worker → Gateway 순으로 전환하세요. |
 | `DEPLOYMENT_MANAGED_APPS` | `env` 전용. Worker와 동일한 수동 준비 앱 ID 목록. 수동 모드에서 빈 값은 전부 차단합니다. 앱별 Azure RBAC 격리는 아닙니다. |
-| `DEPLOYMENT_AUTO_PREPARE` | 기본 `false`. [전용 그룹과 두 검증을 갖춘 환경](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)에서만 Worker와 함께 활성화합니다. 명시 목록이 비어도 접수·빌드를 허용합니다. |
+| `DEPLOYMENT_AUTO_PREPARE` | 배포 API 사용 시 기본 `true`. 전용 그룹과 검증이 필요합니다. Bicep이 Worker 출력 `gatewayBuild.platformNames`를 시작 인수로 전달하며, 예약 이름이 없으면 자동 모드로 시작하지 않습니다. |
 | `DEPLOYMENT_AUTO_DELETE` | 기본 `false`. 자동 준비 앱의 Web 관리자 삭제를 허용하려면 전용 앱 그룹에서 Worker의 삭제 권한을 확인한 뒤 Gateway와 Worker 모두 `true`로 설정합니다. `DEPLOYMENT_AUTO_PREPARE=true`가 필수이며 두 검증을 통과해야 합니다. 명시 목록 앱은 이 옵션과 무관합니다. |
 | `DEPLOYMENT_MANUAL_DEACTIVATE` | 자동 준비와 두 검증을 켠 전용 그룹에서 생략 시 `true`, 그 외 `false`. 기존·신규 관리 앱의 Web 관리자 개별·일괄 비활성화를 허용합니다. 전체 허용을 끄려면 Gateway·Worker 모두 `false`를 명시합니다. 앱별 정리 목록에는 영향이 없습니다. |
 | `DEPLOYMENT_CLEANUP_APPS` | `env` 전용. 기본 빈 목록. 명시 관리 앱 중 수동 비활성화와 자동 정리를 함께 허용할 앱만 쉼표로 구분합니다. |
-| `DEPLOYMENT_RESERVED_APPS` | 자동 모드 필수. Worker와 동일한 쉼표 구분 소문자 플랫폼·저장소 이름. 명시 목록 중복 금지. `bootstrap`, `ikgw-build-input`은 항상 예약합니다. |
 | `DEPLOYMENT_ACA_TAGS_VERIFIED` | 비운영 환경에서 관리 태그·내부 레이블·트래픽 검증 후에만 `true`. 기본 `false`입니다. |
-| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후에만 `true`. RBAC 자동 검사가 아닙니다. 기본 `false`이며 Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. 미검증 시에도 목록에 있는 앱의 직접 변경 보호는 유지합니다. |
+| `DEPLOYMENT_SINGLE_WRITER_VERIFIED` | 기본 `false`. 설치 시 그룹·역할 검사와 [단일 작성자 운영 규칙](../manual/gateway-worker-guide.md#단일-작성자-운영-규칙) 확인 후 설정합니다. Gateway와 Worker 양쪽에서 두 검증 값이 모두 `true`여야 배포·빌드·승인·롤백·관리 앱 삭제·리비전 갱신을 허용합니다. |
 | `APPS_RESOURCE_GROUP` | 같은 구독의 앱 대상 그룹. 비어 있으면 `RESOURCE_GROUP`을 사용합니다. Worker의 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`에는 해당 그룹의 전체 ARM ID를 지정합니다. |
 | `DEPLOYMENT_TABLE_NAME` | 기본 `deployments`. 작업자 없는 중계 인수 시험에만 `relay` + 12자리 소문자 16진수로 지정합니다. 큐 이름은 `relay-` + 같은 값이어야 하며 한쪽만 바꾸면 기동을 거부합니다. 이 큐에 작업자를 연결하지 마세요. |
 | `AZURE_CLIENT_ID` | Gateway 전용 UAMI client ID(GUID). FIC에서는 배포 기능과 무관하게 필수. 로그인은 `ManagedIdentityCredential`, Table·앱 전용 API는 별도 `DefaultAzureCredential` 사용 |

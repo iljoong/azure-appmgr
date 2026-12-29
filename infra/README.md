@@ -53,7 +53,8 @@
 | [`keyvault.bicep`](keyvault.bicep), [`keyvault-secret.bicep`](keyvault-secret.bicep) | RBAC Key Vault와 Entra client secret. Vault 접미사 `-kv`를 포함해 이름 제한을 충족하도록 `prefix`는 최대 21자. secret 값 대신 `secretUri` 출력을 게이트웨이에 전달 |
 | [`gateway-identity.bicep`](gateway-identity.bicep) | 이미지 pull과 `vaultName` 지정 시에만 Key Vault 읽기 권한. `gatewayIdentityId`, `gatewayIdentityClientId`, `gatewayPrincipalId` 출력 |
 | [`ensure-gateway-fic.ps1`](scripts/ensure-gateway-fic.ps1) | Web 앱의 신뢰 조회. `-Apply`로 누락된 항목만 생성·재확인. 충돌하면 중단 |
-| [`registry.bicep`](registry.bicep) | Table Storage와 `apps`, `apis`. 앱 매니저의 **principal ID**에 `Storage Table Data Contributor` 부여. `tableEndpoint` 출력. `enableSourceUploads=true`이면 소스 업로드 모듈도 적용 |
+| [`registry.bicep`](registry.bicep) | Table Storage와 `apps`, `apis`. 앱 매니저의 **principal ID**에 `Storage Table Data Contributor` 부여. `tableEndpoint` 출력. 신규 Storage에는 [NSP](#storage-nsp와-구독-규칙)를 기본 적용. `enableSourceUploads=true`이면 소스 업로드 모듈도 적용 |
+| [`registry-nsp.bicep`](registry-nsp.bicep) | 같은 그룹의 Storage를 `<storage-account>-nsp`의 `default` 프로필에 `Enforced`로 연결. 대상 구독 하나에만 인바운드 규칙을 만들며 Storage 자체는 변경하지 않음 |
 | [`registry-upload.bicep`](registry-upload.bicep) | 레지스트리 계정에 익명 접근이 금지된 `upload` Blob 컨테이너를 만들고 Gateway 관리 ID에 계정 범위의 `Storage Blob Data Contributor` 부여. `uploadContainerUrl` 출력 |
 | [`private-dns-zone.bicep`](private-dns-zone.bicep) | 필요한 경우 `privatelink.vaultcore.azure.net` 또는 `privatelink.table.core.windows.net` 영역과 VNet 연결. 기존 영역이 있으면 재사용 |
 | [`gateway.bicep`](gateway.bicep) | 앱 매니저 배포. 관리 ID의 **client ID**를 Table 접근에 사용. 기본 `staticUpstreamSuffix`는 `.internal.<defaultDomain>`. 배포 대상 메타데이터는 개발자 페이지의 `app.config.json` 다운로드에도 사용 |
@@ -64,7 +65,25 @@
 | [`release.mjs`](release.mjs) | 기존 앱 매니저의 이미지 교체·트래픽 검증·복구 로직 |
 | [`github-oidc.bicep`](github-oidc.bicep), [`starter-package.mjs`](starter-package.mjs) | 선택 사항: 각각 GitHub Environment용 연합 자격 증명 구성과 스타터 배포 패키지 검사 |
 
-**프라이빗 네트워크:** 필요한 경우 Key Vault와 Table 각각에 private endpoint와 VNet에서 해석되는 DNS를 준비합니다. 두 Bicep은 `publicNetworkAccess: Enabled`를 선언하므로 private endpoint를 추가했다고 공용 접근이 비활성화되지는 않습니다. 정책상 공용 접근이 금지되거나 기존 리소스가 `Disabled`라면 그대로 재적용하지 말고, 승인된 네트워크 설정과 `what-if` 결과를 먼저 확인하세요.
+**프라이빗 네트워크:** 필요한 경우 Key Vault와 Table 각각에 private endpoint와 VNet에서 해석되는 DNS를 준비합니다. Key Vault는 `publicNetworkAccess: Enabled`, Storage는 기본 `SecuredByPerimeter`입니다. Private endpoint 추가만으로 이 값들은 바뀌지 않습니다. 기존 리소스가 `Disabled`이거나 조직 정책이 이 설정을 허용하지 않으면 템플릿을 그대로 적용하지 말고, 승인된 네트워크 설정과 `what-if` 결과를 먼저 확인하세요.
+
+## Storage NSP와 구독 규칙
+
+신규 Storage는 NSP가 기본이지만, 배포 전에 조직 정책과 **대상 구독 전체에 대한 인바운드 네트워크 허용** 승인을 확인합니다. `default` 프로필의 `Subscriptions` 규칙은 개별 리소스 그룹이나 관리 ID를 제한하는 규칙이 아닙니다. Blob·Queue·Table의 실제 접근에는 여전히 각 ID의 Azure Storage 데이터 역할과 지원되는 Entra 인증이 필요합니다. 기존 Table PE/DNS와 공유 키·익명 Blob 비활성 설정은 유지합니다. 이 설정은 Key Vault나 ACR 네트워크를 변경하지 않습니다.
+
+- **신규:** 프로필 `.env` 예제와 Bicep의 기본값은 모두 `true`입니다. 프로필의 선택값은 [레지스트리 설치](../manual/app-deployment-guide.md#47-레지스트리-storage)에서 `enableStorageNsp`로 전달합니다. 기본값이면 Storage는 처음부터 `SecuredByPerimeter`이며, 구독 규칙을 만든 뒤 연결합니다. NSP 없이 설치하려면 조직 정책에서 `Enabled`를 허용하는 경우에만 `.env`와 Bicep 인자에 `false`를 명시합니다.
+- **기존:** `.env`는 자동 적용되지 않습니다. 대상 대조, 현재 `publicNetworkAccess` 기록, 접수 중지 및 작업 배출 후 아래 절차를 따릅니다. 기존 계정 설정을 보존하려면 `registry.bicep` 전체를 다시 적용하지 않습니다.
+
+```powershell
+$nspArgs = @("storageAccountName=$storage", "location=$location")
+Invoke-Bicep infra\registry-nsp.bicep $nspArgs
+# default의 Inbound Subscriptions 규칙(대상 구독만) 및 계정의 Enforced 연결이 모두 Succeeded인지 확인한 뒤 실행
+az storage account update --subscription $subscriptionId -g $rg -n $storage --public-network-access SecuredByPerimeter
+```
+
+Storage 값과 연결 상태, Table PE 및 Gateway `/healthz`의 `registry: ok`를 확인합니다. 실제 Gateway ID의 Blob 쓰기·Queue 송신, Worker ID의 Queue 접근, **고정 ACR Task ID의 Blob 읽기**를 별도로 검증하세요. 호스팅 Task나 ACA의 실제 요청에 구독 규칙이 적용되는지는 ARM 성공만으로 알 수 없습니다. 필요 시 [NSP 진단 로그](https://learn.microsoft.com/azure/private-link/network-security-perimeter-diagnostic-logs)의 매칭 규칙을 확인합니다. 구독 규칙은 SAS 업로드를 허용하지 않으므로 개발 앱 접수를 연 뒤 개발 PC에서는 `gwctl apps deploy <app-id> --upload-mode gateway`를 사용합니다. 네트워크 검증이 개발 앱 접수 활성화나 ACA 선행 검증을 대신하지 않습니다.
+
+복구 시 데이터와 Table PE를 유지하고 접수를 닫은 뒤 이전에 승인된 계정 네트워크 설정과 연결 상태를 함께 복원합니다. 이전 상태가 `Disabled`였다면 먼저 계정을 `Disabled`로 되돌린 뒤 이 작업에서 추가한 Storage 연결만 제거하고 Table 경로를 재검증합니다. 증분 Bicep에 `enableStorageNsp=false`를 주는 것은 연결을 제거하지 않으며 계정을 `Enabled`로 요청하므로 복구에 사용하지 않습니다.
 
 ## 소스 업로드 스토리지
 
@@ -100,12 +119,14 @@ $upload.uploadContainerUrl.value
 
 ## 개발 앱 클라우드 배포 플랫폼(선택)
 
-**기본 설치는 인프라만 준비하며 앱 배포는 차단된 상태입니다.** [기본 구성 절차](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에 따라 `deployment.bicep`을 적용하고 `deploymentEndpoints`와 `gatewayBuild`를 함께 Gateway에 전달합니다. 둘 중 하나라도 없으면 배포 API를 켜지 않습니다. 웹 전용 설치는 둘 다 생략합니다.
+**신규 설치는 Registry 정책과 최초 배포 시 ACA 자동 준비가 기본입니다.** [기본 구성 절차](../manual/app-deployment-guide.md#471-기본-개발-앱-배포-플랫폼)에서 빈 전용 그룹과 외부 변경 금지를 확인하고 [설치 스크립트](scripts/initialize-managed-deployment.ps1)를 실행합니다. 두 검증 결과가 모두 참일 때만 `deployment.bicep`을 적용하고 `deploymentEndpoints`와 `gatewayBuild`를 함께 Gateway에 전달합니다. 웹 전용 설치는 둘 다 생략합니다.
 
 1. **신뢰된 이미지·Task.** `infra/build-input/`와 `gateway-worker/`를 각각 독립된 컨텍스트로 빌드·게시하고 digest를 기록합니다. 레지스트리 리소스 그룹에 [`deployment-task.bicep`](deployment-task.bicep)을 배포합니다. `helperImage`는 `registry/repository@sha256:…`, `uploadContainerUrl`은 SAS 없는 HTTPS URL입니다. Task는 고정된 [단계 정의](deployment-task.yaml)를 사용합니다. 다운로드 단계에서 자체 관리 ID와 `If-Match`로 Blob을 읽고, 검사된 일반 파일과 플랫폼 소유 Dockerfile·nginx 설정만 별도 컨텍스트에 씁니다. 업로드된 소스의 배포 스크립트·nginx 설정을 실행 경로로 사용하지 않습니다. 빌드된 앱 자체 및 npm 스크립트는 여전히 신뢰하지 않는 코드입니다.
 2. **권한.** Gateway만 고정 Task에 제출합니다. ACR에서 `taskRuns/write`, 지정 Task 하나에서만 `tasks/write`를 부여합니다. Worker는 실행·결과 이미지를 읽고, 앱에는 전용 이미지 pull ID만 연결합니다. Task의 별도 ID는 `upload`의 `*.tar.gz`를 읽고 ACR에 이미지를 씁니다. 이 권한은 앱별 격리를 제공하지 않습니다.
 3. **큐와 Job.** 플랫폼 그룹에 [`deployment-platform.bicep`](deployment-platform.bicep)을 포함한 배포를 미리 검토합니다. Table과 Queue 이름은 각각 `deployments`입니다. `location`은 ACA 환경 리전, `taskResourceId`는 고정 Task ID, `workerImage`는 검증한 digest 참조입니다. Gateway와 Worker의 네트워크·DNS 경로를 확인합니다. `upload` 전체 삭제 정책을 추가하지 않습니다.
-4. **개방 전 검증.** `deployment.bicep`과 `gateway.bicep`에 같은 `gatewayAppName`, `appsResourceGroupName`, `deploymentManagedApps`, `deploymentCleanupApps`, `deploymentAcaTagsVerified`, `deploymentSingleWriterVerified`, `deploymentAutoPrepare`, `deploymentReservedApps`를 전달합니다. [자동 준비](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)는 기본 꺼짐이며 `deploymentBootstrapImage`는 `deployment.bicep`에만 지정합니다. 비운영 환경에서 [이관 조건](#개발-앱-공용-그룹-전환)을 충족한 뒤에만 허용합니다. CLI 관리 API, 업로드 경로, 비멤버 거부, 작업자 재시작과 실패 시 기존 운영 연결 유지를 확인합니다.
+4. **개방 전 검증.** 두 템플릿에 같은 Gateway·앱 그룹, 검증 결과와 삭제 설정을 전달합니다. Worker 배포는 초기 이미지 digest와 설치 시점 ACR 저장소 목록을 받아 Gateway·환경·실제 Job·Worker 저장소·`bootstrap`·`ikgw-build-input`을 함께 예약합니다. `gatewayBuild.platformNames`를 포함한 전체 출력을 Gateway에 전달해 양쪽 시작 인수로 사용합니다. CLI 관리 API, 업로드 경로, 비멤버 거부, 작업자 재시작과 실패 시 기존 운영 연결 유지를 확인합니다.
+
+기존 자동 준비 환경은 이미지 단독 업데이트 전에 [예약 정보와 정책을 이관](../manual/gateway-worker-guide.md#자동-준비-전환과-중단)하세요. 기존 수동 환경은 `deploymentPolicySource=env`, `deploymentAutoPrepare=false` 등 현재 값을 명시합니다. Registry에서도 기존 앱별 RBAC 입력인 `deploymentManagedApps`, `deploymentCleanupApps`는 삭제하지 않습니다.
 
 기존 관리 앱의 플랫폼 재배포 전에는 [배포 절차](../manual/app-deployment-guide.md)에 따라 [조회 스크립트](scripts/resolve-delete-assignments.ps1)의 `existingDeleteAssignmentIds`를 `deployment.bicep`에 전달합니다. 기존 삭제·재활성화 할당이 `NoChange`인지 확인하고, 중복 생성 예측 시 권한을 삭제하지 말고 중단합니다.
 5. **복구.** `needsOperator`일 때는 재접수하거나 잠금 행부터 삭제하지 않습니다. `deploymentId`에 연결된 ACR run·digest, 실제 ACA 리비전/트래픽, Gateway 앱 ETag와 저장된 직전 상태를 비교합니다. 경쟁 변경이 없다는 것을 확인한 뒤에만 조건부 복구하고, 운영 기록에 근거를 남깁니다. 기능을 내릴 때는 새 접수를 먼저 막고 진행 중인 실행을 대조한 뒤 Job을 중지합니다.
@@ -118,7 +139,7 @@ $upload.uploadContainerUrl.value
 
 ### 개발 앱 공용 그룹 전환
 
-`APPS_RESOURCE_GROUP`은 같은 구독의 그룹 **이름**입니다. 누락·빈 값·공백이면 `RESOURCE_GROUP`을 사용합니다. [구독 모듈](apps-group.bicep)은 없을 때만 그룹을 만들고 기존 위치·태그를 보존합니다(Bicep 0.38.3 이상). Worker에 전달되는 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`는 `/subscriptions/<구독>/resourceGroups/<그룹>`이며 해당 그룹에만 ACA 읽기·쓰기와 리비전 조회 권한을 부여합니다. **공통 그룹이면 Gateway도 RBAC 범위에 포함됩니다.** 이름 충돌 차단과 앱 허용목록은 Azure 격리가 아닙니다. 분리가 필요하면 전용 그룹을 사용합니다.
+`APPS_RESOURCE_GROUP`은 같은 구독의 그룹 **이름**입니다. 자동 준비에는 전용 그룹이 필수입니다. 기존 수동 모드에서만 빈 값이면 `RESOURCE_GROUP`을 사용합니다. [구독 모듈](apps-group.bicep)은 없을 때만 그룹을 만들고 기존 위치·태그를 보존합니다(Bicep 0.38.3 이상). Worker에 전달되는 `DEPLOYMENT_APPS_RESOURCE_GROUP_ID`는 `/subscriptions/<구독>/resourceGroups/<그룹>`이며 해당 그룹에만 ACA 읽기·쓰기와 리비전 조회 권한을 부여합니다. **공통 그룹이면 Gateway도 RBAC 범위에 포함됩니다.** 이름 충돌 차단과 앱 허용목록은 Azure 격리가 아닙니다.
 
 기본적으로 Worker의 삭제 역할은 명시 목록의 기존 ACA별로만 할당합니다. 자동 준비 앱도 관리자가 삭제하려면 [격리 및 삭제 조건](../manual/gateway-worker-guide.md#관리-앱-삭제와-복구)을 확인하고 `deployment.bicep`과 `gateway.bicep`에 동일하게 `deploymentAutoDelete=true`를 전달합니다. 전용 앱 그룹의 Worker에 `Microsoft.App/containerApps/delete`만 추가합니다. 이 권한은 그룹 내 모든 ACA에 적용되며 끌 때 별도 회수가 필요합니다.
 

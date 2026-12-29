@@ -96,7 +96,13 @@ test('operator preparation checks the target and never updates existing apps', a
     `], { cwd: dir, encoding: 'utf8', timeout: 10000, env: {
       ...process.env, TARGET: mode === 'missing-profile' ? 'other' : 'demo', MODE: mode,
       JOB: JSON.stringify(Object.entries({
-        ...settings, DEPLOYMENT_CLEANUP_APPS: mode === 'cleanup' ? 'inventory, orders' : 'inventory',
+        ...settings,
+        DEPLOYMENT_PULL_IDENTITY_ID: mode === 'azure-pull-id'
+          ? settings.DEPLOYMENT_PULL_IDENTITY_ID.replace('/resourceGroups/', '/resourcegroups/')
+          : mode === 'foreign-pull-id'
+            ? settings.DEPLOYMENT_PULL_IDENTITY_ID.replace(sub, tenant)
+            : settings.DEPLOYMENT_PULL_IDENTITY_ID,
+        DEPLOYMENT_CLEANUP_APPS: mode === 'cleanup' ? 'inventory, orders' : 'inventory',
       }).map(([name, value]) => ({ name, value: mode === 'wrong' && name.endsWith('GROUP_ID') ? 'wrong' : value }))),
     } })
     assert.ifError(result.error)
@@ -114,7 +120,7 @@ test('operator preparation checks the target and never updates existing apps', a
       assert.doesNotMatch(result.stdout, /AZ_CALL|WRITE/)
     })
   }
-  for (const mode of ['null', 'race', 'cleanup']) {
+  for (const mode of ['null', 'race', 'cleanup', 'foreign-pull-id']) {
     await t.test(`rejects ${mode} before PUT`, () => {
       const result = run(mode, apply)
       assert.doesNotMatch(result.stdout, /WRITE/)
@@ -126,9 +132,11 @@ test('operator preparation checks the target and never updates existing apps', a
     assert.notEqual(result.status, 0)
     assert.doesNotMatch(result.stdout, /WRITE/)
   }
-  const created = run('missing', apply)
-  assert.equal(created.status, 0, created.stderr)
-  assert.match(created.stdout, /WRITE[\s\S]*CONFIG_OK/)
+  for (const mode of ['missing', 'azure-pull-id']) {
+    const created = run(mode, apply)
+    assert.equal(created.status, 0, created.stderr)
+    assert.match(created.stdout, /WRITE[\s\S]*CONFIG_OK/)
+  }
   for (const mode of ['drift', 'untagged', 'foreign', 'changed']) {
     assert.match(run(mode, apply).stderr, /UNSAFE_TARGET/)
   }

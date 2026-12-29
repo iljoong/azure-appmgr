@@ -20,12 +20,13 @@ param gatewayAppName string
 @description('Same-subscription group name, not an ARM ID. Blank uses the platform group.')
 param appsResourceGroupName string = ''
 @allowed(['env', 'registry'])
-param deploymentPolicySource string = 'env'
+param deploymentPolicySource string = 'registry'
 param deploymentManagedApps string = ''
-param deploymentAutoPrepare bool = false
+param deploymentAutoPrepare bool = true
 param deploymentAutoDelete bool = false
 param deploymentManualDeactivate bool = deploymentAutoPrepare
-param deploymentReservedApps string = ''
+@description('Non-managed ACR repository snapshot produced at installation.')
+param reservedRepositories string = ''
 param deploymentBootstrapImage string = ''
 param existingDeleteAssignmentIds object = {}
 param deploymentCleanupApps string = ''
@@ -93,11 +94,12 @@ var managedApps = !empty(filter(split(deploymentManagedApps, ','), app => contai
   ? fail('A managed app ID conflicts with a platform resource name.')
   : deploymentManagedApps
 var managedAppIds = empty(trim(managedApps)) ? [] : map(split(managedApps, ','), app => trim(app))
-var reserved = empty(trim(deploymentReservedApps)) ? [] : map(split(deploymentReservedApps, ','), app => trim(app))
+var workerRepository = first(split(join(skip(split(workerImage, '/'), 1), '/'), '@'))
+var reserved = union(platformNames, [workerRepository, 'bootstrap', 'ikgw-build-input'], empty(trim(reservedRepositories)) ? [] : split(reservedRepositories, ','))
 var reservedText = join(reserved, '')
 var invalidReserved = filter(range(0, length(reservedText)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789._/-', substring(reservedText, i, 1)))
 var conflicts = filter(union(reserved, ['bootstrap', 'ikgw-build-input']), app => empty(app) || contains('._/-', take(app, 1)) || contains(managedAppIds, app))
-var reservedApps = (deploymentAutoPrepare && (empty(trim(deploymentReservedApps)) || !empty(filter(platformNames, app => !contains(reserved, app))))) || !empty(invalidReserved) || !empty(conflicts)
+var reservedApps = (deploymentAutoPrepare && empty(trim(reservedRepositories))) || !empty(invalidReserved) || !empty(conflicts)
   ? fail('Reserve lowercase platform and repository names separately from managed apps.') : join(reserved, ',')
 var requestedCleanup = empty(trim(deploymentCleanupApps)) ? [] : map(split(deploymentCleanupApps, ','), app => trim(app))
 var cleanupApps = !empty(filter(requestedCleanup, app => empty(app) || !contains(managedAppIds, app)))
@@ -214,6 +216,8 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
         {
           name: 'worker'
           image: workerImage
+          command: ['node']
+          args: ['job.mjs', reservedApps]
           resources: { cpu: json('0.5'), memory: '1Gi' }
           env: [
             { name: 'AZURE_CLIENT_ID', value: workerIdentity.properties.clientId }
@@ -234,7 +238,6 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'DEPLOYMENT_AUTO_PREPARE', value: deploymentAutoPrepare ? 'true' : 'false' }
             { name: 'DEPLOYMENT_AUTO_DELETE', value: deploymentAutoDelete ? 'true' : 'false' }
             { name: 'DEPLOYMENT_MANUAL_DEACTIVATE', value: deploymentManualDeactivate ? 'true' : 'false' }
-            { name: 'DEPLOYMENT_RESERVED_APPS', value: reservedApps }
             { name: 'DEPLOYMENT_BOOTSTRAP_IMAGE', value: bootstrapImage }
             { name: 'DEPLOYMENT_ACA_TAGS_VERIFIED', value: deploymentAcaTagsVerified ? 'true' : 'false' }
             { name: 'DEPLOYMENT_SINGLE_WRITER_VERIFIED', value: deploymentSingleWriterVerified ? 'true' : 'false' }
@@ -248,3 +251,4 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
 output deploymentQueueUrl string = queueUrl
 output deploymentUploadContainerUrl string = uploadUrl
 output appsResourceGroupId string = appsGroup.outputs.groupId
+output platformNames string = reservedApps

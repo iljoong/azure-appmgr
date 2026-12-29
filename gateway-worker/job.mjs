@@ -583,7 +583,8 @@ export function deploymentTableName(queueUrl, tableName = 'deployments') {
   return tableName
 }
 
-export async function main(env = process.env) {
+export async function main(env = process.env, platformNames = process.argv[2]) {
+  if (env.DEPLOYMENT_AUTO_PREPARE?.trim() !== 'false' && !platformNames?.trim()) throw fail('INVALID_CONFIGURATION')
   const endpoint = storageEndpoint(env.REGISTRY_TABLE_ENDPOINT, 'table', false)
   if (!env.AZURE_CLIENT_ID) throw fail('INVALID_CONFIGURATION')
   const credential = new ManagedIdentityCredential({ clientId: env.AZURE_CLIENT_ID })
@@ -594,10 +595,10 @@ export async function main(env = process.env) {
   const tableOptions = { retryOptions: { maxRetries: 0 } }
   const deployments = new TableClient(endpoint, tableName, credential, tableOptions)
   const apps = new TableClient(endpoint, 'apps', credential, tableOptions)
-  const registry = env.DEPLOYMENT_POLICY_SOURCE === 'registry'
-  const cloud = registry ? undefined : createAzureCloud({ env, credential })
+  const registry = (env.DEPLOYMENT_POLICY_SOURCE?.trim() || 'registry') === 'registry'
+  const cloud = registry ? undefined : createAzureCloud({ env, credential, platformNames })
   const cloudForRecord = registry ? async record => createAzureCloud({
-    env, credential, policy: await readPolicy(apps, record),
+    env, credential, platformNames, policy: await readPolicy(apps, record),
     verifyPolicy: async policy => isDeepStrictEqual(policy, await readPolicy(apps, record)),
   }) : undefined
   const [message] = (await queue.receiveMessages({ numberOfMessages: 1, visibilityTimeout: seconds })).receivedMessageItems
